@@ -3,16 +3,17 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Cúanda Engine v0.1 — C++20 Core + Rust ABI</title>
+  <title>Cúanda Engine v0.2 — AI-Native C++20 + Rust ABI</title>
   <style>
     :root {
-      --bg: #111316;
-      --panel: rgba(16, 19, 24, 0.82);
-      --border: rgba(236, 168, 92, 0.35);
-      --accent: #eca85c;
-      --text: #eef1f4;
-      --muted: #9aa6b2;
-      --ok: #64d88a;
+      --bg: #0f1216;
+      --panel: rgba(14, 18, 24, 0.78);
+      --border: rgba(236, 168, 92, 0.34);
+      --accent: #f0b164;
+      --text: #f0f3f7;
+      --muted: #98a6b5;
+      --ok: #68df8f;
+      --warn: #f2c14e;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -23,53 +24,54 @@
     }
     #viewport {
       width: 100vw; height: 100vh; display: block;
-      image-rendering: pixelated;
       cursor: crosshair;
     }
-    .hud-top-left {
-      position: fixed; top: 14px; left: 14px;
+    #viewport.retro { image-rendering: pixelated; }
+
+    .hud-panel {
+      position: fixed;
       background: var(--panel); border: 1px solid var(--border);
-      border-radius: 6px; padding: 10px 14px; width: 340px;
-      backdrop-filter: blur(6px); font-size: 12px; line-height: 1.5;
+      border-radius: 7px; padding: 10px 13px;
+      backdrop-filter: blur(8px); font-size: 11.5px; line-height: 1.5;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
     }
+    .hud-top-left  { top: 12px; left: 12px; width: 326px; }
+    .hud-top-right { top: 12px; right: 12px; width: 286px; }
     .hud-title {
-      color: var(--accent); font-weight: 700; font-size: 13px;
-      letter-spacing: 0.04em; margin-bottom: 6px;
+      color: var(--accent); font-weight: 700; font-size: 12.5px;
+      letter-spacing: 0.04em; margin-bottom: 5px;
       display: flex; justify-content: space-between; align-items: center;
     }
     .badge {
-      background: rgba(100, 216, 138, 0.16); color: var(--ok);
-      border: 1px solid rgba(100, 216, 138, 0.4);
+      background: rgba(104, 223, 143, 0.16); color: var(--ok);
+      border: 1px solid rgba(104, 223, 143, 0.42);
       padding: 1px 6px; border-radius: 4px; font-size: 10px;
     }
     .row { display: flex; justify-content: space-between; gap: 8px; }
     .lbl { color: var(--muted); }
     .val { color: var(--text); font-weight: 600; text-align: right; }
+    .val.ok { color: var(--ok); }
     .divider { border-top: 1px solid rgba(255,255,255,0.08); margin: 6px 0; }
 
-    .hud-top-right {
-      position: fixed; top: 14px; right: 14px;
-      background: var(--panel); border: 1px solid var(--border);
-      border-radius: 6px; padding: 10px 14px; width: 280px;
-      backdrop-filter: blur(6px); font-size: 12px; line-height: 1.5;
-    }
     .btn-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
     button {
-      background: rgba(236, 168, 92, 0.14); color: var(--accent);
+      background: rgba(240, 177, 100, 0.13); color: var(--accent);
       border: 1px solid var(--border); border-radius: 4px;
-      padding: 5px 8px; font-family: inherit; font-size: 11px;
-      cursor: pointer; transition: background 0.15s;
+      padding: 4px 8px; font-family: inherit; font-size: 11px;
+      cursor: pointer; transition: background 0.12s, transform 0.08s;
     }
-    button:hover { background: rgba(236, 168, 92, 0.28); }
-    button.active { background: var(--accent); color: #16181d; font-weight: 700; }
+    button:hover { background: rgba(240, 177, 100, 0.28); }
+    button:active { transform: scale(0.97); }
+    button.active { background: var(--accent); color: #14171d; font-weight: 700; }
 
     .crosshair {
       position: fixed; top: 50%; left: 50%;
       width: 14px; height: 14px; margin: -7px 0 0 -7px;
-      pointer-events: none;
+      pointer-events: none; opacity: 0.85;
     }
     .crosshair::before, .crosshair::after {
-      content: ""; position: absolute; background: rgba(255, 255, 255, 0.85);
+      content: ""; position: absolute; background: #fff;
+      box-shadow: 0 0 2px rgba(0,0,0,0.8);
     }
     .crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
     .crosshair::after  { top: 6px; left: 0; width: 14px; height: 2px; }
@@ -77,24 +79,24 @@
     #interact-prompt {
       position: fixed; top: calc(50% + 22px); left: 50%;
       transform: translateX(-50%);
-      background: rgba(16, 19, 24, 0.9); border: 1px solid var(--accent);
-      color: var(--accent); padding: 5px 12px; border-radius: 4px;
+      background: rgba(14, 18, 24, 0.92); border: 1px solid var(--accent);
+      color: var(--accent); padding: 5px 12px; border-radius: 5px;
       font-size: 12px; font-weight: 700; display: none; pointer-events: none;
     }
 
     .hud-bottom {
-      position: fixed; bottom: 14px; left: 14px; right: 14px;
+      position: fixed; bottom: 12px; left: 12px; right: 12px;
       display: flex; justify-content: space-between; align-items: flex-end;
       pointer-events: none; gap: 12px;
     }
     .event-box {
       background: var(--panel); border: 1px solid var(--border);
-      border-radius: 6px; padding: 8px 12px; font-size: 12px;
-      max-width: 520px; pointer-events: auto;
+      border-radius: 6px; padding: 7px 12px; font-size: 11.5px;
+      max-width: 480px; pointer-events: auto;
     }
     .controls-box {
       background: var(--panel); border: 1px solid rgba(255,255,255,0.12);
-      border-radius: 6px; padding: 8px 12px; font-size: 11px; color: var(--muted);
+      border-radius: 6px; padding: 7px 12px; font-size: 11px; color: var(--muted);
     }
     .controls-box strong { color: var(--text); }
   </style>
@@ -104,43 +106,45 @@
   <div class="crosshair"></div>
   <div id="interact-prompt"></div>
 
-  <div class="hud-top-left">
+  <div class="hud-panel hud-top-left">
     <div class="hud-title">
-      <span>CÚANDA ENGINE v0.1</span>
-      <span class="badge" id="status-badge">C++20 LIVE</span>
+      <span>CÚANDA ENGINE v0.2</span>
+      <span class="badge">120 Hz · ZERO-LAG</span>
     </div>
-    <div class="row"><span class="lbl">Mapa</span><span class="val" id="hud-scene">A carregar...</span></div>
-    <div class="row"><span class="lbl">Posição (m)</span><span class="val" id="hud-pos">0.00, 0.00, 0.00</span></div>
-    <div class="row"><span class="lbl">Estado Física</span><span class="val" id="hud-phys">—</span></div>
-    <div class="row"><span class="lbl">Setor 60 km²</span><span class="val" id="hud-sector">—</span></div>
+    <div class="row"><span class="lbl">Cena</span><span class="val" id="hud-scene">A carregar...</span></div>
+    <div class="row"><span class="lbl">Posição (m)</span><span class="val" id="hud-pos">0.00, 0.00, 7.50</span></div>
+    <div class="row"><span class="lbl">Velocidade / Estado</span><span class="val" id="hud-phys">0.0 m/s · Chão</span></div>
+    <div class="row"><span class="lbl">Setor 60 km²</span><span class="val" id="hud-sector">(5, 3) 60 km²</span></div>
     <div class="divider"></div>
-    <div class="row"><span class="lbl">FPS / C++ Tick</span><span class="val" id="hud-perf">—</span></div>
-    <div class="row"><span class="lbl">GLB Loader C++</span><span class="val" id="hud-glb">—</span></div>
-    <div class="row"><span class="lbl">Rust FFI ABI</span><span class="val" id="hud-abi">—</span></div>
+    <div class="row"><span class="lbl">FPS / Frame Time</span><span class="val ok" id="hud-perf">—</span></div>
+    <div class="row"><span class="lbl">Auditoria AI (C++)</span><span class="val ok" id="hud-audit">—</span></div>
+    <div class="row"><span class="lbl">GLB + Texturas C++</span><span class="val" id="hud-assets">—</span></div>
   </div>
 
-  <div class="hud-top-right">
-    <div class="hud-title"><span>SIMULAÇÃO &amp; ESTILO PSX</span></div>
+  <div class="hud-panel hud-top-right">
+    <div class="hud-title"><span>SIMULAÇÃO &amp; RENDER</span></div>
     <div class="row"><span class="lbl">Saldo</span><span class="val" id="hud-kz">25 000 Kz</span></div>
     <div class="row"><span class="lbl">Energia</span><span class="val" id="hud-energy">100%</span></div>
     <div class="row"><span class="lbl">Fome / Hidratação</span><span class="val" id="hud-needs">88% / 92%</span></div>
     <div class="btn-row">
-      <button id="btn-psx" class="active">PSX Snap: ON</button>
-      <button id="btn-retro">Resolução Retro</button>
-      <button id="btn-reset">Repor Posição [R]</button>
+      <button id="btn-shadows" class="active">Sombras: ON</button>
+      <button id="btn-psx">PSX Snap: OFF</button>
+      <button id="btn-retro">Res. Retro</button>
+      <button id="btn-reload">Hot-Reload Cena</button>
+      <button id="btn-reset">Reset [R]</button>
     </div>
   </div>
 
   <div class="hud-bottom">
     <div class="event-box">
-      <span class="lbl">Evento do Motor: </span>
-      <span id="hud-event">A ligar ao núcleo C++20...</span>
+      <span class="lbl">Motor: </span>
+      <span id="hud-event">A inicializar texturas C++20 e sombras WebGL2...</span>
     </div>
     <div class="controls-box">
-      <strong>Clique / Arrastar:</strong> Câmara ·
-      <strong>WASD:</strong> Mover ·
+      <strong>Clique/Arrastar:</strong> Câmara ·
+      <strong>WASD:</strong> Andar ·
       <strong>Shift:</strong> Correr ·
-      <strong>Espaço:</strong> Saltar / Escalar muro ·
+      <strong>Espaço:</strong> Saltar / Escalar ·
       <strong>E:</strong> Porta ·
       <strong>R:</strong> Reset
     </div>

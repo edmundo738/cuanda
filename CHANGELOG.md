@@ -2,6 +2,23 @@
 
 Todas as alterações relevantes do projeto são documentadas neste ficheiro.
 
+## [Engine v0.2 — AI-Native C++20 Engine & Física AAA 120 Hz] - 2026-11-28
+
+### Adicionado
+- **Física AAA 120 Hz local com interpolação de render (ZERO lag de rede):** aceleração/fricção natural, *coyote time* (120 ms), *jump buffer* (140 ms), amortecimento vertical suave em escadas, escalada/mantle em curva suave (0,24 s), *head-bob* subtil, *landing impact dip* com mola e *sprint FOV kick* (`68° -> 74,5°`).
+- **Ferramentas AI-Native no binário C++20 (`engine/cpp/`):**
+  - `scene_io.{hpp,cpp}` + `world/test_world/Test_Grounds.cuanda.json`: cenas artesanais declarativas com **hot-reload** (`POST /api/reload`).
+  - `auditor.{hpp,cpp}` (`--audit`, `GET /api/audit`): auditoria geométrica automática em C++20 que deteta objetos flutuantes, colisores sobrepostos/z-fighting, escalas inválidas e GLBs em falta.
+  - `texture_baker.{hpp,cpp}` (`GET /api/tex/<mat>.bmp`): gerador determinístico C++20 de 7 texturas seamless estilo PSX modernizado (`asphalt`, `concrete`, `terracotta`, `wood`, `sandstone`, `plaster`, `glb_checker`).
+  - `SoftwareRasterizer::render_inspect_sheet` (`--inspect-sheet`): folha diagnóstica automática de 4 vistas (Hero 3/4, Planta Topo, Alçado Lateral, Visão do Jogador) para inspeção visual pela IA.
+  - `--inspect-glb <path>`: inspetor rápido de `.glb` para validar assets do repositório Nsambo.
+- **Renderer WebGL2 v2 (`engine/viewer/renderer.js`):** Shadow Map direcional `1024×1024` com filtro PCF 3×3, Sky Dome procedural com disco solar, texturas C++20 mapeadas em espaço do mundo, porta com rotação suave na dobradiça e sincronização assíncrona (`/api/sync`).
+
+### Corrigido
+- Eliminado o bloqueio do movimento/salto por latência HTTP (`POST /api/input` por frame) que causava travadinhas.
+- Corrigida sobreposição de 10 cm em `DoorFrame_Lintel` detetada automaticamente pelo novo `SceneAuditor` C++20.
+- Corrigida referência pendente em `SceneIO::load_from_file` (`std::string content = ss.str()`).
+
 ## [Engine v0.1 — Cúanda Engine (C++20 + Rust ABI)] - 2026-11-28
 
 ### Adicionado

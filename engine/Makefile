@@ -5,6 +5,9 @@ AR       := ar
 BUILD_DIR := ../build
 CORE_SRCS := \
 	cpp/src/glb_loader.cpp \
+	cpp/src/scene_io.cpp \
+	cpp/src/auditor.cpp \
+	cpp/src/texture_baker.cpp \
 	cpp/src/ecs.cpp \
 	cpp/src/physics.cpp \
 	cpp/src/rasterizer.cpp \

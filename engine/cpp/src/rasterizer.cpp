@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <limits>
 
 namespace cuanda {
 
@@ -17,9 +16,8 @@ void SoftwareRasterizer::clear_sky() {
     std::fill(depth_buf_.begin(), depth_buf_.end(), 1.0f);
     for (int y = 0; y < height_; ++y) {
         float t = static_cast<float>(y) / static_cast<float>(std::max(1, height_ - 1));
-        // Warm Luanda coastal sky gradient
-        Vec3 top{0.22f, 0.47f, 0.76f};
-        Vec3 horizon{0.84f, 0.78f, 0.68f};
+        Vec3 top{0.20f, 0.45f, 0.76f};
+        Vec3 horizon{0.85f, 0.79f, 0.69f};
         Vec3 col = top * (1.0f - t) + horizon * t;
         uint8_t r = static_cast<uint8_t>(clampf(col.x, 0.0f, 1.0f) * 255.0f);
         uint8_t g = static_cast<uint8_t>(clampf(col.y, 0.0f, 1.0f) * 255.0f);
@@ -47,7 +45,7 @@ void SoftwareRasterizer::draw_triangle(
         view_proj.mul({p2.x, p2.y, p2.z, 1.0f}),
     };
 
-    // Sutherland-Hodgman clip against near plane (w >= kClipW)
+    // Sutherland-Hodgman near-plane clipping (w >= kClipW)
     Vec4 poly_out[4];
     int out_count = 0;
     for (int i = 0; i < 3; ++i) {
@@ -55,9 +53,7 @@ void SoftwareRasterizer::draw_triangle(
         const Vec4& b = poly_in[(i + 1) % 3];
         bool a_in = a.w >= kClipW;
         bool b_in = b.w >= kClipW;
-        if (a_in) {
-            poly_out[out_count++] = a;
-        }
+        if (a_in) poly_out[out_count++] = a;
         if (a_in != b_in) {
             float t = (kClipW - a.w) / (b.w - a.w);
             poly_out[out_count++] = {
@@ -72,13 +68,10 @@ void SoftwareRasterizer::draw_triangle(
 
     auto to_screen = [&](const Vec4& c) -> Vec3 {
         float inv_w = 1.0f / c.w;
-        float ndc_x = c.x * inv_w;
-        float ndc_y = c.y * inv_w;
-        float ndc_z = c.z * inv_w;
         return {
-            (ndc_x * 0.5f + 0.5f) * static_cast<float>(width_),
-            (1.0f - (ndc_y * 0.5f + 0.5f)) * static_cast<float>(height_),
-            ndc_z * 0.5f + 0.5f,
+            (c.x * inv_w * 0.5f + 0.5f) * static_cast<float>(width_),
+            (1.0f - (c.y * inv_w * 0.5f + 0.5f)) * static_cast<float>(height_),
+            c.z * inv_w * 0.5f + 0.5f,
         };
     };
 
@@ -86,15 +79,14 @@ void SoftwareRasterizer::draw_triangle(
         return (px - a.x) * (b.y - a.y) - (py - a.y) * (b.x - a.x);
     };
 
-    // Directional sunlit Luanda lighting + warm atmospheric fog
     Vec3 sun_dir = Vec3{0.48f, 0.78f, 0.40f}.normalized();
     float ndotl = std::max(0.0f, dot(face_normal.normalized(), sun_dir));
-    float light = 0.34f + 0.66f * ndotl;
+    float light = 0.36f + 0.64f * ndotl;
 
     Vec3 tri_center = (p0 + p1 + p2) * (1.0f / 3.0f);
     float dist = (tri_center - cam_pos).length();
-    float fog = clampf((dist - 14.0f) / 42.0f, 0.0f, 0.75f);
-    Vec3 fog_color{0.84f, 0.78f, 0.68f};
+    float fog = clampf((dist - 18.0f) / 56.0f, 0.0f, 0.68f);
+    Vec3 fog_color{0.85f, 0.79f, 0.69f};
 
     Vec3 lit = base_color * light;
     Vec3 final_col = lit * (1.0f - fog) + fog_color * fog;
@@ -144,8 +136,23 @@ void SoftwareRasterizer::draw_triangle(
     }
 }
 
+namespace {
+Vec3 material_preview_color(const Entity& e) {
+    Vec3 base{0.62f, 0.60f, 0.56f};
+    if (e.material == "asphalt") base = {0.20f, 0.21f, 0.23f};
+    else if (e.material == "terracotta") base = {0.72f, 0.34f, 0.22f};
+    else if (e.material == "wood") base = {0.46f, 0.28f, 0.16f};
+    else if (e.material == "sandstone") base = {0.70f, 0.62f, 0.49f};
+    else if (e.material == "plaster") base = {0.84f, 0.73f, 0.55f};
+    else if (e.material == "glb_checker") base = {0.82f, 0.58f, 0.32f};
+    else if (e.material == "concrete") base = {0.48f, 0.47f, 0.45f};
+    return {base.x * e.color.x, base.y * e.color.y, base.z * e.color.z};
+}
+} // namespace
+
 void SoftwareRasterizer::draw_box(const Entity& e, const Mat4& view_proj, const Vec3& cam_pos) {
     AABB b = e.world_aabb();
+    Vec3 col = material_preview_color(e);
     Vec3 v[8] = {
         {b.min.x, b.min.y, b.max.z}, {b.max.x, b.min.y, b.max.z},
         {b.max.x, b.max.y, b.max.z}, {b.min.x, b.max.y, b.max.z},
@@ -154,16 +161,16 @@ void SoftwareRasterizer::draw_box(const Entity& e, const Mat4& view_proj, const 
     };
     struct Quad { int a, b, c, d; Vec3 n; };
     const Quad quads[6] = {
-        {0, 1, 2, 3, { 0,  0,  1}}, // +Z
-        {5, 4, 7, 6, { 0,  0, -1}}, // -Z
-        {1, 5, 6, 2, { 1,  0,  0}}, // +X
-        {4, 0, 3, 7, {-1,  0,  0}}, // -X
-        {3, 2, 6, 7, { 0,  1,  0}}, // +Y
-        {4, 5, 1, 0, { 0, -1,  0}}, // -Y
+        {0, 1, 2, 3, { 0,  0,  1}},
+        {5, 4, 7, 6, { 0,  0, -1}},
+        {1, 5, 6, 2, { 1,  0,  0}},
+        {4, 0, 3, 7, {-1,  0,  0}},
+        {3, 2, 6, 7, { 0,  1,  0}},
+        {4, 5, 1, 0, { 0, -1,  0}},
     };
     for (const auto& q : quads) {
-        draw_triangle(v[q.a], v[q.b], v[q.c], q.n, e.color, view_proj, cam_pos);
-        draw_triangle(v[q.a], v[q.c], v[q.d], q.n, e.color, view_proj, cam_pos);
+        draw_triangle(v[q.a], v[q.b], v[q.c], q.n, col, view_proj, cam_pos);
+        draw_triangle(v[q.a], v[q.c], v[q.d], q.n, col, view_proj, cam_pos);
     }
 }
 
@@ -173,6 +180,7 @@ void SoftwareRasterizer::draw_mesh(
     const Mat4& view_proj,
     const Vec3& cam_pos
 ) {
+    Vec3 col = material_preview_color(e);
     for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
         const Vertex& v0 = mesh.vertices[mesh.indices[i]];
         const Vertex& v1 = mesh.vertices[mesh.indices[i + 1]];
@@ -181,19 +189,23 @@ void SoftwareRasterizer::draw_mesh(
         Vec3 p1 = v1.position + e.position;
         Vec3 p2 = v2.position + e.position;
         Vec3 n = (v0.normal + v1.normal + v2.normal).normalized();
-        draw_triangle(p0, p1, p2, n, e.color, view_proj, cam_pos);
+        draw_triangle(p0, p1, p2, n, col, view_proj, cam_pos);
     }
 }
 
-void SoftwareRasterizer::render(const WorldScene& scene, const PlayerState& camera_player) {
+void SoftwareRasterizer::render_camera(
+    const WorldScene& scene,
+    const Vec3& eye,
+    const Vec3& target,
+    float fov_deg
+) {
     triangles_drawn_ = 0;
     clear_sky();
 
-    Vec3 eye = camera_player.eye_position();
-    Vec3 target = eye + camera_player.look_dir();
     float aspect = static_cast<float>(width_) / static_cast<float>(std::max(1, height_));
-    Mat4 proj = Mat4::perspective(deg_to_rad(65.0f), aspect, 0.1f, 150.0f);
-    Mat4 view = Mat4::look_at(eye, target, {0.0f, 1.0f, 0.0f});
+    Mat4 proj = Mat4::perspective(deg_to_rad(fov_deg), aspect, 0.1f, 180.0f);
+    Vec3 up = (std::fabs((target - eye).normalized().y) > 0.98f) ? Vec3{0, 0, -1} : Vec3{0, 1, 0};
+    Mat4 view = Mat4::look_at(eye, target, up);
     Mat4 vp = proj * view;
 
     for (const auto& e : scene.entities) {
@@ -205,6 +217,72 @@ void SoftwareRasterizer::render(const WorldScene& scene, const PlayerState& came
             draw_box(e, vp, eye);
         }
     }
+}
+
+void SoftwareRasterizer::render(const WorldScene& scene, const PlayerState& camera_player) {
+    Vec3 eye = camera_player.eye_position();
+    render_camera(scene, eye, eye + camera_player.look_dir(), 65.0f);
+}
+
+void SoftwareRasterizer::blit_panel(const SoftwareRasterizer& panel, int dst_x, int dst_y) {
+    for (int y = 0; y < panel.height_; ++y) {
+        int ty = dst_y + y;
+        if (ty < 0 || ty >= height_) continue;
+        for (int x = 0; x < panel.width_; ++x) {
+            int tx = dst_x + x;
+            if (tx < 0 || tx >= width_) continue;
+            size_t src_i = static_cast<size_t>((y * panel.width_ + x) * 3);
+            size_t dst_i = static_cast<size_t>((ty * width_ + tx) * 3);
+            color_buf_[dst_i + 0] = panel.color_buf_[src_i + 0];
+            color_buf_[dst_i + 1] = panel.color_buf_[src_i + 1];
+            color_buf_[dst_i + 2] = panel.color_buf_[src_i + 2];
+        }
+    }
+    triangles_drawn_ += panel.triangles_drawn_;
+}
+
+SoftwareRasterizer SoftwareRasterizer::render_inspect_sheet(
+    const WorldScene& scene,
+    int panel_w,
+    int panel_h
+) {
+    SoftwareRasterizer sheet(panel_w * 2, panel_h * 2);
+    // Panel 1 (Top-Left): Hero 3/4 Elevated Overview
+    SoftwareRasterizer p1(panel_w, panel_h);
+    p1.render_camera(scene, {12.0f, 8.5f, 13.5f}, {0.0f, 1.0f, -5.0f}, 55.0f);
+
+    // Panel 2 (Top-Right): Top-Down Architectural Plan View
+    SoftwareRasterizer p2(panel_w, panel_h);
+    p2.render_camera(scene, {0.0f, 34.0f, -5.0f}, {0.0f, 0.0f, -5.01f}, 60.0f);
+
+    // Panel 3 (Bottom-Left): Side Elevation (East -> West)
+    SoftwareRasterizer p3(panel_w, panel_h);
+    p3.render_camera(scene, {16.5f, 3.2f, -4.5f}, {-4.0f, 1.2f, -4.5f}, 55.0f);
+
+    // Panel 4 (Bottom-Right): Player Eye-Level Spawn View
+    SoftwareRasterizer p4(panel_w, panel_h);
+    Vec3 eye = scene.spawn_pos + Vec3{0.0f, 1.58f, 0.0f};
+    p4.render_camera(scene, eye, eye + Vec3{0.0f, -0.06f, -1.0f}, 68.0f);
+
+    sheet.blit_panel(p1, 0, 0);
+    sheet.blit_panel(p2, panel_w, 0);
+    sheet.blit_panel(p3, 0, panel_h);
+    sheet.blit_panel(p4, panel_w, panel_h);
+
+    // Crisp 2px dark divider crosshair between the 4 diagnostic views
+    for (int x = 0; x < sheet.width_; ++x) {
+        for (int dy = -1; dy <= 0; ++dy) {
+            size_t idx = static_cast<size_t>(((panel_h + dy) * sheet.width_ + x) * 3);
+            sheet.color_buf_[idx] = 24; sheet.color_buf_[idx + 1] = 26; sheet.color_buf_[idx + 2] = 30;
+        }
+    }
+    for (int y = 0; y < sheet.height_; ++y) {
+        for (int dx = -1; dx <= 0; ++dx) {
+            size_t idx = static_cast<size_t>((y * sheet.width_ + (panel_w + dx)) * 3);
+            sheet.color_buf_[idx] = 24; sheet.color_buf_[idx + 1] = 26; sheet.color_buf_[idx + 2] = 30;
+        }
+    }
+    return sheet;
 }
 
 bool SoftwareRasterizer::save_ppm(const std::string& path) const {

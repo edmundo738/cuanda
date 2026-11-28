@@ -15,7 +15,14 @@ Este ficheiro é o registo oficial de todos os assets do projeto **Cúanda** (mo
 
 | Asset | Tipo | Resolução / Especificação | Origem | Ficheiro no projeto | Estado |
 | --- | --- | --- | --- | --- | --- |
-| `reference_cube_1m` | Modelo 3D (`.glb`) | 1m × 1m × 1m, 12 tris, textura 64×64 embutida | Gerado pelo agente (Fase 0) | `tests/phase0_smoke/reference_cube_1m.glb` | Validado em geometria (aguarda importação no Godot 4 local) |
+| `reference_cube_1m` | Modelo 3D (`.glb`) | 1m × 1m × 1m, 12 tris, textura 64×64 embutida | Gerado pelo agente (Fase 0) | `tests/phase0_smoke/reference_cube_1m.glb` | Validado no loader C++20 e WebGL2 |
+| `asphalt` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/asphalt.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `concrete` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/concrete.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `terracotta` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/terracotta.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `wood` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/wood.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `sandstone` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/sandstone.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `plaster` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/plaster.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `glb_checker` | Textura referência (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/glb_checker.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 
 ---
 

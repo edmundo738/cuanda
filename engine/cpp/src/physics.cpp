@@ -1,7 +1,7 @@
 #include "cuanda/physics.hpp"
 
+#include <algorithm>
 #include <cmath>
-#include <limits>
 
 namespace cuanda {
 
@@ -21,12 +21,18 @@ bool PhysicsWorld::overlaps_solid(
     return false;
 }
 
-bool PhysicsWorld::try_mantle(PlayerState& player, const WorldScene& scene, const Vec3& wish_dir) {
-    if (wish_dir.length_sq() < 0.01f) return false;
-    Vec3 probe_pos = player.position + wish_dir.normalized() * 0.45f;
+bool PhysicsWorld::try_start_mantle(PlayerState& player, const WorldScene& scene, const Vec3& wish_dir) {
+    Vec3 dir = wish_dir;
+    if (dir.length_sq() < 0.01f) {
+        dir = {std::sin(player.yaw), 0.0f, -std::cos(player.yaw)};
+    } else {
+        dir = dir.normalized();
+    }
+
+    Vec3 probe_pos = player.position + dir * 0.55f;
     AABB probe_box{
-        {probe_pos.x - player.radius, player.position.y + 0.15f, probe_pos.z - player.radius},
-        {probe_pos.x + player.radius, player.position.y + 1.35f, probe_pos.z + player.radius},
+        {probe_pos.x - player.radius, player.position.y + 0.12f, probe_pos.z - player.radius},
+        {probe_pos.x + player.radius, player.position.y + 1.45f, probe_pos.z + player.radius},
     };
 
     const Entity* wall = nullptr;
@@ -36,12 +42,11 @@ bool PhysicsWorld::try_mantle(PlayerState& player, const WorldScene& scene, cons
 
     float top_y = wall->world_aabb().max.y;
     float delta_h = top_y - player.position.y;
-    if (delta_h <= 0.1f || delta_h > kMaxClimbHeight) {
+    if (delta_h <= 0.15f || delta_h > kMaxClimbHeight) {
         return false;
     }
 
-    // Check clearance on top of the ledge
-    Vec3 land_pos = {probe_pos.x, top_y + 0.01f, probe_pos.z};
+    Vec3 land_pos = {probe_pos.x, top_y + 0.005f, probe_pos.z};
     AABB land_box{
         {land_pos.x - player.radius, land_pos.y,                 land_pos.z - player.radius},
         {land_pos.x + player.radius, land_pos.y + player.height, land_pos.z + player.radius},
@@ -50,11 +55,13 @@ bool PhysicsWorld::try_mantle(PlayerState& player, const WorldScene& scene, cons
         return false;
     }
 
-    player.position = land_pos;
-    player.velocity.y = 0.0f;
-    player.grounded = true;
+    player.mantle_start = player.position;
+    player.mantle_end = land_pos;
+    player.mantle_timer = kMantleDuration;
+    player.velocity = {0.0f, 0.0f, 0.0f};
+    player.grounded = false;
     player.climbing = true;
-    player.last_event = "Escalou obstáculo: " + wall->name;
+    player.last_event = "A escalar obstáculo: " + wall->name;
     return true;
 }
 
@@ -67,25 +74,98 @@ void PhysicsWorld::step(
     dt = clampf(dt, 0.001f, 0.05f);
     player.yaw = input.yaw;
     player.pitch = clampf(input.pitch, -1.45f, 1.45f);
+
+    // Smoothly animate hinged doors
+    for (auto& e : scene.entities) {
+        if (e.kind == EntityKind::Door) {
+            float target_a = e.state_open ? 1.57f : 0.0f;
+            e.door_angle += (target_a - e.door_angle) * std::min(1.0f, dt * 8.0f);
+        }
+    }
+
+    // Exponentially damp stair-step camera vertical offset for butter-smooth stair climbing
+    player.step_smooth_offset *= std::exp(-16.0f * dt);
+    if (std::fabs(player.step_smooth_offset) < 0.001f) player.step_smooth_offset = 0.0f;
+
+    // Active smooth vault/mantle arc
+    if (player.mantle_timer > 0.0f) {
+        player.mantle_timer = std::max(0.0f, player.mantle_timer - dt);
+        float t = 1.0f - (player.mantle_timer / kMantleDuration);
+        float ease = t * t * (3.0f - 2.0f * t);
+        Vec3 pos{
+            player.mantle_start.x + (player.mantle_end.x - player.mantle_start.x) * ease,
+            player.mantle_start.y + (player.mantle_end.y - player.mantle_start.y) * std::sin(t * kPi * 0.5f),
+            player.mantle_start.z + (player.mantle_end.z - player.mantle_start.z) * ease,
+        };
+        player.position = pos;
+        player.climbing = (player.mantle_timer > 0.0f);
+        if (!player.climbing) {
+            player.position = player.mantle_end;
+            player.grounded = true;
+        }
+        return;
+    }
+
     player.climbing = false;
 
-    // Horizontal wish direction from yaw (yaw=0 looks along -Z)
+    // Update coyote & jump buffer timers
+    if (player.grounded) {
+        player.coyote_timer = kCoyoteTime;
+    } else {
+        player.coyote_timer = std::max(0.0f, player.coyote_timer - dt);
+    }
+
+    if (input.jump_pressed) {
+        player.jump_buffer_timer = kJumpBufferTime;
+    } else {
+        player.jump_buffer_timer = std::max(0.0f, player.jump_buffer_timer - dt);
+    }
+
+    // Wish direction in XZ plane
     Vec3 forward{std::sin(player.yaw), 0.0f, -std::cos(player.yaw)};
     Vec3 right{std::cos(player.yaw), 0.0f, std::sin(player.yaw)};
     Vec3 wish = forward * input.move_forward + right * input.move_right;
     if (wish.length_sq() > 1.0f) wish = wish.normalized();
 
-    float speed = input.sprint ? kSprintSpeed : kWalkSpeed;
-    player.velocity.x = wish.x * speed;
-    player.velocity.z = wish.z * speed;
+    float max_speed = input.sprint ? kSprintSpeed : kWalkSpeed;
 
-    // Jump or mantle climbable ledge
-    if (input.jump_pressed) {
-        if (try_mantle(player, scene, wish)) {
-            // Mantled successfully onto ledge
-        } else if (player.grounded) {
+    // AAA ground friction + smooth acceleration (or lighter air control)
+    if (player.grounded) {
+        float drop = std::exp(-kGroundFriction * dt);
+        if (wish.length_sq() < 0.001f) {
+            player.velocity.x *= drop;
+            player.velocity.z *= drop;
+            if (std::fabs(player.velocity.x) < 0.02f) player.velocity.x = 0.0f;
+            if (std::fabs(player.velocity.z) < 0.02f) player.velocity.z = 0.0f;
+        } else {
+            Vec3 target_v = wish * max_speed;
+            float alpha = 1.0f - std::exp(-(kGroundAccel / max_speed) * dt);
+            player.velocity.x += (target_v.x - player.velocity.x) * alpha;
+            player.velocity.z += (target_v.z - player.velocity.z) * alpha;
+        }
+    } else {
+        player.velocity.x += wish.x * kAirAccel * dt;
+        player.velocity.z += wish.z * kAirAccel * dt;
+        float hspd = std::hypot(player.velocity.x, player.velocity.z);
+        if (hspd > max_speed) {
+            float scale = max_speed / hspd;
+            player.velocity.x *= scale;
+            player.velocity.z *= scale;
+        }
+    }
+
+    // Buffered jump or ledge mantle
+    if (player.jump_buffer_timer > 0.0f) {
+        if (try_start_mantle(player, scene, wish)) {
+            player.jump_buffer_timer = 0.0f;
+            player.coyote_timer = 0.0f;
+            return;
+        }
+        if (player.coyote_timer > 0.0f) {
             player.velocity.y = kJumpVelocity;
             player.grounded = false;
+            player.coyote_timer = 0.0f;
+            player.jump_buffer_timer = 0.0f;
             player.last_event = "Salto executado.";
         }
     }
@@ -93,7 +173,7 @@ void PhysicsWorld::step(
     // Apply gravity
     player.velocity.y += kGravity * dt;
 
-    // Move X with stair step-up support
+    // Horizontal axis-separated sweep with smooth stair step-up
     auto move_axis_horiz = [&](float delta, bool is_x) {
         if (std::fabs(delta) < 1e-6f) return;
         Vec3 candidate = player.position;
@@ -107,7 +187,7 @@ void PhysicsWorld::step(
             player.position = candidate;
             return;
         }
-        // Try auto step-up (stairs)
+
         if (player.grounded) {
             Vec3 stepped = candidate;
             stepped.y += kStepHeight;
@@ -116,8 +196,20 @@ void PhysicsWorld::step(
                 {stepped.x + player.radius, stepped.y + player.height, stepped.z + player.radius},
             };
             if (!overlaps_solid(step_box, scene)) {
-                player.position = stepped;
-                // Snap back down to exact step surface in vertical pass
+                // Find exact floor height beneath stepped candidate so we don't pop higher than the step
+                float best_y = player.position.y;
+                for (const auto& e : scene.entities) {
+                    if (!e.solid || (e.kind == EntityKind::Door && e.state_open)) continue;
+                    AABB eb = e.world_aabb();
+                    bool hz = (stepped.x + player.radius > eb.min.x && stepped.x - player.radius < eb.max.x) &&
+                              (stepped.z + player.radius > eb.min.z && stepped.z - player.radius < eb.max.z);
+                    if (hz && eb.max.y > best_y && eb.max.y <= player.position.y + kStepHeight + 0.01f) {
+                        best_y = eb.max.y;
+                    }
+                }
+                float old_y = player.position.y;
+                player.position = {stepped.x, best_y, stepped.z};
+                player.step_smooth_offset += (old_y - best_y);
                 return;
             }
         }
@@ -152,14 +244,13 @@ void PhysicsWorld::step(
         player.grounded = false;
     }
 
-    // Safety floor clamp so player cannot fall infinitely off test arena
     if (player.position.y < -15.0f) {
-        player.position = {0.0f, 0.5f, 6.0f};
+        player.position = scene.spawn_pos;
         player.velocity = {0.0f, 0.0f, 0.0f};
         player.last_event = "Respawn automático no ponto inicial.";
     }
 
-    // Interaction raycast check
+    // Interaction raycast
     uint32_t focus_id = 0;
     float focus_dist = 0.0f;
     if (raycast_interactable(player, scene, kInteractRange, focus_id, focus_dist)) {
