@@ -8,6 +8,7 @@
 | `DEC-002` | 2026-11-28 | **Construção 100% artesanal/manual** do mundo definitivo (proibida geração procedural do mapa geográfico). | Todo o terreno, costa, bairros, estradas e edifícios seguem a planta-mestra editada manualmente. |
 | `DEC-003` | 2026-11-28 | **Repositório externo oficial de assets do criador:** `https://github.com/edmundo738/Nsambo/tree/arena/caa2461b-nsambo/game-assets`. | Consultar sempre antes de criar novos assets; manter inventário atualizado em `docs/ASSET_CATALOG.md`. |
 | `DEC-004` | 2026-11-28 | **Renderer inicial `gl_compatibility` (Compatibility)** em Godot 4 (`4.7.2-stable`), seguindo a política de compatibilidade com hardware modesto/antigo. | Máxima compatibilidade (OpenGL 3.3 / ANGLE em Windows) e alinhamento com estética PSX/PS1 modernizada. |
+| `DEC-005` | 2026-11-28 | **Cúanda Engine própria em C++20 + Rust (via C ABI `cuanda_ffi.h`) + Viewport WebGL2 PSX-modernizado.** | Permite compilar, testar e jogar o projeto diretamente no ambiente de desenvolvimento e manter portabilidade nativa C++/Rust. |
 
 ---
 

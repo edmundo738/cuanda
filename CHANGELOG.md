@@ -2,6 +2,16 @@
 
 Todas as alterações relevantes do projeto são documentadas neste ficheiro.
 
+## [Engine v0.1 — Cúanda Engine (C++20 + Rust ABI)] - 2026-11-28
+
+### Adicionado
+- `engine/cpp/`: núcleo nativo C++20 com matemática 3D, parser binário glTF 2.0 (`.glb`), ECS/cena artesanal, física 3D (gravidade, salto, subida de escadas, escalada/mantle de muros, raycast de portas), rasterizador 3D software com clipping Sutherland–Hodgman, C ABI (`cuanda_ffi.h`) e servidor HTTP POSIX (`0.0.0.0:8080`).
+- `engine/cpp/tests/test_engine.cpp`: suite de 19 testes automatizados (19/19 aprovados).
+- `engine/rust/cuanda_gameplay/`: crate Rust 2021 (`economy`, `needs`, `law`, `streaming`) alinhado à C ABI `cuanda_ffi.h` com testes unitários.
+- `engine/viewer/`: viewport WebGL2 PSX-modernizado em tempo real servido diretamente pelo binário C++20.
+- `scripts/tools/build_engine.sh`: script de compilação híbrida (liga Rust automaticamente se `cargo` existir).
+- `docs/testing/engine_phase0_report.md` e `tests/engine/render_test_output.png`: relatório técnico e captura visual validada da engine.
+
 ## [Fase 0 — Preparação] - 2026-11-28
 
 ### Adicionado

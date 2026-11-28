@@ -1,43 +1,43 @@
 # Cúanda
 
-Jogo 3D sandbox de mundo aberto ambientado em **Cúanda**, uma cidade fictícia inspirada na geografia, arquitetura e cultura de Luanda, Angola. Vive como quiseres: trabalha, estuda, explora, cria relações e enfrenta escolhas. Respeita a lei ou sofre as consequências. Um mundo artesanal de **60 km²**, em estilo **PSX/PS1 modernizado**, desenvolvido em **Godot 4**.
+Jogo 3D sandbox de mundo aberto ambientado em **Cúanda**, uma cidade fictícia inspirada na geografia, arquitetura e cultura de Luanda, Angola. Vive como quiseres: trabalha, estuda, explora, cria relações e enfrenta escolhas. Respeita a lei ou sofre as consequências. Um mundo artesanal de **60 km²**, em estilo **PSX/PS1 modernizado**, alimentado pela **Cúanda Engine (C++20 Core + Rust Gameplay ABI + WebGL2 PSX Viewport)**.
 
 ---
 
 ## Arquitetura do Projeto
 
+- **Cúanda Engine (`engine/`):**
+  - `engine/cpp/`: núcleo nativo em **C++20** (matemática 3D, loader nativo `.glb`/glTF 2.0, física 3D com salto/escadas/escalada/raycast, rasterizador 3D por software com near-plane clipping para self-tests headless, C ABI `cuanda_ffi.h` e servidor HTTP POSIX).
+  - `engine/rust/cuanda_gameplay/`: módulo **Rust** (economia em Kwanzas, necessidades vitais, consequências legais e mapeamento determinístico dos setores manuais de 60 km², ligado via `extern "C"`).
+  - `engine/viewer/`: viewport **WebGL2 PSX-modernizado** servido em tempo real pela engine C++ (`0.0.0.0:8080`).
 - **Mundo Principal (`Cuanda_Main` — 60 km²):** construído manualmente a partir de uma planta-mestra única (geografia completa primeiro, cidade progressivamente por cima).
-- **Laboratório de Testes (`Cuanda Test Grounds`):** mapa independente para desenvolver e validar mecânicas (movimento, escalada, veículos, interações, NPCs) antes de integrar no mundo principal.
-- **Sistemas Reutilizáveis (`systems/`):** mecânicas desacopladas da geografia.
+- **Laboratório de Testes (`Cuanda Test Grounds`):** mapa independente para desenvolver e validar mecânicas antes de integrar no mundo principal.
 - **Manual do Agente:** ver [`AGENT_INSTRUCTIONS.md`](AGENT_INSTRUCTIONS.md).
 - **Catálogo de Assets:** ver [`docs/ASSET_CATALOG.md`](docs/ASSET_CATALOG.md).
 - **Repositório Externo Oficial de Assets:** [`edmundo738/Nsambo` (`game-assets/`)](https://github.com/edmundo738/Nsambo/tree/arena/caa2461b-nsambo/game-assets).
 
 ---
 
-## Fase 0 — Instalação Rápida do Godot 4 (4.7.2-stable)
+## Compilar e Executar a Cúanda Engine
 
-Os scripts abaixo descarregam a release oficial do Godot 4 a partir de `github.com/godotengine/godot`, validam o checksum **SHA-512**, importam o projeto e executam o smoke test 3D (`tests/phase0_smoke/Phase0_SmokeTest.tscn`):
-
-### Windows (PowerShell)
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\tools\install_godot.ps1
-```
-*(Em placas gráficas antigas / OpenGL < 3.3, usar `-UseAngle` para ativar o driver `opengl3_angle`.)*
-
-### Linux (Bash)
 ```bash
-./scripts/tools/install_godot.sh
+# Compila C++20 (+ liga o módulo Rust automaticamente se cargo estiver instalado) e executa testes
+./scripts/tools/build_engine.sh
+
+# Inicia o servidor da engine + viewport WebGL2 ao vivo em http://0.0.0.0:8080
+./build/cuanda_engine --serve --host 0.0.0.0 --port 8080 --root .
 ```
 
-### Consultar Assets do Repositório Nsambo
-```bash
-./scripts/tools/fetch_nsambo_assets.sh --list
-```
+### Controlos no Viewport ao Vivo
+- **Clique / Arrastar:** rodar câmara
+- **W / A / S / D:** mover · **Shift:** correr
+- **Espaço:** saltar ou escalar o muro terracota de 1,40 m
+- **E:** abrir/fechar a porta interativa (mirar à distância de interação)
+- **P:** alternar PSX vertex snap · **R:** repor posição inicial
 
 ---
 
 ## Estado Atual
 
-- **Fase 0 (Preparação):** estrutura base, configuração Godot 4 (`gl_compatibility`), cena de smoke test 3D, modelo de referência `.glb` (1m), scripts de instalação oficial com SHA-512 e documentação inicial prontos. Ver relatório completo em [`docs/testing/phase0_environment_report.md`](docs/testing/phase0_environment_report.md).
-- **Próximo passo:** validar o Godot 4 no computador local e confirmar a decisão `DEC-PEND-001` (definição dos 60 km²: terra firme vs terra + oceano) antes de iniciar a **Fase 1 (Planta-Mestra e Geografia)**.
+- **Engine v0.1 + Fase 0:** núcleo C++20 compilado e validado (19/19 testes), loader GLB validado em `tests/phase0_smoke/reference_cube_1m.glb`, self-test visual 3D validado (`tests/engine/render_test_output.png`), crate Rust FFI pronto e servidor ao vivo ativo. Ver [`docs/testing/engine_phase0_report.md`](docs/testing/engine_phase0_report.md).
+- **Próximo passo:** confirmar a decisão `DEC-PEND-001` (definição exata dos 60 km²: terra + costa/baía vs só terra firme) para iniciar a **Fase 1 — Planta-Mestra e Geografia completa de Cúanda**.

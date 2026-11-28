@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cúanda Engine v0.1 — C++20 Core + Rust ABI</title>
+  <style>
+    :root {
+      --bg: #111316;
+      --panel: rgba(16, 19, 24, 0.82);
+      --border: rgba(236, 168, 92, 0.35);
+      --accent: #eca85c;
+      --text: #eef1f4;
+      --muted: #9aa6b2;
+      --ok: #64d88a;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg); color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      user-select: none;
+    }
+    #viewport {
+      width: 100vw; height: 100vh; display: block;
+      image-rendering: pixelated;
+      cursor: crosshair;
+    }
+    .hud-top-left {
+      position: fixed; top: 14px; left: 14px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 6px; padding: 10px 14px; width: 340px;
+      backdrop-filter: blur(6px); font-size: 12px; line-height: 1.5;
+    }
+    .hud-title {
+      color: var(--accent); font-weight: 700; font-size: 13px;
+      letter-spacing: 0.04em; margin-bottom: 6px;
+      display: flex; justify-content: space-between; align-items: center;
+    }
+    .badge {
+      background: rgba(100, 216, 138, 0.16); color: var(--ok);
+      border: 1px solid rgba(100, 216, 138, 0.4);
+      padding: 1px 6px; border-radius: 4px; font-size: 10px;
+    }
+    .row { display: flex; justify-content: space-between; gap: 8px; }
+    .lbl { color: var(--muted); }
+    .val { color: var(--text); font-weight: 600; text-align: right; }
+    .divider { border-top: 1px solid rgba(255,255,255,0.08); margin: 6px 0; }
+
+    .hud-top-right {
+      position: fixed; top: 14px; right: 14px;
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 6px; padding: 10px 14px; width: 280px;
+      backdrop-filter: blur(6px); font-size: 12px; line-height: 1.5;
+    }
+    .btn-row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+    button {
+      background: rgba(236, 168, 92, 0.14); color: var(--accent);
+      border: 1px solid var(--border); border-radius: 4px;
+      padding: 5px 8px; font-family: inherit; font-size: 11px;
+      cursor: pointer; transition: background 0.15s;
+    }
+    button:hover { background: rgba(236, 168, 92, 0.28); }
+    button.active { background: var(--accent); color: #16181d; font-weight: 700; }
+
+    .crosshair {
+      position: fixed; top: 50%; left: 50%;
+      width: 14px; height: 14px; margin: -7px 0 0 -7px;
+      pointer-events: none;
+    }
+    .crosshair::before, .crosshair::after {
+      content: ""; position: absolute; background: rgba(255, 255, 255, 0.85);
+    }
+    .crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+    .crosshair::after  { top: 6px; left: 0; width: 14px; height: 2px; }
+
+    #interact-prompt {
+      position: fixed; top: calc(50% + 22px); left: 50%;
+      transform: translateX(-50%);
+      background: rgba(16, 19, 24, 0.9); border: 1px solid var(--accent);
+      color: var(--accent); padding: 5px 12px; border-radius: 4px;
+      font-size: 12px; font-weight: 700; display: none; pointer-events: none;
+    }
+
+    .hud-bottom {
+      position: fixed; bottom: 14px; left: 14px; right: 14px;
+      display: flex; justify-content: space-between; align-items: flex-end;
+      pointer-events: none; gap: 12px;
+    }
+    .event-box {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 6px; padding: 8px 12px; font-size: 12px;
+      max-width: 520px; pointer-events: auto;
+    }
+    .controls-box {
+      background: var(--panel); border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 6px; padding: 8px 12px; font-size: 11px; color: var(--muted);
+    }
+    .controls-box strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+  <div class="crosshair"></div>
+  <div id="interact-prompt"></div>
+
+  <div class="hud-top-left">
+    <div class="hud-title">
+      <span>CÚANDA ENGINE v0.1</span>
+      <span class="badge" id="status-badge">C++20 LIVE</span>
+    </div>
+    <div class="row"><span class="lbl">Mapa</span><span class="val" id="hud-scene">A carregar...</span></div>
+    <div class="row"><span class="lbl">Posição (m)</span><span class="val" id="hud-pos">0.00, 0.00, 0.00</span></div>
+    <div class="row"><span class="lbl">Estado Física</span><span class="val" id="hud-phys">—</span></div>
+    <div class="row"><span class="lbl">Setor 60 km²</span><span class="val" id="hud-sector">—</span></div>
+    <div class="divider"></div>
+    <div class="row"><span class="lbl">FPS / C++ Tick</span><span class="val" id="hud-perf">—</span></div>
+    <div class="row"><span class="lbl">GLB Loader C++</span><span class="val" id="hud-glb">—</span></div>
+    <div class="row"><span class="lbl">Rust FFI ABI</span><span class="val" id="hud-abi">—</span></div>
+  </div>
+
+  <div class="hud-top-right">
+    <div class="hud-title"><span>SIMULAÇÃO &amp; ESTILO PSX</span></div>
+    <div class="row"><span class="lbl">Saldo</span><span class="val" id="hud-kz">25 000 Kz</span></div>
+    <div class="row"><span class="lbl">Energia</span><span class="val" id="hud-energy">100%</span></div>
+    <div class="row"><span class="lbl">Fome / Hidratação</span><span class="val" id="hud-needs">88% / 92%</span></div>
+    <div class="btn-row">
+      <button id="btn-psx" class="active">PSX Snap: ON</button>
+      <button id="btn-retro">Resolução Retro</button>
+      <button id="btn-reset">Repor Posição [R]</button>
+    </div>
+  </div>
+
+  <div class="hud-bottom">
+    <div class="event-box">
+      <span class="lbl">Evento do Motor: </span>
+      <span id="hud-event">A ligar ao núcleo C++20...</span>
+    </div>
+    <div class="controls-box">
+      <strong>Clique / Arrastar:</strong> Câmara ·
+      <strong>WASD:</strong> Mover ·
+      <strong>Shift:</strong> Correr ·
+      <strong>Espaço:</strong> Saltar / Escalar muro ·
+      <strong>E:</strong> Porta ·
+      <strong>R:</strong> Reset
+    </div>
+  </div>
+
+  <script src="/renderer.js"></script>
+</body>
+</html>
