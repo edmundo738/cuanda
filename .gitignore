@@ -23,3 +23,17 @@ mono_crash.*.json
 *.exe
 # Uncomment if your project does not version PCK files as runtime dependencies.
 # *.pck
+
+# Local tool binaries and caches (installed on developer machine)
+tools/godot/
+tools/blender/
+tools/nsambo_cache/
+.venv/
+__pycache__/
+*.pyc
+*.log
+
+# Blender backup files
+*.blend1
+*.blend2
+*.blend3
