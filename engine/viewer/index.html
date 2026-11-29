@@ -85,20 +85,23 @@
     }
 
     #event-banner {
-      position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%);
-      background: rgba(18, 24, 32, 0.88);
+      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
+      background: rgba(18, 24, 32, 0.90);
       border: 1px solid rgba(118, 212, 166, 0.55);
-      color: #c5f7df; padding: 7px 14px; border-radius: 6px;
+      color: #c5f7df; padding: 6px 14px; border-radius: 6px;
       font-size: 12px; pointer-events: none; max-width: 680px; text-align: center;
+      z-index: 10;
     }
 
     #controls-bar {
-      position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%);
-      background: rgba(14, 19, 25, 0.85);
+      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+      background: rgba(14, 19, 25, 0.88);
       border: 1px solid rgba(255,255,255,0.16);
-      border-radius: 8px; padding: 7px 14px;
+      border-radius: 8px; padding: 6px 12px;
       font-size: 11px; color: #d5dde6;
-      display: flex; gap: 11px; align-items: center; flex-wrap: wrap;
+      display: flex; gap: 9px; align-items: center; flex-wrap: nowrap;
+      white-space: nowrap; max-width: 96vw; overflow-x: auto;
+      z-index: 10;
     }
     kbd {
       background: #273240; border: 1px solid #485b72;
@@ -185,6 +188,6 @@
     </div>
   </div>
 
-  <script src="/renderer.js"></script>
+  <script src="/renderer.js?v=3.1"></script>
 </body>
 </html>

@@ -2,9 +2,39 @@
   'use strict';
 
   const canvas = document.getElementById('glcanvas');
+  const overlay = document.getElementById('click-overlay');
+  const banner = document.getElementById('event-banner');
+
+  function showFatalError(msg) {
+    console.error('[CUANDA]', msg);
+    if (banner) {
+      banner.style.borderColor = '#ff7b7b';
+      banner.style.color = '#ffd4d4';
+      banner.textContent = `Erro gráfico: ${msg}`;
+    }
+    const info = document.getElementById('engine-info');
+    if (info) info.textContent = `Erro WebGL2: ${msg}`;
+  }
+
+  // Bind start overlay IMMEDIATELY so clicking ALWAYS works even if pointer lock is restricted
+  let pointerLocked = false;
+  let draggingLook = false;
+  let lastMouseX = 0, lastMouseY = 0;
+
+  function enterGame() {
+    if (overlay) overlay.style.display = 'none';
+    try {
+      if (canvas && canvas.requestPointerLock) {
+        const res = canvas.requestPointerLock();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      }
+    } catch (_) {}
+  }
+  if (overlay) overlay.addEventListener('click', enterGame);
+
   const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
   if (!gl) {
-    document.getElementById('event-banner').textContent = 'Erro: WebGL2 não suportado neste navegador.';
+    showFatalError('WebGL2 não suportado neste navegador.');
     return;
   }
   const anisoExt = gl.getExtension('EXT_texture_filter_anisotropic') ||
@@ -146,6 +176,10 @@
 
   const MAIN_FS = `#version 300 es
   precision highp float;
+  precision highp int;
+  precision highp sampler2D;
+  precision highp sampler2DShadow;
+
   in vec3 v_world_pos;
   in vec3 v_world_norm;
   in vec2 v_uv;
@@ -156,24 +190,24 @@
   uniform float u_highlight;
   uniform int u_psx_mode;
   uniform int u_use_tex;
+  uniform int u_has_shadow;
   uniform sampler2D u_tex;
   uniform sampler2DShadow u_shadow_map;
 
   out vec4 outColor;
 
-  float bayer4x4(ivec2 p) {
-    int x = p.x & 3;
-    int y = p.y & 3;
-    int m[16] = int[16](
-       0,  8,  2, 10,
-      12,  4, 14,  6,
-       3, 11,  1,  9,
-      15,  7, 13,  5
-    );
-    return (float(m[y * 4 + x]) + 0.5) / 16.0 - 0.5;
+  float bayer2(float x, float y) {
+    return mod(2.0 * x + 3.0 * y, 4.0);
+  }
+  float bayer4x4(vec2 fragCoord) {
+    vec2 p = floor(mod(fragCoord, 4.0));
+    float b = 4.0 * bayer2(mod(p.x, 2.0), mod(p.y, 2.0))
+            + bayer2(floor(p.x * 0.5), floor(p.y * 0.5));
+    return (b + 0.5) / 16.0 - 0.5;
   }
 
   float calcShadow(vec4 lp, vec3 n, vec3 ldir) {
+    if (u_has_shadow == 0) return 1.0;
     vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
     if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
     float bias = max(0.0018 * (1.0 - dot(n, ldir)), 0.0005);
@@ -181,7 +215,7 @@
     vec2 ts = vec2(1.0 / 2048.0);
     for (int x = -1; x <= 1; x++) {
       for (int y = -1; y <= 1; y++) {
-        sum += texture(u_shadow_map, vec3(p.xy + vec2(x, y) * ts, p.z - bias));
+        sum += texture(u_shadow_map, vec3(p.xy + vec2(float(x), float(y)) * ts, p.z - bias));
       }
     }
     return sum / 9.0;
@@ -209,10 +243,9 @@
     vec3 skyFog = vec3(0.68, 0.79, 0.91);
     vec3 col = mix(lit, skyFog, fog * 0.80);
 
-    // Coherent Modernized-PSX: subtle ordered 4x4 Bayer dithering + warm 32-level color depth
-    // (Clean geometry, crisp textures, zero wall-warping distortion!)
+    // Coherent Modernized-PSX: ordered 4x4 Bayer dithering + warm 32-level color depth
     if (u_psx_mode == 1) {
-      float d = bayer4x4(ivec2(gl_FragCoord.xy)) / 32.0;
+      float d = bayer4x4(gl_FragCoord.xy) / 32.0;
       col = floor(clamp(col + d, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
     }
 
@@ -220,8 +253,14 @@
     outColor = vec4(col, 1.0);
   }`;
 
-  const shadowProg = linkProgram(SHADOW_VS, SHADOW_FS);
-  const mainProg   = linkProgram(MAIN_VS, MAIN_FS);
+  let shadowProg, mainProg;
+  try {
+    shadowProg = linkProgram(SHADOW_VS, SHADOW_FS);
+    mainProg   = linkProgram(MAIN_VS, MAIN_FS);
+  } catch (err) {
+    showFatalError(err.message || String(err));
+    return;
+  }
   const sLoc = { lightVP: gl.getUniformLocation(shadowProg, 'u_light_vp'), model: gl.getUniformLocation(shadowProg, 'u_model') };
   const mLoc = {
     vp: gl.getUniformLocation(mainProg, 'u_vp'),
@@ -235,6 +274,7 @@
     highlight: gl.getUniformLocation(mainProg, 'u_highlight'),
     psxMode: gl.getUniformLocation(mainProg, 'u_psx_mode'),
     useTex: gl.getUniformLocation(mainProg, 'u_use_tex'),
+    hasShadow: gl.getUniformLocation(mainProg, 'u_has_shadow'),
     tex: gl.getUniformLocation(mainProg, 'u_tex'),
     shadowMap: gl.getUniformLocation(mainProg, 'u_shadow_map'),
   };
@@ -255,6 +295,7 @@
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadowTex, 0);
   gl.drawBuffers([gl.NONE]);
   gl.readBuffer(gl.NONE);
+  const shadowOK = (gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
   // ---------- Geometry Builders: Unit Box + Unit Sloped Ramp Wedge ----------
@@ -1264,23 +1305,28 @@
 
   // ---------- Input ----------
   const keys = new Set();
-  let pointerLocked = false, queuedJump = false, queuedInteract = false;
+  let queuedJump = false, queuedInteract = false;
 
-  const overlay = document.getElementById('click-overlay');
-  overlay.addEventListener('click', () => {
-    overlay.style.display = 'none';
-    if (canvas.requestPointerLock) canvas.requestPointerLock();
-  });
   canvas.addEventListener('click', () => {
-    if (!pointerLocked && canvas.requestPointerLock) canvas.requestPointerLock();
+    if (!pointerLocked) enterGame();
   });
+  canvas.addEventListener('mousedown', (e) => {
+    if (!pointerLocked) { draggingLook = true; lastMouseX = e.clientX; lastMouseY = e.clientY; }
+  });
+  window.addEventListener('mouseup', () => { draggingLook = false; });
   document.addEventListener('pointerlockchange', () => {
     pointerLocked = (document.pointerLockElement === canvas);
   });
   document.addEventListener('mousemove', (e) => {
-    if (!pointerLocked) return;
-    player.yaw += e.movementX * 0.0022;
-    player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - e.movementY * 0.0022));
+    if (pointerLocked) {
+      player.yaw += e.movementX * 0.0022;
+      player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - e.movementY * 0.0022));
+    } else if (draggingLook) {
+      const dx = e.clientX - lastMouseX, dy = e.clientY - lastMouseY;
+      lastMouseX = e.clientX; lastMouseY = e.clientY;
+      player.yaw += dx * 0.004;
+      player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - dy * 0.004));
+    }
   });
   window.addEventListener('keydown', (e) => {
     const code = e.code;
@@ -1404,17 +1450,19 @@
 
     // Pass 1: 2048x2048 Shadow Map
     gl.enable(gl.DEPTH_TEST);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
-    gl.viewport(0, 0, SHADOW_RES, SHADOW_RES);
-    gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(shadowProg);
-    gl.uniformMatrix4fv(sLoc.lightVP, false, curLightVP);
-    activePass = 'shadow';
-    if (sceneData) {
-      for (const e of sceneData.entities) renderEntity(e);
-      for (const n of npcs) renderNpc(n);
+    if (shadowOK) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
+      gl.viewport(0, 0, SHADOW_RES, SHADOW_RES);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      gl.useProgram(shadowProg);
+      gl.uniformMatrix4fv(sLoc.lightVP, false, curLightVP);
+      activePass = 'shadow';
+      if (sceneData) {
+        for (const e of sceneData.entities) renderEntity(e);
+        for (const n of npcs) renderNpc(n);
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
     // Pass 2: Main Coherent Modernized-PSX Forward Render
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -1432,6 +1480,7 @@
     gl.uniformMatrix4fv(mLoc.lightVP, false, curLightVP);
     gl.uniform3fv(mLoc.camPos, eye);
     gl.uniform1i(mLoc.psxMode, psxMode ? 1 : 0);
+    gl.uniform1i(mLoc.hasShadow, shadowOK ? 1 : 0);
     gl.uniform1i(mLoc.tex, 0);
     gl.uniform1i(mLoc.shadowMap, 1);
     gl.activeTexture(gl.TEXTURE1);

@@ -70,6 +70,16 @@ bool extract_json_bool(const std::string& body, const std::string& key, bool fal
     return fallback;
 }
 
+void send_all(int fd, const void* data, size_t len) {
+    const char* p = static_cast<const char*>(data);
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = ::send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+        if (n <= 0) break;
+        sent += static_cast<size_t>(n);
+    }
+}
+
 void send_http(
     int fd,
     int status,
@@ -89,10 +99,8 @@ void send_http(
         << "Cache-Control: " << cache_ctrl << "\r\n"
         << "Connection: close\r\n\r\n";
     std::string h = hdr.str();
-    ssize_t u1 = ::send(fd, h.data(), h.size(), MSG_NOSIGNAL);
-    ssize_t u2 = len > 0 ? ::send(fd, data, len, MSG_NOSIGNAL) : 0;
-    (void)u1;
-    (void)u2;
+    send_all(fd, h.data(), h.size());
+    if (len > 0) send_all(fd, data, len);
 }
 
 void send_text(int fd, int st, const std::string& st_txt, const std::string& ct, const std::string& body) {
