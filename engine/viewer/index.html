@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cúanda Engine v0.3 — Test Grounds (Física + Doméstico + NPCs)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #141920; color: #f5efe6;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      user-select: none;
+    }
+    #glcanvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+
+    #hud-top {
+      position: fixed; top: 12px; left: 12px;
+      background: rgba(15, 20, 27, 0.80);
+      border: 1px solid rgba(236, 174, 96, 0.42);
+      border-radius: 8px; padding: 10px 14px;
+      font-size: 12px; line-height: 1.5; max-width: 470px;
+      backdrop-filter: blur(6px);
+      pointer-events: none;
+    }
+    #hud-top .title {
+      color: #f3b35c; font-weight: 700; font-size: 13px;
+      letter-spacing: 0.4px; margin-bottom: 3px;
+    }
+    #hud-top .sub { color: #9fc0d8; font-size: 11px; margin-bottom: 4px; }
+    #hud-top .badge {
+      display: inline-block; padding: 1px 6px; border-radius: 4px;
+      background: rgba(94, 214, 152, 0.16); color: #7ae9b1;
+      border: 1px solid rgba(122, 233, 177, 0.35);
+      font-size: 10px; margin-left: 4px;
+    }
+
+    #hud-right {
+      position: fixed; top: 12px; right: 12px;
+      background: rgba(15, 20, 27, 0.80);
+      border: 1px solid rgba(128, 172, 208, 0.38);
+      border-radius: 8px; padding: 10px 14px;
+      font-size: 12px; line-height: 1.55; min-width: 245px;
+      backdrop-filter: blur(6px);
+      pointer-events: none;
+    }
+    .bar-wrap {
+      height: 6px; width: 100%; background: rgba(255,255,255,0.12);
+      border-radius: 3px; overflow: hidden; margin: 2px 0 6px;
+    }
+    .bar-fill { height: 100%; transition: width 0.12s ease; }
+
+    #npc-box {
+      position: fixed; right: 12px; bottom: 56px;
+      background: rgba(15, 20, 27, 0.82);
+      border: 1px solid rgba(130, 198, 224, 0.35);
+      border-radius: 8px; padding: 8px 12px;
+      font-size: 11px; line-height: 1.48; min-width: 255px; max-width: 340px;
+      backdrop-filter: blur(6px);
+      pointer-events: none;
+    }
+    #npc-box .npc-hdr { color: #8ad6f0; font-weight: 700; margin-bottom: 4px; }
+    .npc-row { color: #dce7ef; margin-bottom: 2px; }
+    .npc-tag { color: #f3b35c; font-weight: 700; }
+
+    #crosshair {
+      position: fixed; left: 50%; top: 50%;
+      width: 14px; height: 14px; margin: -7px 0 0 -7px;
+      pointer-events: none;
+    }
+    #crosshair::before, #crosshair::after {
+      content: ""; position: absolute; background: rgba(255, 244, 224, 0.92);
+      box-shadow: 0 0 3px rgba(0, 0, 0, 0.85);
+    }
+    #crosshair::before { left: 6px; top: 0; width: 2px; height: 14px; }
+    #crosshair::after { top: 6px; left: 0; height: 2px; width: 14px; }
+
+    #interact-prompt {
+      position: fixed; left: 50%; top: 56%; transform: translateX(-50%);
+      background: rgba(18, 24, 32, 0.90);
+      border: 1px solid #f3b35c; color: #ffe5bc;
+      padding: 6px 14px; border-radius: 6px;
+      font-size: 13px; font-weight: 600; display: none;
+      pointer-events: none;
+    }
+
+    #event-banner {
+      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
+      background: rgba(18, 24, 32, 0.90);
+      border: 1px solid rgba(118, 212, 166, 0.55);
+      color: #c5f7df; padding: 6px 14px; border-radius: 6px;
+      font-size: 12px; pointer-events: none; max-width: 680px; text-align: center;
+      z-index: 10;
+    }
+
+    #controls-bar {
+      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+      background: rgba(14, 19, 25, 0.88);
+      border: 1px solid rgba(255,255,255,0.16);
+      border-radius: 8px; padding: 6px 12px;
+      font-size: 11px; color: #d5dde6;
+      display: flex; gap: 9px; align-items: center; flex-wrap: nowrap;
+      white-space: nowrap; max-width: 96vw; overflow-x: auto;
+      z-index: 10;
+    }
+    kbd {
+      background: #273240; border: 1px solid #485b72;
+      border-radius: 4px; padding: 1px 5px; color: #fff; font-size: 11px;
+    }
+    button.btn {
+      background: #2b3c4f; color: #f6e7cf; border: 1px solid #597490;
+      border-radius: 5px; padding: 3px 9px; font-family: inherit;
+      font-size: 11px; cursor: pointer;
+    }
+    button.btn:hover { background: #385069; }
+
+    #click-overlay {
+      position: fixed; inset: 0;
+      background: rgba(11, 16, 22, 0.62);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 20; cursor: pointer;
+    }
+    #click-card {
+      background: rgba(18, 25, 34, 0.96);
+      border: 1px solid #f3b35c; border-radius: 12px;
+      padding: 24px 30px; max-width: 560px; text-align: center;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.60);
+    }
+    #click-card h1 { color: #f3b35c; font-size: 20px; margin-bottom: 8px; }
+    #click-card p { font-size: 13px; color: #d8e2ec; line-height: 1.55; margin-bottom: 12px; }
+    #click-card .pill {
+      display: inline-block; background: #e89b3c; color: #161b22;
+      font-weight: 700; padding: 8px 18px; border-radius: 6px; font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="glcanvas"></canvas>
+  <div id="crosshair"></div>
+  <div id="interact-prompt"></div>
+  <div id="event-banner">Cúanda Engine v0.3 — Física corrigida, Zona Doméstica, NPCs inteligentes e props Nsambo prontos.</div>
+
+  <div id="hud-top">
+    <div class="title">CÚANDA ENGINE v0.3 — TEST GROUNDS <span class="badge" id="audit-badge">AUDIT OK</span></div>
+    <div class="sub" id="engine-info">A carregar núcleo C++20 + texturas + NPCs...</div>
+    <div id="telemetry">Pos: (0.00, 0.00, 0.00) | Estado: Em pé</div>
+    <div id="perf-line">FPS: -- | Física 120Hz | PSX Modernizado: ON | Rádio: OFF</div>
+  </div>
+
+  <div id="hud-right">
+    <div style="color:#f3b35c;font-weight:700;margin-bottom:4px;">ESTADO — CÚANDA</div>
+    <div>Carteira: <strong id="kz-val">25 000 Kz</strong></div>
+    <div>Sector 60 km²: <span id="sec-val">(5, 3)</span></div>
+    <div style="margin-top:5px;">Energia</div>
+    <div class="bar-wrap"><div id="bar-energy" class="bar-fill" style="width:100%;background:#5dd693;"></div></div>
+    <div>Fome</div>
+    <div class="bar-wrap"><div id="bar-hunger" class="bar-fill" style="width:88%;background:#f0a84b;"></div></div>
+    <div>Hidratação</div>
+    <div class="bar-wrap"><div id="bar-hydro" class="bar-fill" style="width:92%;background:#5cb8e6;"></div></div>
+  </div>
+
+  <div id="npc-box">
+    <div class="npc-hdr">MORADORES ATIVOS (IA + A*)</div>
+    <div id="npc-list">A inicializar NPCs...</div>
+  </div>
+
+  <div id="controls-bar">
+    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Mover</span>
+    <span><kbd>Shift</kbd> Correr</span>
+    <span><kbd>Espaço</kbd> Saltar / Escalar</span>
+    <span><kbd>E</kbd> Interagir / Sentar / Falar</span>
+    <span><kbd>P</kbd> PSX Modernizado</span>
+    <span><kbd>R</kbd> Repor</span>
+    <button class="btn" id="btn-psx">PSX: ON</button>
+    <button class="btn" id="btn-reload">Hot-Reload</button>
+    <button class="btn" id="btn-reset">Repor</button>
+  </div>
+
+  <div id="click-overlay">
+    <div id="click-card">
+      <h1>Cúanda Engine v0.3</h1>
+      <p>
+        Motor próprio em <strong>C++20 + Rust ABI + WebGL2 Modernizado-PSX</strong>.<br />
+        Física corrigida (sem prender em paredes/cantos, rampa contínua),<br />
+        <strong>Zona Doméstica interativa</strong> (cadeiras, mesa, baú, rádio com áudio, cama, props PSX do <em>Nsambo</em>) e <strong>3 NPCs com pathfinding A*</strong>.
+      </p>
+      <div class="pill">CLICAR PARA ENTRAR NO TEST GROUNDS</div>
+    </div>
+  </div>
+
+  <script src="/renderer.js?v=3.1"></script>
+</body>
+</html>

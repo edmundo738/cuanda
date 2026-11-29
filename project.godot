@@ -1,0 +1,23 @@
+; Engine configuration file.
+; Project: Cúanda — 3D Open-World Sandbox (Godot 4, GL Compatibility)
+
+config_version=5
+
+[application]
+
+config/name="Cúanda"
+config/description="Jogo 3D sandbox de mundo aberto ambientado em Cúanda, cidade fictícia inspirada em Luanda (60 km², estilo PSX/PS1 modernizado)."
+run/main_scene="res://tests/phase0_smoke/Phase0_SmokeTest.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[display]
+
+window/size/viewport_width=1280
+window/size/viewport_height=720
+window/stretch/mode="canvas_items"
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+textures/canvas_textures/default_texture_filter=0
