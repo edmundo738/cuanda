@@ -38,13 +38,15 @@ case "$1" in
     REL="$2"
     mkdir -p "${CACHE_DIR}"
     if [[ ! -d "${CACHE_DIR}/.git" ]]; then
-      git clone --depth 1 --branch "${BRANCH}" --filter=blob:none --sparse \
+      git clone --depth 1 --branch "${BRANCH}" --filter=blob:none --no-checkout \
         "https://github.com/${REPO}.git" "${CACHE_DIR}"
+      git -C "${CACHE_DIR}" sparse-checkout init --no-cone
     else
       git -C "${CACHE_DIR}" fetch --depth 1 origin "${BRANCH}"
-      git -C "${CACHE_DIR}" checkout FETCH_HEAD
+      git -C "${CACHE_DIR}" sparse-checkout init --no-cone
     fi
-    git -C "${CACHE_DIR}" sparse-checkout add "${BASE_PATH}/${REL}"
+    git -C "${CACHE_DIR}" sparse-checkout add "/${BASE_PATH}/${REL}"
+    git -C "${CACHE_DIR}" checkout "${BRANCH}" -- "${BASE_PATH}/${REL}" 2>/dev/null || git -C "${CACHE_DIR}" checkout FETCH_HEAD -- "${BASE_PATH}/${REL}"
     echo "[OK] Disponível em: ${CACHE_DIR}/${BASE_PATH}/${REL}"
     ;;
   *)

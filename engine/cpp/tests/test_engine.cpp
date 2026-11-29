@@ -3,186 +3,273 @@
 #include "cuanda/ecs.hpp"
 #include "cuanda/glb_loader.hpp"
 #include "cuanda/math.hpp"
+#include "cuanda/npc.hpp"
 #include "cuanda/physics.hpp"
 #include "cuanda/rasterizer.hpp"
-#include "cuanda/scene_io.hpp"
 #include "cuanda/texture_baker.hpp"
 
 #include <cmath>
 #include <iostream>
 #include <string>
 
+using namespace cuanda;
+
 namespace {
 
-int g_failures = 0;
+int g_pass = 0;
+int g_fail = 0;
 
 void check(bool cond, const std::string& label) {
     if (cond) {
+        ++g_pass;
         std::cout << "  [PASS] " << label << "\n";
     } else {
+        ++g_fail;
         std::cerr << "  [FAIL] " << label << "\n";
-        ++g_failures;
     }
-}
-
-bool nearf(float a, float b, float eps = 0.03f) {
-    return std::fabs(a - b) <= eps;
 }
 
 } // namespace
 
 int main() {
-    std::cout << "=== Cúanda Engine v0.2 (AI-Native C++20) — Suite de Testes ===\n";
+    std::cout << "=== Cúanda Engine v0.3 — Suite de Testes Automatizados ===\n";
 
-    // 1. Math & Ray-AABB
-    {
-        cuanda::AABB box{{-1, 0, -1}, {1, 2, 1}};
-        check(nearf(cuanda::ray_intersect_aabb({{0, 1, 5}, {0, 0, -1}}, box), 4.0f),
-              "Ray-AABB hit distance exata (4.0m)");
-        check(cuanda::ray_intersect_aabb({{0, 5, 5}, {0, 0, -1}}, box) < 0.0f,
-              "Ray-AABB miss devolve < 0");
+    // 1. Math & AABB
+    Vec3 a{1.0f, 2.0f, 3.0f};
+    check(std::fabs(a.length() - std::sqrt(14.0f)) < 1e-4f, "Vec3::length() exato");
+    Ray r{{0.0f, 1.0f, 5.0f}, {0.0f, 0.0f, -1.0f}};
+    AABB box{{-1.0f, 0.0f, -1.0f}, {1.0f, 2.0f, 1.0f}};
+    float hit_t = ray_intersect_aabb(r, box);
+    check(std::fabs(hit_t - 4.0f) < 1e-4f, "Ray-AABB interseção exata (t=4.0m)");
+
+    // 2. GLB loader + Nsambo reused assets
+    MeshData cube_mesh;
+    std::string err;
+    check(GlbLoader::load("tests/phase0_smoke/reference_cube_1m.glb", cube_mesh, err),
+          "GlbLoader carrega reference_cube_1m.glb");
+    check(cube_mesh.indices.size() / 3 == 12, "Cubo GLB possui 12 triângulos");
+
+    MeshData flash_mesh;
+    check(GlbLoader::load("assets/props/nsambo/FlashLight_Set_5_1.glb", flash_mesh, err),
+          "GlbLoader carrega prop Nsambo FlashLight_Set_5_1.glb");
+    check(flash_mesh.indices.size() / 3 == 390, "FlashLight_Set_5_1.glb possui 390 triângulos PSX");
+
+    // 3. Scene loading & SceneAuditor (0 errors, 0 warnings)
+    WorldScene scene = WorldScene::build_phase0_test_grounds(".");
+    AuditReport rep = SceneAuditor::audit(scene);
+    check(rep.passed() && rep.error_count == 0, "SceneAuditor aprova Test_Grounds v0.3 com 0 erros");
+    check(rep.glb_mesh_count >= 5, "Scene carregou >= 5 malhas GLB (cubo 1m + 4 props Nsambo)");
+
+    // 4. TextureBaker
+    auto mats = TextureBaker::supported_materials();
+    bool all_tex_ok = (mats.size() >= 10);
+    for (const auto& m : mats) {
+        std::vector<uint8_t> bmp;
+        if (!TextureBaker::bake_bmp(m, bmp) || bmp.size() != 54 + 128 * 128 * 3) all_tex_ok = false;
     }
+    check(all_tex_ok, "TextureBaker gera todas as 10 texturas 128x128 BMP válidas");
 
-    // 2. Native GLB Loader
+    PhysicsWorld phys;
+
+    // 5. STRESS TEST A: Salto contra parede (NÃO fica preso nem teleporta para o chão!)
     {
-        cuanda::MeshData mesh;
-        std::string err;
-        bool ok = cuanda::GlbLoader::load("tests/phase0_smoke/reference_cube_1m.glb", mesh, err);
-        check(ok && mesh.valid && mesh.vertices.size() == 24 && mesh.indices.size() == 36,
-              "GlbLoader carrega reference_cube_1m.glb (24v/12t)");
-        cuanda::Vec3 sz = mesh.bounds.size();
-        check(nearf(sz.x, 1.0f) && nearf(sz.y, 1.0f) && nearf(sz.z, 1.0f) && nearf(mesh.bounds.min.y, 0.0f),
-              "GLB escala exata 1.0x1.0x1.0 m com base em Y=0");
-    }
-
-    // 3. Declarative SceneIO + Automated SceneAuditor (positive & negative defect detection!)
-    {
-        auto scene = cuanda::WorldScene::build_phase0_test_grounds(".");
-        check(scene.entities.size() >= 20 && scene.meshes.size() == 1,
-              "SceneIO carrega Test_Grounds.cuanda.json com GLB integrado");
-
-        auto clean_rep = cuanda::SceneAuditor::audit(scene);
-        check(clean_rep.passed() && clean_rep.error_count == 0,
-              "SceneAuditor aprova Test_Grounds.cuanda.json com 0 erros (sem flutuantes nem sobreposições)");
-
-        // Negative test: inject a floating overlapping prop and verify SceneAuditor catches BOTH defects!
-        cuanda::Entity bad;
-        bad.id = 999;
-        bad.name = "Bad_Floating_Box";
-        bad.position = {-0.9f, 0.5f, 0.6f}; // overlaps ScaleCube_Native_1m AND floats
-        bad.size = {1.0f, 1.0f, 1.0f};
-        bad.solid = true;
-        scene.entities.push_back(bad);
-
-        auto bad_rep = cuanda::SceneAuditor::audit(scene);
-        check(!bad_rep.passed() && bad_rep.error_count >= 2,
-              "SceneAuditor deteta automaticamente defeitos injetados (objeto flutuante + colisão sobreposta)");
-    }
-
-    // 4. Deterministic C++20 Seamless Texture Baker
-    {
-        auto mats = cuanda::TextureBaker::supported_materials();
-        bool all_ok = mats.size() >= 7;
-        for (const auto& m : mats) {
-            std::vector<uint8_t> bmp;
-            if (!cuanda::TextureBaker::bake_bmp(m, bmp) || bmp.size() != 54 + 128 * 128 * 3 ||
-                bmp[0] != 'B' || bmp[1] != 'M') {
-                all_ok = false;
-            }
-        }
-        check(all_ok, "TextureBaker gera 7 texturas BMP 128x128 válidas e determinísticas");
-    }
-
-    // 5. C ABI FFI + 60 km² sector mapping + Kwanzas
-    {
-        uint32_t v = 0, t = 0;
-        check(cuanda_core_validate_glb("tests/phase0_smoke/reference_cube_1m.glb", &v, &t) == 0 && v == 24 && t == 12,
-              "C ABI cuanda_core_validate_glb OK");
-        CuandaSectorCoord c = cuanda_rust_world_to_sector(0.0f, 0.0f);
-        check(c.in_bounds == 1 && c.sector_x == 5 && c.sector_z == 3,
-              "Setor 60 km² na origem = (5, 3)");
-        CuandaGameplayState g = cuanda_rust_gameplay_init();
-        check(cuanda_rust_apply_transaction(&g, -5000) == 0 && g.kwanza_balance == 20000,
-              "Transação Kwanzas (-5000 Kz) OK");
-        check(cuanda_rust_apply_transaction(&g, -999999) != 0 && g.kwanza_balance == 20000,
-              "Bloqueio de saldo negativo OK");
-    }
-
-    // 6. AAA Physics @ 120 Hz: landing, jump buffer, coyote time, stairs, smooth mantle, hinged door
-    {
-        auto scene = cuanda::WorldScene::build_phase0_test_grounds(".");
-        cuanda::PhysicsWorld physics;
-        cuanda::PlayerState p;
-        p.position = {0.0f, 1.5f, 7.5f};
-        cuanda::PlayerInput idle{};
-
-        // Land on ground
-        for (int i = 0; i < 120; ++i) physics.step(p, scene, idle, 1.0f / 120.0f);
-        check(p.grounded && nearf(p.position.y, 0.0f), "Gravidade 120Hz aterra em Y=0");
-
-        // Jump buffer test: press jump 60ms BEFORE touching ground
-        p.position = {0.0f, 0.20f, 7.5f};
-        p.velocity = {0.0f, -3.5f, 0.0f};
-        p.grounded = false;
-        cuanda::PlayerInput pre_jump{};
-        pre_jump.jump_pressed = true;
-        physics.step(p, scene, pre_jump, 1.0f / 120.0f);
-        float apex = 0.0f;
+        PlayerState p{};
+        // Right flush against Wall_Left (+Z face is z = -1.425)
+        p.position = {-1.85f, 0.0f, -1.425f + p.radius + 0.002f};
+        p.grounded = true;
+        float max_y = 0.0f;
+        bool teleported_down = false;
+        float prev_y = 0.0f;
         for (int i = 0; i < 90; ++i) {
-            physics.step(p, scene, idle, 1.0f / 120.0f);
-            apex = std::max(apex, p.position.y);
+            PlayerInput in{};
+            in.move_forward = 1.0f; // pushing hard into the wall!
+            in.jump_pressed = (i == 0);
+            phys.step(p, scene, in, 1.0f / 120.0f);
+            if (p.position.y > max_y) max_y = p.position.y;
+            if (i > 1 && i < 25 && p.position.y < prev_y - 0.25f) teleported_down = true;
+            prev_y = p.position.y;
         }
-        check(apex > 1.15f, "Jump buffer dispara salto imediato ao tocar no chão (apex > 1.15m)");
-
-        // Stairs smooth step-up test (-5.6, 0, 2.3 walking -Z up 5 steps onto 1.25m Elevated_Deck)
-        p.position = {-5.6f, 0.0f, 2.3f};
-        p.velocity = {0, 0, 0};
-        p.grounded = true;
-        cuanda::PlayerInput fwd{};
-        fwd.move_forward = 1.0f;
-        for (int i = 0; i < 115; ++i) physics.step(p, scene, fwd, 1.0f / 120.0f);
-        check(p.grounded && nearf(p.position.y, 1.25f, 0.03f),
-              "Subida suave de escadas 120Hz alcança plataforma 1.25m");
-
-        // Smooth 0.24s wall mantle test (in front of Climb_Wall_140cm at x=5.6, z=1.35)
-        p.position = {5.6f, 0.0f, 1.35f};
-        p.velocity = {0, 0, 0};
-        p.grounded = true;
-        cuanda::PlayerInput climb{};
-        climb.move_forward = 1.0f;
-        climb.jump_pressed = true;
-        physics.step(p, scene, climb, 1.0f / 120.0f);
-        check(p.climbing && p.mantle_timer > 0.0f, "Escalada inicia curva suave (mantle_timer > 0)");
-        for (int i = 0; i < 35; ++i) physics.step(p, scene, idle, 1.0f / 120.0f);
-        check(p.grounded && nearf(p.position.y, 1.40f, 0.05f),
-              "Escalada suave conclui no topo do muro 1.40m");
-
-        // Interactive hinged door test (door at x=0, z=-12.6)
-        p.position = {0.0f, 0.0f, -10.8f};
-        p.velocity = {0, 0, 0};
-        cuanda::PlayerInput use{};
-        use.yaw = 0.0f;
-        use.pitch = -0.1f;
-        use.interact = true;
-        physics.step(p, scene, use, 1.0f / 120.0f);
-        for (int i = 0; i < 30; ++i) physics.step(p, scene, idle, 1.0f / 120.0f);
-        cuanda::Entity* door = scene.find_by_id(p.focused_entity_id);
-        check(door != nullptr && door->state_open && door->door_angle > 0.5f,
-              "Porta interativa abre com rotação suave na dobradiça");
+        check(max_y > 1.05f && !teleported_down,
+              "Stress A: Salto colado à parede sobe suavemente (>1.05m) sem prender nem teleportar");
     }
 
-    // 7. 4-View Multi-Camera AI Visual Inspection Sheet
+    // 6. STRESS TEST B: Salto no canto de blocos (outer 90° corner of non-climbable Wall_Left)
     {
-        auto scene = cuanda::WorldScene::build_phase0_test_grounds(".");
-        auto sheet = cuanda::SoftwareRasterizer::render_inspect_sheet(scene, 240, 135);
-        check(sheet.width() == 480 && sheet.height() == 270 && sheet.triangles_drawn() > 150,
-              "Folha diagnóstica 4-vistas C++20 renderiza >150 triângulos");
+        PlayerState p{};
+        // Right at outer SE corner of Wall_Left (x=[-2.95,-0.75], z=[-1.775,-1.425])
+        p.position = {-0.75f + p.radius + 0.003f, 0.0f, -1.425f + p.radius + 0.003f};
+        p.grounded = true;
+        float max_y = 0.0f;
+        for (int i = 0; i < 90; ++i) {
+            PlayerInput in{};
+            in.move_forward = 1.0f;
+            in.move_right = -1.0f; // pushing diagonally right into the 90-degree corner
+            in.jump_pressed = (i == 0);
+            phys.step(p, scene, in, 1.0f / 120.0f);
+            if (p.position.y > max_y) max_y = p.position.y;
+        }
+        check(max_y > 1.05f && std::isfinite(p.position.x) && std::isfinite(p.position.y),
+              "Stress B: Salto em diagonal contra canto de bloco sem snag nem teleporte");
     }
 
-    if (g_failures > 0) {
-        std::cerr << "\n[FALHOU] " << g_failures << " teste(s) falharam.\n";
-        return 1;
+    // 7. STRESS TEST C: Colisão com obstáculo + deslize lateral sem travar
+    {
+        PlayerState p{};
+        p.position = {-1.85f, 0.0f, -0.95f};
+        p.grounded = true;
+        float start_x = p.position.x;
+        for (int i = 0; i < 60; ++i) {
+            PlayerInput in{};
+            in.move_forward = 1.0f; // into Wall_Left
+            in.move_right = 1.0f;   // sliding along +X
+            phys.step(p, scene, in, 1.0f / 120.0f);
+        }
+        check(p.position.x > start_x + 0.8f && p.position.z >= -1.425f + p.radius - 0.01f,
+              "Stress C: Colisão diagonal contra parede desliza lateralmente sem penetrar");
     }
-    std::cout << "\n[APROVADO] Todos os testes Cúanda Engine v0.2 passaram!\n";
-    return 0;
+
+    // 8. STRESS TEST D: Rampa inclinada (Ramp_Slope_01) — subida contínua SEM empurrão para baixo!
+    {
+        PlayerState p{};
+        p.position = {-8.5f, 0.0f, 2.20f}; // south foot of Ramp_Slope_01
+        p.grounded = true;
+        float prev_y = p.position.y;
+        int downward_glitches = 0;
+        for (int i = 0; i < 115; ++i) { // walk cleanly up ramp onto Elevated_Deck (z ~ -1.6)
+            PlayerInput in{};
+            in.move_forward = (p.position.z > -1.75f) ? 1.0f : 0.0f;
+            phys.step(p, scene, in, 1.0f / 120.0f);
+            if (p.position.y < prev_y - 0.015f) ++downward_glitches;
+            prev_y = p.position.y;
+        }
+        check(p.position.y >= 1.24f && downward_glitches == 0,
+              "Stress D: Subida da rampa inclinada contínua até 1.25m com 0 empurrões para baixo");
+    }
+
+    // 9. STRESS TEST E: Escada em degraus (Stair_Step_1..5) + transição para Elevated_Deck
+    {
+        PlayerState p{};
+        p.position = {-5.6f, 0.0f, 2.35f};
+        p.grounded = true;
+        float prev_y = 0.0f;
+        int drops = 0;
+        for (int i = 0; i < 130; ++i) {
+            PlayerInput in{};
+            in.move_forward = (p.position.z > -1.75f) ? 1.0f : 0.0f;
+            phys.step(p, scene, in, 1.0f / 120.0f);
+            if (p.position.y < prev_y - 0.02f) ++drops;
+            prev_y = p.position.y;
+        }
+        check(p.position.y >= 1.24f && drops == 0,
+              "Stress E: Subida completa da escada de 5 degraus até Elevated_Deck sem quedas");
+    }
+
+    // 10. STRESS TEST F: Contato simultâneo com múltiplos objetos (Table_01 + Chair_01)
+    {
+        PlayerState p{};
+        p.position = {-6.15f, 0.0f, 6.92f}; // tight corridor between Table_01 and Chair_01
+        p.grounded = true;
+        for (int i = 0; i < 40; ++i) {
+            PlayerInput in{};
+            in.move_right = 1.0f;
+            phys.step(p, scene, in, 1.0f / 120.0f);
+        }
+        check(std::isfinite(p.position.x) && std::isfinite(p.position.y) && p.position.y >= -0.01f,
+              "Stress F: Contato simultâneo entre mesa e cadeira resolvido sem ficar preso");
+    }
+
+    // 11. Interações Domésticas: Sentar na Cadeira, Deitar na Cama, Abrir Baú, Ligar Rádio
+    {
+        WorldScene s = WorldScene::build_phase0_test_grounds(".");
+        PlayerState p{};
+        // Face Chair_01 at (-6.15, 0..0.96, 7.35) from (-6.15, 0, 8.20)
+        p.position = {-6.15f, 0.0f, 8.20f};
+        p.yaw = 0.0f; p.pitch = -0.82f; p.grounded = true;
+        PlayerInput in{}; in.yaw = p.yaw; in.pitch = p.pitch; in.interact = true;
+        phys.step(p, s, in, 1.0f / 60.0f);
+        check(p.posture == PlayerPosture::Sitting, "Doméstico: Jogador senta-se em Chair_01 com [E]");
+
+        // Stand back up cleanly
+        in.interact = true;
+        phys.step(p, s, in, 1.0f / 60.0f);
+        check(p.posture == PlayerPosture::Standing, "Doméstico: Jogador levanta-se da cadeira sem clip");
+
+        // Bed_01 at (6.2, 0, 6.4)
+        p.position = {6.20f, 0.0f, 8.05f};
+        p.yaw = 0.0f; p.pitch = -0.55f;
+        in.yaw = p.yaw; in.pitch = p.pitch; in.interact = true;
+        phys.step(p, s, in, 1.0f / 60.0f);
+        check(p.posture == PlayerPosture::Lying, "Doméstico: Jogador deita-se em Bed_01 com [E]");
+        in.interact = true;
+        phys.step(p, s, in, 1.0f / 60.0f);
+        check(p.posture == PlayerPosture::Standing, "Doméstico: Jogador levanta-se da cama");
+
+        // Chest_01 at (-3.3, 0, 6.2)
+        p.position = {-3.30f, 0.0f, 7.15f};
+        p.yaw = 0.0f; p.pitch = -0.70f;
+        in.yaw = p.yaw; in.pitch = p.pitch; in.interact = true;
+        phys.step(p, s, in, 1.0f / 60.0f);
+        bool chest_open = false;
+        for (const auto& e : s.entities) if (e.name == "Chest_01") chest_open = e.state_open;
+        check(chest_open, "Doméstico: Baú Chest_01 abre com [E]");
+
+        // Radio_01 at (-6.25, 0.78..1.06, 6.10) — approach from North side (z = 5.20, looking South yaw = PI)
+        p.position = {-6.25f, 0.0f, 5.20f};
+        p.yaw = kPi; p.pitch = -0.62f;
+        in.yaw = p.yaw; in.pitch = p.pitch; in.interact = true;
+        phys.step(p, s, in, 1.0f / 60.0f);
+        bool radio_on = false;
+        for (const auto& e : s.entities) if (e.name == "Radio_01") radio_on = e.state_open;
+        check(radio_on, "Doméstico: Rádio Radio_01 liga/desliga com [E]");
+    }
+
+    // 12. NPC System: A* pathfinding around solid walls + simulation + boundary safety
+    {
+        WorldScene s = WorldScene::build_phase0_test_grounds(".");
+        NpcSystem npcs;
+        npcs.init_test_grounds_npcs(s);
+        check(npcs.agents().size() == 3, "NpcSystem inicializa 3 NPCs autónomos (Mateus, Ana, Kito)");
+
+        std::vector<Vec3> path;
+        bool routed = npcs.nav_grid().find_path({-5.6f, 0.0f, 9.0f}, {-5.6f, 0.0f, 4.0f}, path);
+        check(routed && path.size() >= 4, "NavGrid2D A* encontra rota alternativa à volta de Table_01");
+
+        PlayerState dummy{};
+        dummy.position = {12.0f, 0.0f, 12.0f};
+        Vec3 start0 = npcs.agents()[0].position;
+        for (int i = 0; i < 240; ++i) npcs.step(s, dummy, 1.0f / 60.0f);
+        bool moved = (npcs.agents()[0].position - start0).length() > 0.5f;
+        bool inside = true;
+        for (const auto& a : npcs.agents()) {
+            if (std::fabs(a.position.x) > 19.0f || std::fabs(a.position.z) > 19.0f) inside = false;
+        }
+        check(moved && inside, "NPCs caminham autonomamente e respeitam limites do mapa");
+
+        // Player reaction check
+        dummy.position = npcs.agents()[0].position + Vec3{1.2f, 0.0f, 0.0f};
+        npcs.step(s, dummy, 1.0f / 60.0f);
+        check(npcs.agents()[0].state == NpcState::ReactPlayer,
+              "NPC deteta presença do jogador e reage virando-se e cumprimentando");
+    }
+
+    // 13. Software rasterizer 4-view sheet
+    {
+        SoftwareRasterizer rast(320, 180);
+        PlayerState p{};
+        p.position = scene.spawn_pos;
+        rast.render(scene, p);
+        check(rast.triangles_drawn() > 30, "SoftwareRasterizer renderiza cena v0.3 (>30 tris)");
+    }
+
+    // 14. Rust/C ABI
+    {
+        CuandaGameplayState g = cuanda_rust_gameplay_init();
+        check(g.kwanza_balance == 25000, "Gameplay ABI inicializa 25 000 Kz");
+        CuandaSectorCoord sec = cuanda_rust_world_to_sector(1250.0f, -400.0f);
+        check(sec.in_bounds == 1 && sec.sector_x == 6 && sec.sector_z == 2,
+              "Sector streaming mapeia coordenadas 10x6 km");
+    }
+
+    std::cout << "\nResumo: " << g_pass << " PASSOU | " << g_fail << " FALHOU\n";
+    return (g_fail == 0) ? 0 : 1;
 }

@@ -96,7 +96,7 @@ int main(int argc, char** argv) {
     double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
     cuanda::AuditReport rep = cuanda::SceneAuditor::audit(scene);
 
-    std::cout << "[CUANDA][SMOKE] Engine v0.2 ABI v" << cuanda_core_abi_version()
+        std::cout << "[CUANDA][SMOKE] Engine v0.3 ABI v" << cuanda_core_abi_version()
               << " | Entidades: " << rep.entity_count
               << " | Auditoria: " << (rep.passed() ? "PASS" : "FAIL")
               << " (" << rep.error_count << " err, " << rep.warning_count << " warn)"

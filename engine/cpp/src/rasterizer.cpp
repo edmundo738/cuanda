@@ -142,8 +142,11 @@ Vec3 material_preview_color(const Entity& e) {
     if (e.material == "asphalt") base = {0.20f, 0.21f, 0.23f};
     else if (e.material == "terracotta") base = {0.72f, 0.34f, 0.22f};
     else if (e.material == "wood") base = {0.46f, 0.28f, 0.16f};
+    else if (e.material == "wood_light") base = {0.70f, 0.50f, 0.30f};
     else if (e.material == "sandstone") base = {0.70f, 0.62f, 0.49f};
     else if (e.material == "plaster") base = {0.84f, 0.73f, 0.55f};
+    else if (e.material == "fabric") base = {0.32f, 0.50f, 0.66f};
+    else if (e.material == "metal_dark") base = {0.24f, 0.26f, 0.30f};
     else if (e.material == "glb_checker") base = {0.82f, 0.58f, 0.32f};
     else if (e.material == "concrete") base = {0.48f, 0.47f, 0.45f};
     return {base.x * e.color.x, base.y * e.color.y, base.z * e.color.z};
@@ -153,6 +156,20 @@ Vec3 material_preview_color(const Entity& e) {
 void SoftwareRasterizer::draw_box(const Entity& e, const Mat4& view_proj, const Vec3& cam_pos) {
     AABB b = e.world_aabb();
     Vec3 col = material_preview_color(e);
+    if (e.kind == EntityKind::Ramp) {
+        // Sloped triangular prism ascending toward -Z
+        Vec3 fl{b.min.x, b.min.y, b.max.z}, fr{b.max.x, b.min.y, b.max.z};
+        Vec3 bl{b.min.x, b.min.y, b.min.z}, br{b.max.x, b.min.y, b.min.z};
+        Vec3 tl{b.min.x, b.max.y, b.min.z}, tr{b.max.x, b.max.y, b.min.z};
+        Vec3 sn = cross(fr - fl, tl - fl).normalized();
+        draw_triangle(fl, fr, tr, sn, col, view_proj, cam_pos);
+        draw_triangle(fl, tr, tl, sn, col, view_proj, cam_pos);
+        draw_triangle(bl, tl, tr, {0, 0, -1}, col, view_proj, cam_pos);
+        draw_triangle(bl, tr, br, {0, 0, -1}, col, view_proj, cam_pos);
+        draw_triangle(fl, tl, bl, {-1, 0, 0}, col, view_proj, cam_pos);
+        draw_triangle(fr, br, tr, {1, 0, 0}, col, view_proj, cam_pos);
+        return;
+    }
     Vec3 v[8] = {
         {b.min.x, b.min.y, b.max.z}, {b.max.x, b.min.y, b.max.z},
         {b.max.x, b.max.y, b.max.z}, {b.min.x, b.max.y, b.max.z},
@@ -185,9 +202,9 @@ void SoftwareRasterizer::draw_mesh(
         const Vertex& v0 = mesh.vertices[mesh.indices[i]];
         const Vertex& v1 = mesh.vertices[mesh.indices[i + 1]];
         const Vertex& v2 = mesh.vertices[mesh.indices[i + 2]];
-        Vec3 p0 = v0.position + e.position;
-        Vec3 p1 = v1.position + e.position;
-        Vec3 p2 = v2.position + e.position;
+        Vec3 p0 = v0.position * e.glb_scale + e.position;
+        Vec3 p1 = v1.position * e.glb_scale + e.position;
+        Vec3 p2 = v2.position * e.glb_scale + e.position;
         Vec3 n = (v0.normal + v1.normal + v2.normal).normalized();
         draw_triangle(p0, p1, p2, n, col, view_proj, cam_pos);
     }

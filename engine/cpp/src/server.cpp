@@ -113,6 +113,8 @@ EngineServer::EngineServer(const EngineRuntimeConfig& config)
 
     player_.position = scene_.spawn_pos;
     player_.yaw = scene_.spawn_yaw;
+    npcs_.init_test_grounds_npcs(scene_);
+
     PlayerInput idle{};
     idle.yaw = player_.yaw;
     idle.pitch = player_.pitch;
@@ -126,7 +128,7 @@ std::string EngineServer::build_scene_json() const {
     std::ostringstream ss;
     ss << std::fixed << std::setprecision(4);
     ss << "{\"name\":\"" << json_escape(scene_.name) << "\""
-       << ",\"engine\":\"Cuanda Engine v0.2 (AI-Native C++20 Core + Rust ABI v" << cuanda_core_abi_version() << ")\""
+       << ",\"engine\":\"Cuanda Engine v0.3 (C++20 Core + AI Nav/NPC + Rust ABI v" << cuanda_core_abi_version() << ")\""
        << ",\"spawn\":[" << scene_.spawn_pos.x << "," << scene_.spawn_pos.y << "," << scene_.spawn_pos.z << "]"
        << ",\"spawn_yaw\":" << scene_.spawn_yaw
        << ",\"audit\":" << audit.to_json()
@@ -148,10 +150,14 @@ std::string EngineServer::build_scene_json() const {
            << ",\"pos\":[" << e.position.x << "," << e.position.y << "," << e.position.z << "]"
            << ",\"size\":[" << e.size.x << "," << e.size.y << "," << e.size.z << "]"
            << ",\"color\":[" << e.color.x << "," << e.color.y << "," << e.color.z << "]"
+           << ",\"rotation_y\":" << e.rotation_y
+           << ",\"glb_scale\":" << e.glb_scale
+           << ",\"ramp_dir\":" << e.ramp_dir
            << ",\"solid\":" << (e.solid ? "true" : "false")
            << ",\"climbable\":" << (e.climbable ? "true" : "false")
            << ",\"interactable\":" << (e.interactable ? "true" : "false")
            << ",\"state_open\":" << (e.state_open ? "true" : "false")
+           << ",\"interact_text\":\"" << json_escape(e.interact_text) << "\""
            << ",\"mesh_index\":" << e.mesh_index << "}";
     }
     ss << "],\"meshes\":[";
@@ -187,6 +193,22 @@ std::string EngineServer::build_scene_json() const {
         }
         ss << "]}";
     }
+    ss << "],\"npcs\":[";
+    const auto& agents = npcs_.agents();
+    for (size_t i = 0; i < agents.size(); ++i) {
+        const auto& a = agents[i];
+        if (i > 0) ss << ",";
+        ss << "{\"id\":" << a.id
+           << ",\"name\":\"" << json_escape(a.name) << "\""
+           << ",\"role\":\"" << json_escape(a.role) << "\""
+           << ",\"pos\":[" << a.position.x << "," << a.position.y << "," << a.position.z << "]"
+           << ",\"yaw\":" << a.yaw
+           << ",\"walk_speed\":" << a.walk_speed
+           << ",\"shirt\":[" << a.shirt_color.x << "," << a.shirt_color.y << "," << a.shirt_color.z << "]"
+           << ",\"pants\":[" << a.pants_color.x << "," << a.pants_color.y << "," << a.pants_color.z << "]"
+           << ",\"skin\":[" << a.skin_color.x << "," << a.skin_color.y << "," << a.skin_color.z << "]"
+           << ",\"speech\":\"" << json_escape(a.speech_line) << "\"}";
+    }
     ss << "]}";
     return ss.str();
 }
@@ -206,6 +228,7 @@ std::string EngineServer::build_state_json() const {
        << ",\"pitch\":" << player_.pitch
        << ",\"grounded\":" << (player_.grounded ? "true" : "false")
        << ",\"climbing\":" << (player_.climbing ? "true" : "false")
+       << ",\"posture\":" << static_cast<int>(player_.posture)
        << ",\"focused_id\":" << player_.focused_entity_id
        << ",\"focused_label\":\"" << json_escape(player_.focused_label) << "\""
        << ",\"last_event\":\"" << json_escape(player_.last_event) << "\""
@@ -240,6 +263,7 @@ void EngineServer::apply_input_json(const std::string& body) {
 
     auto t0 = std::chrono::steady_clock::now();
     physics_.step(player_, scene_, in, dt);
+    npcs_.step(scene_, player_, dt);
     CuandaGameplayState g{kwanza_balance_, wanted_level_, 0, {energy_, hunger_, hydration_, 100.0f, 100.0f}};
     cuanda_rust_gameplay_tick(&g, dt, in.sprint ? 1u : 0u);
     energy_ = g.needs.energy; hunger_ = g.needs.hunger; hydration_ = g.needs.hydration;
@@ -300,7 +324,6 @@ void EngineServer::handle_client(int client_fd) {
         return;
     }
 
-    // Serve deterministic C++20-baked seamless PSX textures (/api/tex/<name>.bmp)
     if (method == "GET" && path.rfind("/api/tex/", 0) == 0 && path.size() > 13 &&
         path.substr(path.size() - 4) == ".bmp") {
         std::string mat = path.substr(9, path.size() - 13);
@@ -329,7 +352,6 @@ void EngineServer::handle_client(int client_fd) {
         return;
     }
 
-    // Async non-blocking telemetry sync from 120 Hz local AAA client physics
     if (method == "POST" && path == "/api/sync") {
         auto t0 = std::chrono::steady_clock::now();
         player_.position.x = extract_json_float(body, "x", player_.position.x);
@@ -338,10 +360,15 @@ void EngineServer::handle_client(int client_fd) {
         player_.yaw        = extract_json_float(body, "yaw", player_.yaw);
         player_.pitch      = extract_json_float(body, "pitch", player_.pitch);
         bool sprint        = extract_json_bool(body, "sprint", false);
+        bool resting       = extract_json_bool(body, "resting", false);
         float dt           = clampf(extract_json_float(body, "dt", 0.25f), 0.01f, 1.0f);
+        int64_t bonus_kz   = static_cast<int64_t>(extract_json_float(body, "bonus_kz", 0.0f));
 
         CuandaGameplayState g{kwanza_balance_, wanted_level_, 0, {energy_, hunger_, hydration_, 100.0f, 100.0f}};
+        if (bonus_kz != 0) cuanda_rust_apply_transaction(&g, bonus_kz);
         cuanda_rust_gameplay_tick(&g, dt, sprint ? 1u : 0u);
+        if (resting) g.needs.energy = std::min(100.0f, g.needs.energy + 6.5f * dt);
+        kwanza_balance_ = g.kwanza_balance;
         energy_ = g.needs.energy; hunger_ = g.needs.hunger; hydration_ = g.needs.hydration;
 
         auto t1 = std::chrono::steady_clock::now();
@@ -359,6 +386,7 @@ void EngineServer::handle_client(int client_fd) {
 
     if (method == "POST" && path == "/api/reload") {
         scene_ = WorldScene::build_phase0_test_grounds(config_.repo_root);
+        npcs_.init_test_grounds_npcs(scene_);
         send_text(client_fd, 200, "OK", "application/json", build_scene_json());
         return;
     }
@@ -410,11 +438,12 @@ int EngineServer::run() {
     }
 
     AuditReport rep = SceneAuditor::audit(scene_);
-    std::cout << "[CUANDA][ENGINE] Cúanda Engine v0.2 (AI-Native C++20 Core) em http://"
+    std::cout << "[CUANDA][ENGINE] Cúanda Engine v0.3 em http://"
               << config_.host << ":" << config_.port << "\n"
               << "[CUANDA][ENGINE] Cena: " << scene_.name
               << " | Entidades: " << rep.entity_count
               << " | GLB: " << rep.glb_mesh_count
+              << " | NPCs: " << npcs_.agents().size()
               << " | Auditoria: " << (rep.passed() ? "APROVADA" : "COM ERROS")
               << " (" << rep.error_count << " erros, " << rep.warning_count << " avisos)"
               << std::endl;

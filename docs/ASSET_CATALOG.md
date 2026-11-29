@@ -16,12 +16,19 @@ Este ficheiro é o registo oficial de todos os assets do projeto **Cúanda** (mo
 | Asset | Tipo | Resolução / Especificação | Origem | Ficheiro no projeto | Estado |
 | --- | --- | --- | --- | --- | --- |
 | `reference_cube_1m` | Modelo 3D (`.glb`) | 1m × 1m × 1m, 12 tris, textura 64×64 embutida | Gerado pelo agente (Fase 0) | `tests/phase0_smoke/reference_cube_1m.glb` | Validado no loader C++20 e WebGL2 |
+| `FlashLight_Set_5_1` | Modelo 3D PSX (`.glb` + `.png`) | 464 verts, 390 tris, auto-grounded `minY -> 0` | **Reutilizado de `Nsambo/game-assets`** (`FLAHLIGHT PACK 1 OF 6 BY RETROS.zip`) | `assets/props/nsambo/FlashLight_Set_5_1.glb` | Validado (`--inspect-glb`, `SceneAuditor`, WebGL2) |
+| `psx_cassette_tape` | Modelo 3D PSX (`.glb`) | 220 verts, 118 tris, `0.10 × 0.012 × 0.064 m` | **Reutilizado de `Nsambo/game-assets`** (`psx-keys-puzzle-items-free-sampler...zip`) | `assets/props/nsambo/psx_cassette_tape.glb` | Validado (`--inspect-glb`, `SceneAuditor`, WebGL2) |
+| `psx_house_key` | Modelo 3D PSX (`.glb`) | 72 verts, 60 tris, `0.088 × 0.002 × 0.024 m` | **Reutilizado de `Nsambo/game-assets`** (`psx-keys-puzzle-items-free-sampler...zip`) | `assets/props/nsambo/psx_house_key.glb` | Validado (`--inspect-glb`, `SceneAuditor`, WebGL2) |
+| `psx_torn_note_page` | Modelo 3D PSX (`.glb`) | 30 verts, 32 tris, `0.15 × 0.006 × 0.21 m` | **Reutilizado de `Nsambo/game-assets`** (`psx-keys-puzzle-items-free-sampler...zip`) | `assets/props/nsambo/psx_torn_note_page.glb` | Validado (`--inspect-glb`, `SceneAuditor`, WebGL2) |
 | `asphalt` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/asphalt.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 | `concrete` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/concrete.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 | `terracotta` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/terracotta.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 | `wood` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/wood.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `wood_light` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/wood_light.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 | `sandstone` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/sandstone.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 | `plaster` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/plaster.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `fabric` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado (tecido azul) | `TextureBaker` C++20 (determinístico) | `/api/tex/fabric.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
+| `metal_dark` | Textura seamless (`.bmp`) | 128 × 128 PSX modernizado (metal escovado) | `TextureBaker` C++20 (determinístico) | `/api/tex/metal_dark.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 | `glb_checker` | Textura referência (`.bmp`) | 128 × 128 PSX modernizado | `TextureBaker` C++20 (determinístico) | `/api/tex/glb_checker.bmp` (`texture_baker.cpp`) | Inspecionada visualmente (`textures_preview.png`) |
 
 ---

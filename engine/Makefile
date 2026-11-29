@@ -10,6 +10,7 @@ CORE_SRCS := \
 	cpp/src/texture_baker.cpp \
 	cpp/src/ecs.cpp \
 	cpp/src/physics.cpp \
+	cpp/src/npc.cpp \
 	cpp/src/rasterizer.cpp \
 	cpp/src/cuanda_ffi.cpp
 

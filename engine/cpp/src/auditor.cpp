@@ -17,7 +17,6 @@ std::string esc(const std::string& s) {
     return out;
 }
 
-// Strict interior overlap > tolerance (touching faces are allowed!)
 bool strict_overlap(const AABB& a, const AABB& b, float tol = 0.008f) {
     return (a.min.x + tol < b.max.x && a.max.x - tol > b.min.x) &&
            (a.min.y + tol < b.max.y && a.max.y - tol > b.min.y) &&
@@ -38,14 +37,13 @@ AuditReport SceneAuditor::audit(const WorldScene& scene) {
         rep.issues.push_back({sev, code, ent, msg});
     };
 
-    // 1. Validate each entity's geometry, scale, GLB link, and grounding
     for (size_t i = 0; i < scene.entities.size(); ++i) {
         const auto& e = scene.entities[i];
         if (e.size.x <= 0.01f || e.size.y <= 0.01f || e.size.z <= 0.01f) {
             add(AuditSeverity::Error, "INVALID_SIZE", e.name, "Dimensão <= 1 cm detetada.");
         }
 
-        if (e.kind == EntityKind::GlbModel) {
+        if (!e.glb_rel_path.empty()) {
             if (e.mesh_index < 0 || static_cast<size_t>(e.mesh_index) >= scene.meshes.size()) {
                 add(AuditSeverity::Error, "MISSING_GLB", e.name,
                     "Malha GLB não carregada: " + e.glb_rel_path);
@@ -58,10 +56,10 @@ AuditReport SceneAuditor::audit(const WorldScene& scene) {
                 }
             }
         } else {
-            rep.total_triangles += 12;
+            rep.total_triangles += (e.kind == EntityKind::Ramp) ? 8 : 12;
         }
 
-        // Check floating entities (base Y > 0.02m with no supporting solid beneath)
+        // Grounding check (allow resting on ground OR cleanly on top of any solid like a Table!)
         if (e.tag != "ground" && e.position.y > 0.02f) {
             AABB eb = e.world_aabb();
             bool supported = false;
@@ -81,14 +79,13 @@ AuditReport SceneAuditor::audit(const WorldScene& scene) {
             }
         }
 
-        // Check climbable height reachability
         if (e.climbable && e.size.y > PhysicsWorld::kMaxClimbHeight) {
             add(AuditSeverity::Warning, "UNREACHABLE_CLIMB", e.name,
                 "Altura de muro escalável excede PhysicsWorld::kMaxClimbHeight (1.65m).");
         }
     }
 
-    // 2. Pairwise solid collider overlap check (catches accidental intersections / z-fighting!)
+    // Pairwise solid collider overlap check
     for (size_t i = 0; i < scene.entities.size(); ++i) {
         if (!scene.entities[i].solid) continue;
         AABB a = scene.entities[i].world_aabb();

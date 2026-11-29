@@ -2,6 +2,24 @@
 
 Todas as alterações relevantes do projeto são documentadas neste ficheiro.
 
+## [Engine v0.3 — Estabilidade Física, PSX Modernizado Coerente, Zona Doméstica, NPCs A* & Props Nsambo] - 2026-11-28
+
+### Corrigido (Física & Colisões)
+- **Resolução de colisões reestruturada (`physics.{hpp,cpp}` + `renderer.js`):** substituída comparação inclusiva por intervalo aberto estrito (`<`/`>`), adicionada *skin width* (`2 mm`), *clamping* exato à face de contacto, depenetração horizontal MTV em 2 passagens para múltiplos objetos/cantos e *inset* vertical (`8 mm`) que elimina definitivamente ficar preso em paredes/cantos e teleportes abruptos para o chão ao saltar.
+- **Rampa inclinada e escadas contínuas:** novo solver `Ramp` com amostragem na pegada do jogador e prioridade a pisos superiores (`Elevated_Deck`), eliminando o empurrão para baixo ao subir planos inclinados e degraus.
+
+### Melhorado (Gráficos & APIs)
+- **UVs locais alinhadas por objeto:** faixa tracejada da estrada perfeitamente centrada, tijolos alinhados e porta/tampa do baú sem *texture swimming*.
+- **Estética PSX Modernizado coerente:** removido o *vertex snapping* destrutivo sobre quads gigantes; mantido o caráter retro com *dithering* ordenado Bayer 4×4, quantização suave, filtragem anisotrópica até 8× e sombras `2048×2048` PCF 3×3.
+- **Documentação de avaliação de APIs (`docs/design/graphics_architecture.md`):** análise comparativa Vulkan vs DirectX vs WebGL2 justificando a permanência do WebGL2 no frontend atual e Vulkan/`wgpu` no futuro executável nativo de 60 km².
+- **3 novas texturas C++20 (`texture_baker.cpp`):** `wood_light`, `fabric` e `metal_dark` (total: 10 texturas validadas).
+
+### Adicionado (Objetos Domésticos, NPCs Inteligentes & Assets Nsambo)
+- **Zona Doméstica Interativa no `Test_Grounds.cuanda.json`:** mesas (`Table_01/02`), cadeiras sentáveis (`Chair_01/02`), cama com descanso/recuperação de energia (`Bed_01`), baú com tampa articulada e recompensa em Kwanzas (`Chest_01`), rádio com LED e áudio espacial Web Audio (`Radio_01`), e rampa inclinada (`Ramp_Slope_01`).
+- **4 props `.glb` reais reutilizados de `edmundo738/Nsambo/game-assets` (`assets/props/nsambo/`):** `FlashLight_Set_5_1.glb` (com auto-alinhamento Y), `psx_cassette_tape.glb`, `psx_house_key.glb` e `psx_torn_note_page.glb`; corrigido `scripts/tools/fetch_nsambo_assets.sh` (`--no-cone`).
+- **Sistema Escalável de NPCs Inteligentes (`npc.{hpp,cpp}` + `renderer.js`):** 3 moradores 3D articulados (**Mateus**, **Ana**, **Kito**) com grelha de navegação `NavGrid2D` + pathfinding **A***, desvio de obstáculos, uso de cadeiras/objetos, socialização entre NPCs e reação/conversa com o jogador (`[E]`).
+- **Suite expandida (`engine/cpp/tests/test_engine.cpp`):** 28/28 testes aprovados cobrindo os 6 cenários críticos de estresse físico, interações domésticas e IA de NPCs + relatório em `docs/testing/engine_v03_report.md`.
+
 ## [Engine v0.2 — AI-Native C++20 Engine & Física AAA 120 Hz] - 2026-11-28
 
 ### Adicionado
