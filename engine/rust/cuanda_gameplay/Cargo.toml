@@ -1,0 +1,12 @@
+[package]
+name = "cuanda_gameplay"
+version = "0.1.0"
+edition = "2021"
+description = "Módulo Rust seguro em memória para simulação de vida, economia (Kwanzas), lei e streaming manual de setores da Cúanda Engine."
+
+[lib]
+name = "cuanda_gameplay"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+# Zero dependências externas para compilação determinística e offline.
