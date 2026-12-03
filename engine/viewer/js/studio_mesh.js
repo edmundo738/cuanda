@@ -77,6 +77,8 @@ export function cloneMesh(mesh) {
     colors: new Float32Array(mesh.colors),
     indices: new Uint32Array(mesh.indices),
     textureUrl: mesh.textureUrl || null,
+    textureBytes: mesh.textureBytes || null,
+    textureMime: mesh.textureMime || null,
   };
 }
 
@@ -166,15 +168,25 @@ export function parseGLB(arrayBuffer, filename = 'model.glb') {
     return { data: out, count: acc.count, numComp };
   }
 
-  // Extract first embedded baseColorTexture if available
+  // Extract baseColorTexture (following glTF material -> texture -> image source!)
   let textureUrl = null;
+  let textureBytes = null;
+  let textureMime = null;
   if (gltf.images && gltf.images.length > 0) {
-    const img0 = gltf.images[0];
-    if (img0.bufferView !== undefined && gltf.bufferViews && gltf.bufferViews[img0.bufferView]) {
+    let imgIdx = 0;
+    const mat0 = gltf.materials && gltf.materials[0];
+    const texIdx = mat0?.pbrMetallicRoughness?.baseColorTexture?.index;
+    if (texIdx !== undefined && gltf.textures && gltf.textures[texIdx] && gltf.textures[texIdx].source !== undefined) {
+      imgIdx = gltf.textures[texIdx].source;
+    }
+    const img0 = gltf.images[imgIdx] || gltf.images[0];
+    if (img0 && img0.bufferView !== undefined && gltf.bufferViews && gltf.bufferViews[img0.bufferView]) {
       const bv = gltf.bufferViews[img0.bufferView];
-      const slice = binChunk.slice(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength);
-      const blob = new Blob([slice], { type: img0.mimeType || 'image/png' });
-      textureUrl = URL.createObjectURL(blob);
+      textureBytes = binChunk.slice(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength);
+      textureMime = img0.mimeType || 'image/png';
+      if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+        textureUrl = URL.createObjectURL(new Blob([textureBytes], { type: textureMime }));
+      }
     }
   }
 
@@ -256,6 +268,8 @@ export function parseGLB(arrayBuffer, filename = 'model.glb') {
     colors: new Float32Array(allCol),
     indices: new Uint32Array(allIdx),
     textureUrl,
+    textureBytes,
+    textureMime,
   };
   return recomputeNormals(mesh);
 }
@@ -344,12 +358,14 @@ export function exportGLB(mesh) {
   const idxBytes = new Uint8Array(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength);
 
   const align4 = (n) => (n + 3) & ~3;
+  const hasImg = mesh.textureBytes && mesh.textureBytes.byteLength > 0;
   const oPos = 0;
   const oNrm = align4(oPos + posBytes.byteLength);
   const oUv  = align4(oNrm + nrmBytes.byteLength);
   const oCol = align4(oUv  + uvBytes.byteLength);
   const oIdx = align4(oCol + colBytes.byteLength);
-  const binLen = align4(oIdx + idxBytes.byteLength);
+  const oImg = align4(oIdx + idxBytes.byteLength);
+  const binLen = hasImg ? align4(oImg + mesh.textureBytes.byteLength) : oImg;
 
   const binBuf = new Uint8Array(binLen);
   binBuf.set(posBytes, oPos);
@@ -357,6 +373,10 @@ export function exportGLB(mesh) {
   binBuf.set(uvBytes,  oUv);
   binBuf.set(colBytes, oCol);
   binBuf.set(idxBytes, oIdx);
+  if (hasImg) binBuf.set(mesh.textureBytes, oImg);
+
+  const pbrMat = { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0.0, roughnessFactor: 0.85 };
+  if (hasImg) pbrMat.baseColorTexture = { index: 0 };
 
   const gltf = {
     asset: { version: '2.0', generator: 'Cuanda 3D Studio Editor' },
@@ -365,7 +385,7 @@ export function exportGLB(mesh) {
     nodes: [{ mesh: 0, name: mesh.name || 'EditedModel' }],
     materials: [{
       name: 'CuandaStudioMat',
-      pbrMetallicRoughness: { baseColorFactor: [1, 1, 1, 1], metallicFactor: 0.0, roughnessFactor: 0.85 },
+      pbrMetallicRoughness: pbrMat,
     }],
     meshes: [{
       primitives: [{
@@ -390,6 +410,11 @@ export function exportGLB(mesh) {
       { bufferView: 4, componentType: 5125, count: nI, type: 'SCALAR' },
     ],
   };
+  if (hasImg) {
+    gltf.bufferViews.push({ buffer: 0, byteOffset: oImg, byteLength: mesh.textureBytes.byteLength });
+    gltf.images = [{ bufferView: 5, mimeType: mesh.textureMime || 'image/png' }];
+    gltf.textures = [{ source: 0 }];
+  }
 
   const jsonRaw = new TextEncoder().encode(JSON.stringify(gltf));
   const jsonLen = align4(jsonRaw.byteLength);

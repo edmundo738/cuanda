@@ -15,7 +15,7 @@ import {
   groundAndNormalize,
   rotateWholeMesh,
   computeMeshStats,
-} from './studio_mesh.js?v=1.0';
+} from './studio_mesh.js?v=1.1';
 import { mat4 } from './math.js?v=3.8';
 
 const ACTION_TYPES = {
@@ -170,7 +170,9 @@ export function initStudio() {
   const state = {
     mesh: null,
     meshSource: 'builtin',
+    meshDirty: false,
     undoStack: [],
+    lastHoverTime: 0,
     marks: [], // { id, type:'sphere'|'paint'|'pin'|'island', action, colorHex, rgb, center, radius, normal, verts:[], triIndex, note }
     nextMarkId: 1,
     activeTool: 'sphere', // 'orbit' | 'sphere' | 'paint' | 'pin' | 'island'
@@ -245,6 +247,7 @@ export function initStudio() {
 
   function pushUndo() {
     if (!state.mesh) return;
+    state.meshDirty = true;
     state.undoStack.push(cloneMesh(state.mesh));
     if (state.undoStack.length > 20) state.undoStack.shift();
   }
@@ -557,17 +560,20 @@ export function initStudio() {
     if (!state.mesh) return;
     setStatus('A guardar marcações + captura para o Agente AI...', 'info');
 
-    // 1. If model is not yet persisted in assets/studio_models/, save current GLB there automatically!
+    // 1. Only upload GLB if not yet on disk or modified in browser (preserves pristine original GLB!)
     const safeName = (state.mesh.name || 'modelo.glb').replace(/[^a-zA-Z0-9_.-]/g, '_');
     const glbName = safeName.toLowerCase().endsWith('.glb') ? safeName : `${safeName}.glb`;
-    const glbBytes = exportGLB(state.mesh);
-    await fetch(`/api/studio/upload?name=${encodeURIComponent(glbName)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: glbBytes,
-    });
-    state.mesh.name = glbName;
-    state.meshSource = 'studio';
+    if (state.meshSource !== 'studio' || state.meshDirty) {
+      const glbBytes = exportGLB(state.mesh);
+      await fetch(`/api/studio/upload?name=${encodeURIComponent(glbName)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: glbBytes,
+      });
+      state.mesh.name = glbName;
+      state.meshSource = 'studio';
+      state.meshDirty = false;
+    }
 
     // 2. Save exact 3D annotations JSON (coordinates, spheres, vertex IDs, colors, notes!)
     const payload = buildAnnotationsPayload();
@@ -639,11 +645,19 @@ export function initStudio() {
       mesh = parseGLB(await resp.arrayBuffer(), filename);
     }
     state.meshSource = 'studio';
+    state.meshDirty = false;
     state.marks = [];
     state.activeMarkId = null;
     state.undoStack = [];
     uploadMeshToGPU(mesh, true);
-    setStatus(`Modelo ${filename} carregado (${mesh.indices.length/3} tris).`, 'ok');
+    if (mesh.textureUrl) {
+      state.shadeMode = 1;
+      ['modeClay', 'modeColor', 'modeNorm'].forEach(k => document.getElementById(k).classList.toggle('active', k === 'modeColor'));
+      // glTF models conventionally face +Z -> orient camera to front 3/4 (+Z)
+      state.camYaw = 0.24;
+      state.camPitch = 0.08;
+    }
+    setStatus(`Modelo ${filename} carregado (${(mesh.indices.length/3).toLocaleString()} tris).`, 'ok');
   }
 
   async function handleLocalFile(file) {
@@ -740,6 +754,10 @@ export function initStudio() {
       return;
     }
     if (!state.mesh) return;
+    const now = performance.now();
+    const isDense = state.mesh.indices.length > 24000;
+    if (isDense && state.dragging !== 'paint' && now - state.lastHoverTime < 35) return;
+    state.lastHoverTime = now;
     const { ro, rd } = screenToRay(e.clientX, e.clientY);
     const hit = raycastMesh(state.mesh, ro, rd);
     state.hoverHit = hit;
@@ -1141,9 +1159,22 @@ export function initStudio() {
     requestAnimationFrame(renderFrame);
   }
 
-  // Boot with Cúanda Female Clay Base + populate workspace model list!
-  uploadMeshToGPU(createFromBaseMannequin('female'), true);
-  refreshServerModels();
-  setStatus('Arrasta um .GLB/.OBJ ou usa ⭕ Círculo 3D / 🖌️ Pincel / 🎯 Mirar para marcar zonas a corrigir!', 'ok');
+  // Boot: auto-open first uploaded studio model (e.g. textured_mesh.glb) if available, otherwise Female Base Clay!
+  (async () => {
+    await refreshServerModels();
+    try {
+      const r = await fetch('/api/studio/list');
+      const data = await r.json();
+      const firstStudio = (data.models || []).find(m => m.source === 'studio');
+      if (firstStudio) {
+        await loadServerModel(firstStudio.name);
+        document.getElementById('modelPicker').value = `server:${firstStudio.name}`;
+        setStatus(`✅ ${firstStudio.name} aberto pronto para inspecionar e marcar! Usa ⭕ Círculo 3D / 🖌️ Pincel / 🎯 Mirar.`, 'ok');
+        return;
+      }
+    } catch (_) {}
+    uploadMeshToGPU(createFromBaseMannequin('female'), true);
+    setStatus('Arrasta um .GLB/.OBJ ou usa ⭕ Círculo 3D / 🖌️ Pincel / 🎯 Mirar para marcar zonas a corrigir!', 'ok');
+  })();
   requestAnimationFrame(renderFrame);
 }
