@@ -53,6 +53,7 @@ private:
     std::chrono::steady_clock::time_point last_input_at_{};
 
     uint64_t tick_count_ = 0;
+    uint32_t scene_epoch_ = 1; // Incremented ONLY on explicit scene reload / save load (authorized reset)
     double sim_time_ = 0.0;
     double last_tick_us_ = 0.0;
     VisualStylePreset visual_style_ = VisualStylePreset::ModernPbr;

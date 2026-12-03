@@ -612,6 +612,128 @@ int main() {
               "Sector streaming mapeia coordenadas 10x6 km");
     }
 
+    // 15. Phase 2 Stage 1 — Formal Activity Interruption Policy & Arc-Length Route Progress
+    {
+        WorldScene s = WorldScene::build_phase0_test_grounds(".");
+        SmartObjectRegistry slots;
+        for (const auto& e : s.entities) {
+            if (e.kind == EntityKind::Chair || e.kind == EntityKind::Bed) {
+                slots.register_object(e.entity_id);
+            }
+        }
+        EventBus bus;
+        NpcSystem npcs;
+        npcs.init_test_grounds_npcs(s, &slots);
+
+        // 15a. Arc-length route progress & authoritative catch-up speed limit
+        auto& a0 = npcs.agents_mut()[0];
+        check(a0.max_catchup_speed > a0.walk_speed * 2.0f && a0.max_catchup_speed <= a0.walk_speed * 2.25f,
+              "NPC publica max_catchup_speed autoritativo consistente com walk_speed");
+        check(a0.route_id >= 1 && a0.route_total_length > 0.1f,
+              "NPC atribui route_id e route_total_length em comprimento de arco");
+
+        // 15b. Seated interruption -> GracefulExit (stand up first, NO instant snap, releases slot cleanly)
+        Entity* chair = s.find_by_entity_id("chair_02");
+        if (chair) {
+            // Ensure chair_02 is free before placing a0 in seated state
+            for (const auto& ag : npcs.agents()) slots.release_slot("chair_02", ag.actor_id);
+            slots.reserve_slot("chair_02", a0.actor_id, 1.0, 30.0);
+            slots.occupy_slot("chair_02", a0.actor_id);
+            a0.seated = true;
+            a0.lying = false;
+            a0.state = NpcState::UsingObject;
+            a0.state_timer = 6.0f;
+            a0.reserved_object_id = "chair_02";
+            a0.dest_entity_id = "chair_02";
+            a0.position = chair->position;
+            a0.held_entity_id.clear();
+
+            check(NpcSystem::classify_interrupt_policy(a0) == NpcInterruptPolicy::GracefulExit,
+                  "Política de interrupção classifica NPC sentado como GracefulExit");
+
+            auto res = npcs.request_activity_interrupt(a0.id, "test_sit_interrupt", s, &slots, &bus, 2.0);
+            check(res.accepted && res.deferred && a0.posture_transition == NpcPostureTransition::StandingUp,
+                  "Interrupção sentado inicia transição StandingUp sem teletransporte");
+
+            float max_step = 0.0f;
+            bool stayed_in_place_initially = true;
+            Vec3 start_pos = a0.position;
+            for (int t = 0; t < 65; ++t) {
+                Vec3 prev = a0.position;
+                npcs.step(s, {14.0f, 0.0f, 14.0f}, 1.0f / 60.0f, &slots, &bus, 2.0 + t / 60.0);
+                float d = std::hypot(a0.position.x - prev.x, a0.position.z - prev.z);
+                if (d > max_step) max_step = d;
+                if (t < 12 && std::hypot(a0.position.x - start_pos.x, a0.position.z - start_pos.z) > 0.05f) {
+                    stayed_in_place_initially = false;
+                }
+            }
+            check(stayed_in_place_initially && max_step < 0.04f && !a0.seated && slots.is_free("chair_02"),
+                  "NPC sentado levanta-se primeiro sem snap (<0.04m/tick) e liberta slot da cadeira");
+        }
+
+        // 15c. Lying interruption -> GracefulExit (GettingUp, NO snap, releases bed slot)
+        Entity* bed = s.find_by_entity_id("bed_01");
+        auto& a1 = npcs.agents_mut()[1];
+        if (bed) {
+            slots.reserve_slot("bed_01", a1.actor_id, 1.0, 30.0);
+            slots.occupy_slot("bed_01", a1.actor_id);
+            a1.seated = false;
+            a1.lying = true;
+            a1.state = NpcState::UsingObject;
+            a1.state_timer = 8.0f;
+            a1.reserved_object_id = "bed_01";
+            a1.dest_entity_id = "bed_01";
+            a1.position = bed->position;
+            a1.held_entity_id.clear();
+
+            check(NpcSystem::classify_interrupt_policy(a1) == NpcInterruptPolicy::GracefulExit,
+                  "Política de interrupção classifica NPC deitado como GracefulExit");
+            auto res = npcs.request_activity_interrupt(a1.id, "test_lie_interrupt", s, &slots, &bus, 3.0);
+            check(res.accepted && res.deferred && a1.posture_transition == NpcPostureTransition::GettingUp,
+                  "Interrupção deitado inicia transição GettingUp sem teletransporte");
+
+            float max_step = 0.0f;
+            for (int t = 0; t < 95; ++t) {
+                Vec3 prev = a1.position;
+                npcs.step(s, {14.0f, 0.0f, 14.0f}, 1.0f / 60.0f, &slots, &bus, 3.0 + t / 60.0);
+                float d = std::hypot(a1.position.x - prev.x, a1.position.z - prev.z);
+                if (d > max_step) max_step = d;
+            }
+            check(max_step < 0.04f && !a1.lying && slots.is_free("bed_01"),
+                  "NPC deitado sai gradualmente da cama (<0.04m/tick) e liberta bed_01");
+        }
+
+        // 15d. Critical action vs Held Item preservation
+        auto& a2 = npcs.agents_mut()[2];
+        Entity* key = s.find_by_entity_id("nsambo_housekey");
+        if (key) {
+            a2.seated = false;
+            a2.lying = false;
+            a2.posture_transition = NpcPostureTransition::None;
+            a2.state = NpcState::UsingObject;
+            a2.reach_timer = 0.45f;
+            a2.state_timer = 3.0f;
+            check(NpcSystem::classify_interrupt_policy(a2) == NpcInterruptPolicy::FinishCriticalAction,
+                  "Política de interrupção classifica interação ativa como FinishCriticalAction");
+
+            a2.reach_timer = 0.0f;
+            a2.state = NpcState::Walking;
+            a2.held_entity_id = key->entity_id;
+            key->carrier_actor_id = a2.actor_id;
+            check(NpcSystem::classify_interrupt_policy(a2) == NpcInterruptPolicy::PreserveHeldItem,
+                  "Política de interrupção classifica objeto na mão como PreserveHeldItem");
+
+            auto res_keep = npcs.request_activity_interrupt(a2.id, "pause_talk", s, &slots, &bus, 4.0, false);
+            check(res_keep.accepted && a2.held_entity_id == key->entity_id && key->carrier_actor_id == a2.actor_id,
+                  "Interrupção moderada com objeto na mão preserva posse coerente na mão");
+
+            auto res_ret = npcs.request_activity_interrupt(a2.id, "cancel_task", s, &slots, &bus, 4.5, true);
+            check(res_ret.accepted && res_ret.deferred && a2.task_phase == NpcTaskPhase::ReturnItem &&
+                  a2.held_entity_id == key->entity_id,
+                  "Cancelamento com objeto na mão encaminha ReturnItem navegável sem teletransportar prop");
+        }
+    }
+
     std::cout << "\nResumo: " << g_pass << " PASSOU | " << g_fail << " FALHOU\n";
     return (g_fail == 0) ? 0 : 1;
 }

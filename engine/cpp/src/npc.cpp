@@ -208,6 +208,7 @@ void NpcSystem::init_test_grounds_npcs(const WorldScene& scene, SmartObjectRegis
     mateus.position = {-3.8f, 0.0f, 8.6f};
     mateus.stuck_anchor = mateus.position;
     mateus.walk_speed = 1.68f;
+    mateus.max_catchup_speed = mateus.walk_speed * 2.15f;
     mateus.shirt_color = {0.84f, 0.45f, 0.22f};
     mateus.pants_color = {0.16f, 0.20f, 0.28f};
     mateus.skin_color  = {0.42f, 0.26f, 0.16f};
@@ -223,6 +224,7 @@ void NpcSystem::init_test_grounds_npcs(const WorldScene& scene, SmartObjectRegis
     ana.position = {4.2f, 0.0f, 7.6f};
     ana.stuck_anchor = ana.position;
     ana.walk_speed = 1.56f;
+    ana.max_catchup_speed = ana.walk_speed * 2.15f;
     ana.shirt_color = {0.20f, 0.62f, 0.56f};
     ana.pants_color = {0.22f, 0.22f, 0.26f};
     ana.skin_color  = {0.48f, 0.30f, 0.19f};
@@ -238,6 +240,7 @@ void NpcSystem::init_test_grounds_npcs(const WorldScene& scene, SmartObjectRegis
     kito.position = {0.6f, 0.0f, -4.2f};
     kito.stuck_anchor = kito.position;
     kito.walk_speed = 1.80f;
+    kito.max_catchup_speed = kito.walk_speed * 2.15f;
     kito.shirt_color = {0.34f, 0.46f, 0.68f};
     kito.pants_color = {0.18f, 0.19f, 0.22f};
     kito.skin_color  = {0.38f, 0.24f, 0.15f};
@@ -255,6 +258,293 @@ void NpcSystem::init_test_grounds_npcs(const WorldScene& scene, SmartObjectRegis
     for (auto& a : agents_) {
         choose_next_goal(a, mutable_copy, slots, nullptr, 0.0);
     }
+}
+
+void NpcSystem::assign_path(NpcAgent& npc, std::vector<Vec3> waypoints) {
+    npc.route_origin = npc.position;
+    npc.path = std::move(waypoints);
+    npc.path_index = 0;
+    npc.route_id++;
+    float total = 0.0f;
+    Vec3 prev = npc.route_origin;
+    for (const auto& wp : npc.path) {
+        total += std::hypot(wp.x - prev.x, wp.z - prev.z);
+        prev = wp;
+    }
+    npc.route_total_length = total;
+    npc.route_progress = 0.0f;
+}
+
+void NpcSystem::clear_path(NpcAgent& npc) {
+    npc.path.clear();
+    npc.path_index = 0;
+    npc.route_total_length = 0.0f;
+    npc.route_progress = 0.0f;
+}
+
+void NpcSystem::update_route_progress(NpcAgent& npc) const {
+    if (npc.path.empty()) {
+        npc.route_progress = 0.0f;
+        return;
+    }
+    float best_dist_sq = 1e18f;
+    float best_arc = npc.route_progress;
+    float accum = 0.0f;
+    Vec3 prev = npc.route_origin;
+    for (size_t i = 0; i < npc.path.size(); ++i) {
+        const Vec3& curr = npc.path[i];
+        const float sx = curr.x - prev.x;
+        const float sz = curr.z - prev.z;
+        const float seg_len_sq = sx * sx + sz * sz;
+        const float seg_len = std::sqrt(seg_len_sq);
+        float t = 0.0f;
+        if (seg_len_sq > 1e-6f) {
+            t = clampf(((npc.position.x - prev.x) * sx + (npc.position.z - prev.z) * sz) / seg_len_sq, 0.0f, 1.0f);
+        }
+        const float px = prev.x + sx * t;
+        const float pz = prev.z + sz * t;
+        const float dx = npc.position.x - px;
+        const float dz = npc.position.z - pz;
+        const float d2 = dx * dx + dz * dz;
+        if (d2 < best_dist_sq) {
+            best_dist_sq = d2;
+            best_arc = accum + seg_len * t;
+        }
+        accum += seg_len;
+        prev = curr;
+    }
+    npc.route_progress = clampf(best_arc, 0.0f, npc.route_total_length);
+}
+
+NpcInterruptPolicy NpcSystem::classify_interrupt_policy(const NpcAgent& npc) {
+    // 1. Seated / lying or already transitioning out of furniture -> MUST exit posture cleanly first!
+    if (npc.seated || npc.lying || npc.posture_transition != NpcPostureTransition::None) {
+        return NpcInterruptPolicy::GracefulExit;
+    }
+    // 2. Actively completing a critical world-object interaction beat (radio/chest/door toggle, pickup/place)
+    if (npc.state == NpcState::UsingObject && npc.reach_timer > 0.05f) {
+        return NpcInterruptPolicy::FinishCriticalAction;
+    }
+    // 3. Physically carrying a world prop in hand -> preserve ownership / navigate to return cleanly
+    if (!npc.held_entity_id.empty()) {
+        return NpcInterruptPolicy::PreserveHeldItem;
+    }
+    // 4. Patrol, Idle, Socializing, ReactPlayer without posture lock or held item
+    return NpcInterruptPolicy::ImmediateInterrupt;
+}
+
+void NpcSystem::begin_graceful_posture_exit(NpcAgent& npc, WorldScene& scene, EventBus* bus, double sim_time) {
+    if (npc.posture_transition != NpcPostureTransition::None) return;
+    const bool was_lying = npc.lying;
+    npc.posture_transition = was_lying ? NpcPostureTransition::GettingUp : NpcPostureTransition::StandingUp;
+    npc.posture_transition_duration = was_lying ? 0.95f : 0.65f;
+    npc.posture_transition_timer = npc.posture_transition_duration;
+
+    // Target stand-up exit point beside furniture (continuous motion, ZERO instant snap!)
+    npc.posture_exit_target = npc.position;
+    if (!npc.dest_entity_id.empty()) {
+        if (Entity* furn = scene.find_by_entity_id(npc.dest_entity_id)) {
+            npc.posture_exit_target = compute_approach_point(*furn, npc.position);
+        }
+    } else if (!npc.reserved_object_id.empty()) {
+        if (Entity* furn = scene.find_by_entity_id(npc.reserved_object_id)) {
+            npc.posture_exit_target = compute_approach_point(*furn, npc.position);
+        }
+    }
+    npc.task_label = was_lying ? "A levantar-se da cama" : "A levantar-se da cadeira";
+    if (bus) {
+        bus->emit("NPC_POSTURE_EXIT_STARTED", sim_time, npc.actor_id, npc.reserved_object_id,
+                  was_lying ? "{\"from\":\"lying\"}" : "{\"from\":\"seated\"}");
+    }
+}
+
+void NpcSystem::dispatch_return_item_task(NpcAgent& npc, WorldScene& scene) {
+    if (npc.held_entity_id.empty()) return;
+    if (Entity* item = scene.find_by_entity_id(npc.held_entity_id)) {
+        Entity ghost = *item;
+        ghost.position = item->home_position;
+        Vec3 ret_wp = compute_approach_point(ghost, npc.position);
+        std::vector<Vec3> wps;
+        if (!nav_.find_path(npc.position, ret_wp, wps)) {
+            wps = {ret_wp};
+        }
+        assign_path(npc, std::move(wps));
+        npc.task_phase = NpcTaskPhase::ReturnItem;
+        npc.task_label = "A devolver " + item->name + " à mesa";
+        npc.speech_line = "Vou devolver " + item->name + " no sítio.";
+        npc.state = NpcState::Walking;
+        npc.state_timer = 18.0f;
+        npc.stuck_anchor = npc.position;
+        npc.stuck_timer = 0.0f;
+    }
+}
+
+bool NpcSystem::step_posture_transition(
+    NpcAgent& npc,
+    WorldScene& scene,
+    SmartObjectRegistry* slots,
+    EventBus* bus,
+    double sim_time,
+    float dt
+) {
+    if (npc.posture_transition == NpcPostureTransition::None) return false;
+
+    npc.posture_transition_timer = std::max(0.0f, npc.posture_transition_timer - dt);
+    const float progress = (npc.posture_transition_duration > 1e-4f)
+        ? clampf(1.0f - (npc.posture_transition_timer / npc.posture_transition_duration), 0.0f, 1.0f)
+        : 1.0f;
+
+    // First 45% of transition: stand upright in-place; remaining 55%: glide smoothly to exit point beside furniture!
+    float dist_to_exit = 0.0f;
+    if (progress >= 0.45f) {
+        npc.seated = false;
+        npc.lying = false;
+        const float dx = npc.posture_exit_target.x - npc.position.x;
+        const float dz = npc.posture_exit_target.z - npc.position.z;
+        const float d = std::hypot(dx, dz);
+        dist_to_exit = d;
+        const float max_exit_spd = 1.45f; // Controlled human step-out speed (ZERO snap!)
+        if (d > 0.01f) {
+            const float step_d = std::min(d, max_exit_spd * dt);
+            const float vx = (dx / d) * (step_d / std::max(0.001f, dt));
+            const float vz = (dz / d) * (step_d / std::max(0.001f, dt));
+            npc.position.x += (dx / d) * step_d;
+            npc.position.z += (dz / d) * step_d;
+            dist_to_exit = std::max(0.0f, d - step_d);
+            npc.velocity = {vx, 0.0f, vz};
+            npc.yaw = std::atan2(dx, -dz);
+        } else {
+            npc.velocity = {0.0f, 0.0f, 0.0f};
+        }
+    } else {
+        npc.velocity = {0.0f, 0.0f, 0.0f};
+        dist_to_exit = std::hypot(npc.posture_exit_target.x - npc.position.x,
+                                  npc.posture_exit_target.z - npc.position.z);
+    }
+
+    npc.angular_vel = 0.0f;
+    npc.accel_fwd = 0.0f;
+    npc.ground_slope = 0.0f;
+    sync_held_item_position(npc, scene);
+
+    if (npc.posture_transition_timer <= 0.0f && dist_to_exit <= 0.06f) {
+        npc.seated = false;
+        npc.lying = false;
+        npc.posture_transition = NpcPostureTransition::None;
+        npc.posture_transition_duration = 0.0f;
+        npc.velocity = {0.0f, 0.0f, 0.0f};
+        if (slots && !npc.reserved_object_id.empty()) {
+            slots->release_slot(npc.reserved_object_id, npc.actor_id);
+            npc.reserved_object_id.clear();
+        }
+        if (bus) {
+            bus->emit("NPC_POSTURE_EXIT_COMPLETED", sim_time, npc.actor_id, "", "{}");
+        }
+
+        const bool was_interrupt = npc.pending_interrupt;
+        const bool must_return = npc.pending_return_item;
+        npc.pending_interrupt = false;
+        npc.pending_return_item = false;
+        npc.pending_interrupt_reason.clear();
+
+        if (!npc.held_entity_id.empty() && (must_return || !was_interrupt)) {
+            dispatch_return_item_task(npc, scene);
+        } else if (was_interrupt) {
+            // Post-exit ready for next goal or idle reaction without snapping or dropping held item!
+            npc.state = NpcState::Idle;
+            npc.state_timer = 0.4f;
+            clear_path(npc);
+        } else {
+            choose_next_goal(npc, scene, slots, bus, sim_time);
+        }
+    }
+    return true;
+}
+
+NpcInterruptOutcome NpcSystem::request_activity_interrupt(
+    uint32_t npc_id,
+    const std::string& reason,
+    WorldScene& scene,
+    SmartObjectRegistry* slots,
+    EventBus* bus,
+    double sim_time,
+    bool require_return_item
+) {
+    NpcInterruptOutcome out{};
+    for (auto& npc : agents_) {
+        if (npc.id != npc_id) continue;
+        out.policy = classify_interrupt_policy(npc);
+        npc.last_decision_reason = "InterruptPolicy: " + reason;
+
+        if (out.policy == NpcInterruptPolicy::GracefulExit) {
+            // Never teleport off chair/bed: start/continue graceful stand-up transition!
+            npc.pending_interrupt = true;
+            npc.pending_return_item = require_return_item || !npc.held_entity_id.empty();
+            npc.pending_interrupt_reason = reason;
+            begin_graceful_posture_exit(npc, scene, bus, sim_time);
+            out.accepted = true;
+            out.deferred = true;
+            out.action_taken = "graceful_posture_exit_started";
+            return out;
+        }
+
+        if (out.policy == NpcInterruptPolicy::FinishCriticalAction) {
+            // Finish critical interaction beat (<= 1s) cleanly before transitioning
+            npc.pending_interrupt = true;
+            npc.pending_return_item = require_return_item || !npc.held_entity_id.empty();
+            npc.pending_interrupt_reason = reason;
+            npc.state_timer = std::min(npc.state_timer, std::max(0.05f, npc.reach_timer));
+            out.accepted = true;
+            out.deferred = true;
+            out.action_taken = "deferred_until_critical_action_completes";
+            return out;
+        }
+
+        if (out.policy == NpcInterruptPolicy::PreserveHeldItem) {
+            // Release furniture reservation if any (not seated), keep held item coherent in hand!
+            if (slots && !npc.reserved_object_id.empty()) {
+                slots->release_slot(npc.reserved_object_id, npc.actor_id);
+                npc.reserved_object_id.clear();
+            }
+            if (require_return_item) {
+                dispatch_return_item_task(npc, scene);
+                out.accepted = true;
+                out.deferred = true;
+                out.action_taken = "navigating_to_return_held_item";
+            } else {
+                // Pause current travel while preserving held_entity_id & carrier_actor_id!
+                npc.state = NpcState::Idle;
+                npc.state_timer = 1.2f;
+                clear_path(npc);
+                sync_held_item_position(npc, scene);
+                out.accepted = true;
+                out.deferred = false;
+                out.action_taken = "interrupted_preserving_held_item";
+            }
+            return out;
+        }
+
+        // ImmediateInterrupt: release reservation if any and clear current patrol/social path cleanly
+        if (slots && !npc.reserved_object_id.empty()) {
+            slots->release_slot(npc.reserved_object_id, npc.actor_id);
+            npc.reserved_object_id.clear();
+        }
+        npc.social_partner_id = 0;
+        npc.pickup_entity_id.clear();
+        npc.dest_entity_id.clear();
+        npc.task_phase = NpcTaskPhase::None;
+        clear_path(npc);
+        npc.state = NpcState::Idle;
+        npc.state_timer = 0.25f;
+        out.accepted = true;
+        out.deferred = false;
+        out.action_taken = "interrupted_immediately";
+        if (bus) {
+            bus->emit("NPC_ACTIVITY_INTERRUPTED", sim_time, npc.actor_id, "", "{\"policy\":\"immediate\"}");
+        }
+        return out;
+    }
+    return out;
 }
 
 Vec3 NpcSystem::compute_approach_point(const Entity& target, const Vec3& from_pos) const {
@@ -422,10 +712,12 @@ void NpcSystem::choose_next_goal(
             if (slots && !slots->is_free(e.entity_id)) continue;
 
             Vec3 wp = compute_approach_point(e, npc.position);
-            if (nav_.find_path(npc.position, wp, npc.path)) {
+            std::vector<Vec3> found_path;
+            if (nav_.find_path(npc.position, wp, found_path)) {
                 if (slots && slots->reserve_slot(e.entity_id, npc.actor_id, sim_time, 25.0) != ReserveResult::Success) {
                     continue;
                 }
+                assign_path(npc, std::move(found_path));
                 npc.reserved_object_id = e.entity_id;
                 npc.dest_entity_id = e.entity_id;
                 npc.target_entity_id = e.id;
@@ -433,7 +725,6 @@ void NpcSystem::choose_next_goal(
                 npc.task_phase = NpcTaskPhase::GoToDestination;
                 npc.task_label = (e.kind == EntityKind::Bed) ? "Ir descansar na cama" : ("Ir sentar em " + e.name);
                 npc.state = NpcState::Walking;
-                npc.path_index = 0;
                 npc.state_timer = 18.0f;
                 npc.stuck_anchor = npc.position;
                 npc.stuck_timer = 0.0f;
@@ -450,7 +741,9 @@ void NpcSystem::choose_next_goal(
     if ((music_score > 52.0f || roll == 0) && npc.last_visited_object_id != "radio_01") {
         if (Entity* cassette = prop_available("nsambo_cassette")) {
             Vec3 wp = compute_approach_point(*cassette, npc.position);
-            if (nav_.find_path(npc.position, wp, npc.path)) {
+            std::vector<Vec3> found_path;
+            if (nav_.find_path(npc.position, wp, found_path)) {
+                assign_path(npc, std::move(found_path));
                 npc.pickup_entity_id = cassette->entity_id;
                 npc.dest_entity_id = "radio_01";
                 npc.target_entity_id = cassette->id;
@@ -458,7 +751,6 @@ void NpcSystem::choose_next_goal(
                 npc.task_phase = NpcTaskPhase::GoToPickup;
                 npc.task_label = "Pegar na cassete para pôr no rádio";
                 npc.state = NpcState::Walking;
-                npc.path_index = 0;
                 npc.state_timer = 18.0f;
                 npc.stuck_anchor = npc.position;
                 npc.stuck_timer = 0.0f;
@@ -475,7 +767,9 @@ void NpcSystem::choose_next_goal(
     if ((roll == 1 || roll == 4) && npc.last_visited_object_id != "nsambo_housekey") {
         if (Entity* key = prop_available("nsambo_housekey")) {
             Vec3 wp = compute_approach_point(*key, npc.position);
-            if (nav_.find_path(npc.position, wp, npc.path)) {
+            std::vector<Vec3> found_path;
+            if (nav_.find_path(npc.position, wp, found_path)) {
+                assign_path(npc, std::move(found_path));
                 npc.pickup_entity_id = key->entity_id;
                 npc.dest_entity_id = (roll == 1) ? "chest_01" : "test_door_01";
                 npc.target_entity_id = key->id;
@@ -483,7 +777,6 @@ void NpcSystem::choose_next_goal(
                 npc.task_phase = NpcTaskPhase::GoToPickup;
                 npc.task_label = (roll == 1) ? "Buscar chave para abrir o baú" : "Buscar chave para verificar a porta";
                 npc.state = NpcState::Walking;
-                npc.path_index = 0;
                 npc.state_timer = 20.0f;
                 npc.stuck_anchor = npc.position;
                 npc.stuck_timer = 0.0f;
@@ -508,8 +801,10 @@ void NpcSystem::choose_next_goal(
             }
             if (free_chair) {
                 Vec3 wp = compute_approach_point(*note, npc.position);
-                if (nav_.find_path(npc.position, wp, npc.path)) {
+                std::vector<Vec3> found_path;
+                if (nav_.find_path(npc.position, wp, found_path)) {
                     if (!slots || slots->reserve_slot(free_chair->entity_id, npc.actor_id, sim_time, 30.0) == ReserveResult::Success) {
+                        assign_path(npc, std::move(found_path));
                         npc.reserved_object_id = free_chair->entity_id;
                         npc.pickup_entity_id = note->entity_id;
                         npc.dest_entity_id = free_chair->entity_id;
@@ -518,7 +813,6 @@ void NpcSystem::choose_next_goal(
                         npc.task_phase = NpcTaskPhase::GoToPickup;
                         npc.task_label = "Pegar na nota e ler sentado";
                         npc.state = NpcState::Walking;
-                        npc.path_index = 0;
                         npc.state_timer = 20.0f;
                         npc.stuck_anchor = npc.position;
                         npc.stuck_timer = 0.0f;
@@ -535,7 +829,9 @@ void NpcSystem::choose_next_goal(
     if (roll == 3 && npc.last_visited_object_id != "nsambo_flashlight") {
         if (Entity* flash = prop_available("nsambo_flashlight")) {
             Vec3 wp = compute_approach_point(*flash, npc.position);
-            if (nav_.find_path(npc.position, wp, npc.path)) {
+            std::vector<Vec3> found_path;
+            if (nav_.find_path(npc.position, wp, found_path)) {
+                assign_path(npc, std::move(found_path));
                 npc.pickup_entity_id = flash->entity_id;
                 npc.dest_entity_id = "ramp_slope_01";
                 npc.target_entity_id = flash->id;
@@ -543,7 +839,6 @@ void NpcSystem::choose_next_goal(
                 npc.task_phase = NpcTaskPhase::GoToPickup;
                 npc.task_label = "Pegar na lanterna para patrulha";
                 npc.state = NpcState::Walking;
-                npc.path_index = 0;
                 npc.state_timer = 20.0f;
                 npc.stuck_anchor = npc.position;
                 npc.stuck_timer = 0.0f;
@@ -566,14 +861,15 @@ void NpcSystem::choose_next_goal(
     };
     const size_t idx = static_cast<size_t>(npc.decision_counter + npc.id * 2u) % 7u;
     Vec3 goal = kPatrolPoints[idx];
-    if (!nav_.find_path(npc.position, goal, npc.path)) {
-        npc.path = {goal};
+    std::vector<Vec3> patrol_path;
+    if (!nav_.find_path(npc.position, goal, patrol_path)) {
+        patrol_path = {goal};
     }
+    assign_path(npc, std::move(patrol_path));
     npc.task_kind = NpcTaskKind::Patrol;
     npc.task_phase = NpcTaskPhase::GoToDestination;
     npc.task_label = "A caminhar pelo bairro";
     npc.state = NpcState::Walking;
-    npc.path_index = 0;
     npc.state_timer = 15.0f;
     npc.stuck_anchor = npc.position;
     npc.stuck_timer = 0.0f;
@@ -628,12 +924,13 @@ void NpcSystem::on_arrived_at_waypoint(
             }
         }
 
-        if (!nav_.find_path(npc.position, dest_wp, npc.path)) {
-            npc.path = {dest_wp};
+        std::vector<Vec3> dest_path;
+        if (!nav_.find_path(npc.position, dest_wp, dest_path)) {
+            dest_path = {dest_wp};
         }
+        assign_path(npc, std::move(dest_path));
         npc.task_phase = NpcTaskPhase::GoToDestination;
         npc.state = NpcState::Walking;
-        npc.path_index = 0;
         npc.state_timer = 20.0f;
         npc.stuck_anchor = npc.position;
         npc.stuck_timer = 0.0f;
@@ -892,6 +1189,12 @@ void NpcSystem::step(
         npc.needs.curiosity = std::max(10.0f, npc.needs.curiosity - 0.45f * dt);
         update_mood(npc, scene);
 
+        // Active graceful posture exit (standing up from chair / getting up from bed):
+        // completes continuous stand-up BEFORE walking or starting any new task!
+        if (step_posture_transition(npc, scene, slots, bus, sim_time, dt)) {
+            continue;
+        }
+
         // Player proximity perception with long cooldown (NO stop-and-go loops!)
         // If NPC is actively walking on a task, they wave & greet IN STRIDE without halting!
         Vec3 to_player{player_pos.x - npc.position.x, 0.0f, player_pos.z - npc.position.z};
@@ -1025,38 +1328,29 @@ void NpcSystem::step(
             npc.ground_slope = 0.0f;
             sync_held_item_position(npc, scene);
             if (npc.state_timer <= 0.0f) {
-                // Stand up cleanly beside the chair/bed so NPC doesn't clip through furniture!
+                // Stand up / get up GRADUALLY beside the chair/bed (ZERO instant position snap!)
                 if (npc.seated || npc.lying) {
-                    if (Entity* furn = scene.find_by_entity_id(npc.dest_entity_id)) {
-                        npc.position = compute_approach_point(*furn, npc.position);
-                    }
-                    npc.seated = false;
-                    npc.lying = false;
-                    if (slots && !npc.reserved_object_id.empty()) {
-                        slots->release_slot(npc.reserved_object_id, npc.actor_id);
-                        npc.reserved_object_id.clear();
-                    }
+                    begin_graceful_posture_exit(npc, scene, bus, sim_time);
+                    continue;
                 }
 
+                // Clear pending interrupt once critical action beat finishes
+                const bool was_interrupt = npc.pending_interrupt;
+                const bool must_return = npc.pending_return_item;
+                npc.pending_interrupt = false;
+                npc.pending_return_item = false;
+                npc.pending_interrupt_reason.clear();
+
                 // If holding an item, walk back to return it neatly to its home table!
-                if (!npc.held_entity_id.empty()) {
-                    if (Entity* item = scene.find_by_entity_id(npc.held_entity_id)) {
-                        Entity ghost = *item;
-                        ghost.position = item->home_position;
-                        Vec3 ret_wp = compute_approach_point(ghost, npc.position);
-                        if (!nav_.find_path(npc.position, ret_wp, npc.path)) {
-                            npc.path = {ret_wp};
-                        }
-                        npc.task_phase = NpcTaskPhase::ReturnItem;
-                        npc.task_label = "A devolver " + item->name + " à mesa";
-                        npc.speech_line = "Vou devolver " + item->name + " no sítio.";
-                        npc.state = NpcState::Walking;
-                        npc.path_index = 0;
-                        npc.state_timer = 18.0f;
-                        npc.stuck_anchor = npc.position;
-                        npc.stuck_timer = 0.0f;
-                        continue;
-                    }
+                if (!npc.held_entity_id.empty() && (must_return || !was_interrupt)) {
+                    dispatch_return_item_task(npc, scene);
+                    continue;
+                }
+                if (was_interrupt) {
+                    npc.state = NpcState::Idle;
+                    npc.state_timer = 0.4f;
+                    clear_path(npc);
+                    continue;
                 }
                 choose_next_goal(npc, scene, slots, bus, sim_time);
             }
@@ -1241,6 +1535,7 @@ void NpcSystem::step(
             npc.walk_phase += dt * (kPi * hspd / stride_len);
             if (npc.walk_phase > 2.0f * kPi * 1000.0f) npc.walk_phase -= 2.0f * kPi * 1000.0f;
         }
+        update_route_progress(npc);
         sync_held_item_position(npc, scene);
     }
 
@@ -1276,13 +1571,32 @@ bool NpcSystem::talk_to_npc(
 ) {
     for (auto& npc : agents_) {
         if (npc.id != npc_id) continue;
+        const NpcInterruptPolicy policy = classify_interrupt_policy(npc);
+        if (policy == NpcInterruptPolicy::GracefulExit) {
+            // Respect seated/lying posture: respond politely without teleporting off chair/bed!
+            npc.wave_timer = 1.8f;
+            npc.needs.social = std::min(100.0f, npc.needs.social + 15.0f);
+            out_reply = npc.name + " (" + npc.mood + "): \"" + npc.speech_line + "\"";
+            if (bus) bus->emit("NPC_SPOKE", sim_time, npc.actor_id, "player_001", "{\"policy\":\"graceful_keep_posture\"}");
+            return true;
+        }
+        if (policy == NpcInterruptPolicy::FinishCriticalAction) {
+            // Let critical interaction complete while acknowledging the player!
+            npc.needs.social = std::min(100.0f, npc.needs.social + 15.0f);
+            out_reply = npc.name + " (" + npc.mood + "): \"Só um segundo enquanto acabo isto!\"";
+            if (bus) bus->emit("NPC_SPOKE", sim_time, npc.actor_id, "player_001", "{\"policy\":\"finish_critical\"}");
+            return true;
+        }
         Vec3 to_p = player_pos - npc.position;
         npc.yaw = std::atan2(to_p.x, -to_p.z);
         npc.state = NpcState::ReactPlayer;
         npc.state_timer = 5.0f;
         npc.needs.social = std::min(100.0f, npc.needs.social + 15.0f);
         out_reply = npc.name + " (" + npc.mood + "): \"" + npc.speech_line + "\"";
-        if (bus) bus->emit("NPC_SPOKE", sim_time, npc.actor_id, "player_001", "{}");
+        if (bus) bus->emit("NPC_SPOKE", sim_time, npc.actor_id, "player_001",
+                           policy == NpcInterruptPolicy::PreserveHeldItem
+                               ? "{\"policy\":\"preserve_held_item\"}"
+                               : "{\"policy\":\"immediate\"}");
         return true;
     }
     return false;

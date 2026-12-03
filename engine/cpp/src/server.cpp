@@ -380,10 +380,15 @@ std::string EngineServer::build_scene_json_locked() const {
            << ",\"vel\":[" << a.velocity.x << "," << a.velocity.y << "," << a.velocity.z << "]"
            << ",\"yaw\":" << a.yaw
            << ",\"walk_speed\":" << a.walk_speed
+           << ",\"max_catchup_speed\":" << a.max_catchup_speed
+           << ",\"route_id\":" << a.route_id
+           << ",\"route_origin\":[" << a.route_origin.x << "," << a.route_origin.z << "]"
+           << ",\"route_progress\":" << a.route_progress
+           << ",\"route_total_length\":" << a.route_total_length
            << ",\"route\":[";
         {
             size_t emitted = 0;
-            for (size_t k = a.path_index; k < a.path.size() && emitted < 12; ++k, ++emitted) {
+            for (size_t k = 0; k < a.path.size() && emitted < 24; ++k, ++emitted) {
                 if (emitted > 0) ss << ",";
                 ss << "[" << a.path[k].x << "," << a.path[k].z << "]";
             }
@@ -393,7 +398,7 @@ std::string EngineServer::build_scene_json_locked() const {
            << ",\"skin\":[" << a.skin_color.x << "," << a.skin_color.y << "," << a.skin_color.z << "]"
            << ",\"speech\":\"" << json_escape(a.speech_line) << "\"}";
     }
-    ss << "]}";
+    ss << "],\"scene_epoch\":" << scene_epoch_ << "}";
     return ss.str();
 }
 
@@ -407,6 +412,23 @@ const char* npc_state_str(NpcState st) {
         case NpcState::ReactPlayer: return "REACT_PLAYER";
     }
     return "IDLE";
+}
+const char* posture_transition_str(NpcPostureTransition pt) {
+    switch (pt) {
+        case NpcPostureTransition::None:       return "NONE";
+        case NpcPostureTransition::StandingUp: return "STANDING_UP";
+        case NpcPostureTransition::GettingUp:  return "GETTING_UP";
+    }
+    return "NONE";
+}
+const char* interrupt_policy_str(NpcInterruptPolicy pol) {
+    switch (pol) {
+        case NpcInterruptPolicy::ImmediateInterrupt:   return "IMMEDIATE";
+        case NpcInterruptPolicy::GracefulExit:         return "GRACEFUL_EXIT";
+        case NpcInterruptPolicy::FinishCriticalAction: return "FINISH_CRITICAL";
+        case NpcInterruptPolicy::PreserveHeldItem:     return "PRESERVE_HELD_ITEM";
+    }
+    return "IMMEDIATE";
 }
 const char* slot_state_str(SlotState st) {
     switch (st) {
@@ -425,6 +447,7 @@ std::string EngineServer::build_state_json_locked() const {
     ss << std::fixed << std::setprecision(4);
     ss << "{"
        << "\"authoritative\":true"
+       << ",\"scene_epoch\":" << scene_epoch_
        << ",\"tick\":" << tick_count_
        << ",\"sim_time\":" << sim_time_
        << ",\"tick_us\":" << last_tick_us_
@@ -447,6 +470,9 @@ std::string EngineServer::build_state_json_locked() const {
     const auto& agents = npcs_.agents();
     for (size_t i = 0; i < agents.size(); ++i) {
         const auto& a = agents[i];
+        const float posture_prog = (a.posture_transition_duration > 1e-4f)
+            ? clampf(1.0f - (a.posture_transition_timer / a.posture_transition_duration), 0.0f, 1.0f)
+            : 0.0f;
         if (i > 0) ss << ",";
         ss << "{\"id\":" << a.id
            << ",\"actor_id\":\"" << json_escape(a.actor_id) << "\""
@@ -459,11 +485,19 @@ std::string EngineServer::build_state_json_locked() const {
            << ",\"accel_fwd\":" << a.accel_fwd
            << ",\"ground_slope\":" << a.ground_slope
            << ",\"walk_speed\":" << a.walk_speed
+           << ",\"max_catchup_speed\":" << a.max_catchup_speed
+           << ",\"route_id\":" << a.route_id
+           << ",\"route_origin\":[" << a.route_origin.x << "," << a.route_origin.z << "]"
+           << ",\"route_progress\":" << a.route_progress
+           << ",\"route_total_length\":" << a.route_total_length
+           << ",\"posture_transition\":\"" << posture_transition_str(a.posture_transition) << "\""
+           << ",\"posture_progress\":" << posture_prog
+           << ",\"interrupt_policy\":\"" << interrupt_policy_str(NpcSystem::classify_interrupt_policy(a)) << "\""
            << ",\"wave_timer\":" << a.wave_timer
            << ",\"route\":[";
         {
             size_t emitted = 0;
-            for (size_t k = a.path_index; k < a.path.size() && emitted < 12; ++k, ++emitted) {
+            for (size_t k = 0; k < a.path.size() && emitted < 24; ++k, ++emitted) {
                 if (emitted > 0) ss << ",";
                 ss << "[" << a.path[k].x << "," << a.path[k].z << "]";
             }
@@ -987,6 +1021,7 @@ void EngineServer::handle_client(int client_fd) {
             ok = WorldPersistence::deserialize_json(
                 body, scene_, player_, npcs_, kwanza_balance_, energy_, hunger_, hydration_, err);
             if (ok) {
+                scene_epoch_++;
                 bus_.emit("WORLD_STATE_LOADED", sim_time_, "engine", scene_.name, "{}");
                 payload = "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
             } else {
@@ -1089,6 +1124,7 @@ void EngineServer::handle_client(int client_fd) {
             scene_ = WorldScene::build_phase0_test_grounds(config_.repo_root);
             register_scene_slots_locked();
             npcs_.init_test_grounds_npcs(scene_, &slots_);
+            scene_epoch_++;
             bus_.emit("SCENE_RELOADED", sim_time_, "dev_tools", scene_.name, "{}");
             payload = build_scene_json_locked();
         }

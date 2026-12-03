@@ -16,7 +16,7 @@ import {
   ingestNpcServerSnapshot,
   stepNpcsLocalPhysics,
   stepNpcsProceduralAnimation,
-} from '/js/npc_locomotion.js?v=4.0';
+} from '/js/npc_locomotion.js?v=4.1';
 
 (() => {
   'use strict';
@@ -701,10 +701,10 @@ import {
     }
   }
 
-  // ---------- Authoritative C++20 Brain + 120Hz Continuous Client Locomotion (Zero Latency Stutter!) ----------
+  // ---------- Authoritative C++20 Brain + 120Hz Adaptive Catch-Up Client Locomotion ----------
   let npcs = [];
-  function applyAuthoritativeNpcs(srvNpcs) {
-    npcs = ingestNpcServerSnapshot(npcs, srvNpcs, createLocomotionController);
+  function applyAuthoritativeNpcs(srvNpcs, opts = {}) {
+    npcs = ingestNpcServerSnapshot(npcs, srvNpcs, createLocomotionController, opts);
   }
 
   // Sync live world object states (Radio ON/OFF, Chest/Door open, and carried Nsambo props!)
@@ -1135,11 +1135,11 @@ import {
   document.getElementById('btn-reset').addEventListener('click', resetPlayer);
   document.getElementById('btn-reload').addEventListener('click', async () => {
     const res = await fetch('/api/reload', { method: 'POST' });
-    applyScene(await res.json());
+    applyScene(await res.json(), true);
     player.lastEvent = 'Cena recarregada a quente (Hot-Reload).';
   });
 
-  function applyScene(data) {
+  function applyScene(data, isSceneReset = false) {
     sceneData = data;
     glbVAOs = (data.meshes || []).map((m) => createMeshVAO(m.positions, m.normals, m.uvs, m.indices));
     glbPbr = (data.meshes || []).map((m) => m.pbr || null);
@@ -1151,7 +1151,10 @@ import {
     for (const mat of (data.materials || [])) {
       if (!textures.has(mat)) loadMaterialTexture(mat);
     }
-    applyAuthoritativeNpcs(data.npcs || []);
+    applyAuthoritativeNpcs(data.npcs || [], {
+      sceneEpoch: data.scene_epoch,
+      isSceneReset,
+    });
 
     document.getElementById('engine-info').textContent =
       `${data.engine} | ${data.entities.length} entidades | ${data.meshes.length} GLBs PBR | ${npcs.length} NPCs C++20`;
@@ -1172,7 +1175,12 @@ import {
     player.yaw = sceneData.spawn_yaw || 0;
     const st = await fetch('/api/state');
     serverState = await st.json();
-    if (serverState && serverState.npcs) applyAuthoritativeNpcs(serverState.npcs);
+    if (serverState && serverState.npcs) {
+      applyAuthoritativeNpcs(serverState.npcs, {
+        sceneEpoch: serverState.scene_epoch,
+        simTime: serverState.sim_time,
+      });
+    }
     if (serverState && serverState.world_objects) applyWorldObjects(serverState.world_objects);
     requestAnimationFrame(frame);
   }
@@ -1194,7 +1202,12 @@ import {
       .then((r) => r.json())
       .then((d) => {
         serverState = d;
-        if (d && d.npcs) applyAuthoritativeNpcs(d.npcs);
+        if (d && d.npcs) {
+          applyAuthoritativeNpcs(d.npcs, {
+            sceneEpoch: d.scene_epoch,
+            simTime: d.sim_time,
+          });
+        }
         if (d && d.world_objects) applyWorldObjects(d.world_objects);
       })
       .catch(() => {})

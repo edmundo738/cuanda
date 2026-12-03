@@ -38,6 +38,26 @@ enum class NpcTaskPhase : uint8_t {
     ReturnItem = 4,
 };
 
+enum class NpcInterruptPolicy : uint8_t {
+    ImmediateInterrupt = 0,   // Patrol, Idle, Socializing, ReactPlayer (no posture lock or held item)
+    GracefulExit = 1,         // Seated on chair or lying on bed -> must stand/get up first
+    FinishCriticalAction = 2, // Actively operating radio/chest/door (reach_timer active) -> finish critical beat
+    PreserveHeldItem = 3,     // Carrying a world prop -> keep coherent hand ownership or navigate to ReturnItem
+};
+
+enum class NpcPostureTransition : uint8_t {
+    None = 0,
+    StandingUp = 1, // Exiting a chair cleanly before walking
+    GettingUp = 2,  // Exiting a bed cleanly before walking
+};
+
+struct NpcInterruptOutcome {
+    bool accepted = false;
+    bool deferred = false;
+    NpcInterruptPolicy policy = NpcInterruptPolicy::ImmediateInterrupt;
+    std::string action_taken;
+};
+
 struct NpcNeeds {
     float energy = 85.0f;    // 0 (exhausted) .. 100 (rested)
     float social = 65.0f;    // 0 (lonely)    .. 100 (fulfilled)
@@ -69,6 +89,7 @@ struct NpcAgent {
     float ground_slope = 0.0f;     // local terrain slope dy/ds (drives ramp/stair gait)
     float radius = 0.32f;
     float walk_speed = 1.65f;
+    float max_catchup_speed = 3.55f; // Authoritative upper bound for adaptive catch-up (walk_speed * 2.15)
     float walk_phase = 0.0f;
 
     NpcState state = NpcState::Idle;
@@ -97,6 +118,15 @@ struct NpcAgent {
     bool seated = false;
     bool lying = false;
 
+    // Formal activity interruption & graceful posture transition state (Phase 2 Stage 1)
+    NpcPostureTransition posture_transition = NpcPostureTransition::None;
+    float posture_transition_timer = 0.0f;
+    float posture_transition_duration = 0.0f;
+    Vec3 posture_exit_target{0.0f, 0.0f, 0.0f};
+    bool pending_interrupt = false;
+    bool pending_return_item = false;
+    std::string pending_interrupt_reason;
+
     // Stuck detection & recovery (BUG-006)
     Vec3 stuck_anchor{0.0f, 0.0f, 0.0f};
     float stuck_timer = 0.0f;
@@ -106,7 +136,11 @@ struct NpcAgent {
     std::string last_decision_reason;
 
     std::vector<Vec3> path;
+    Vec3 route_origin{0.0f, 0.0f, 0.0f};
     size_t path_index = 0;
+    uint32_t route_id = 0;
+    float route_total_length = 0.0f;
+    float route_progress = 0.0f;
     uint32_t decision_counter = 0;
 };
 
@@ -158,9 +192,28 @@ public:
         double sim_time = 0.0
     );
 
+    static NpcInterruptPolicy classify_interrupt_policy(const NpcAgent& npc);
+
+    NpcInterruptOutcome request_activity_interrupt(
+        uint32_t npc_id,
+        const std::string& reason,
+        WorldScene& scene,
+        SmartObjectRegistry* slots = nullptr,
+        EventBus* bus = nullptr,
+        double sim_time = 0.0,
+        bool require_return_item = false
+    );
+
 private:
     NavGrid2D nav_;
     std::vector<NpcAgent> agents_;
+
+    void assign_path(NpcAgent& npc, std::vector<Vec3> waypoints);
+    void clear_path(NpcAgent& npc);
+    void update_route_progress(NpcAgent& npc) const;
+    void begin_graceful_posture_exit(NpcAgent& npc, WorldScene& scene, EventBus* bus, double sim_time);
+    bool step_posture_transition(NpcAgent& npc, WorldScene& scene, SmartObjectRegistry* slots, EventBus* bus, double sim_time, float dt);
+    void dispatch_return_item_task(NpcAgent& npc, WorldScene& scene);
 
     Vec3 compute_approach_point(const Entity& target, const Vec3& from_pos) const;
     Vec3 compute_hand_position(const NpcAgent& npc) const;
