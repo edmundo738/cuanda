@@ -263,24 +263,25 @@ export function initDeveloperMenu(api) {
           }
         };
       });
-      body.querySelector('#dm-sp-crate').onclick = () => { selectedWorldPropId = api.spawnDynamicProp('box'); renderTab(); };
-      body.querySelector('#dm-sp-sphere').onclick = () => { selectedWorldPropId = api.spawnDynamicProp('sphere'); renderTab(); };
+      body.querySelector('#dm-sp-crate').onclick = () => { selectedWorldPropId = api.spawnDynamicProp('box'); api.rebuildNavGrid(); renderTab(); };
+      body.querySelector('#dm-sp-sphere').onclick = () => { selectedWorldPropId = api.spawnDynamicProp('sphere'); api.rebuildNavGrid(); renderTab(); };
       body.querySelector('#dm-sp-wall').onclick = () => { api.spawnStaticBarrier(); renderTab(); };
       const selEl = body.querySelector('#dm-prop-sel');
       if (selEl) selEl.onchange = (e) => { selectedWorldPropId = +e.target.value; renderTab(); };
       if (selProp) {
-        body.querySelector('#dm-px-').onclick = () => { selProp.x -= 0.5; };
-        body.querySelector('#dm-px+').onclick = () => { selProp.x += 0.5; };
-        body.querySelector('#dm-py+').onclick = () => { selProp.y += 0.5; selProp.vy = 0; };
-        body.querySelector('#dm-pz-').onclick = () => { selProp.z -= 0.5; };
-        body.querySelector('#dm-pz+').onclick = () => { selProp.z += 0.5; };
-        body.querySelector('#dm-prot').onclick = () => { selProp.rotY += Math.PI / 6; };
-        body.querySelector('#dm-pscl+').onclick = () => { selProp.size = selProp.size.map((s) => Math.min(2.2, s * 1.2)); };
-        body.querySelector('#dm-pscl-').onclick = () => { selProp.size = selProp.size.map((s) => Math.max(0.16, s * 0.85)); };
+        body.querySelector('#dm-px-').onclick = () => { selProp.x -= 0.5; api.rebuildNavGrid(); };
+        body.querySelector('#dm-px+').onclick = () => { selProp.x += 0.5; api.rebuildNavGrid(); };
+        body.querySelector('#dm-py+').onclick = () => { selProp.y += 0.5; selProp.vy = 0; api.rebuildNavGrid(); };
+        body.querySelector('#dm-pz-').onclick = () => { selProp.z -= 0.5; api.rebuildNavGrid(); };
+        body.querySelector('#dm-pz+').onclick = () => { selProp.z += 0.5; api.rebuildNavGrid(); };
+        body.querySelector('#dm-prot').onclick = () => { selProp.rotY += Math.PI / 6; api.rebuildNavGrid(); };
+        body.querySelector('#dm-pscl+').onclick = () => { selProp.size = selProp.size.map((s) => Math.min(2.2, s * 1.2)); api.rebuildNavGrid(); };
+        body.querySelector('#dm-pscl-').onclick = () => { selProp.size = selProp.size.map((s) => Math.max(0.16, s * 0.85)); api.rebuildNavGrid(); };
         body.querySelector('#dm-pdel').onclick = () => {
           const idx = props.indexOf(selProp);
           if (idx >= 0) props.splice(idx, 1);
           selectedWorldPropId = props[0] ? props[0].id : null;
+          api.rebuildNavGrid();
           renderTab();
         };
       }

@@ -16,13 +16,13 @@ import {
   ingestNpcServerSnapshot,
   stepNpcsLocalPhysics,
   stepNpcsProceduralAnimation,
-} from '/js/npc_locomotion.js?v=4.1';
+} from '/js/npc_locomotion.js?v=5.2';
 import {
   createCharacterAnimState,
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=5.1';
+} from '/js/animation_runtime.js?v=5.2';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -30,7 +30,7 @@ import {
   stepAnimationGallery,
   stepDynamicProps,
   createSignTexture,
-} from '/js/facility_world.js?v=5.1';
+} from '/js/facility_world.js?v=5.2';
 import {
   createPlayerControllerState,
   triggerPlayerAction,
@@ -38,14 +38,14 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=5.1';
+} from '/js/player_controller.js?v=5.2';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
   triggerFacilityNpcHit,
   stepFacilityNpcs,
-} from '/js/facility_npcs.js?v=5.1';
-import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
+} from '/js/facility_npcs.js?v=5.2';
+import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
 
 (() => {
   'use strict';
@@ -653,6 +653,30 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
       player.x = sceneData.spawn[0]; player.y = sceneData.spawn[1]; player.z = sceneData.spawn[2];
       player.vx = player.vy = player.vz = 0;
     }
+
+    // Hard physical non-overlap between Player and all standing NPCs (prevents walking through NPC bodies!)
+    const minCharSep = 0.68;
+    const separateFromList = (list) => {
+      if (!list) return;
+      for (const n of list) {
+        if (!n || n.lying) continue;
+        if (Math.abs((n.y || 0) - player.y) > 1.35) continue;
+        const dx = player.x - n.x, dz = player.z - n.z;
+        const d = Math.hypot(dx, dz);
+        if (d < minCharSep) {
+          const nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
+          const push = Math.min(minCharSep - d + 0.002, 0.08);
+          const candX = player.x + nx * push;
+          const candZ = player.z + nz * push;
+          if (!collidesAt(candX, player.y, candZ)) {
+            player.x = candX;
+            player.z = candZ;
+          }
+        }
+      }
+    };
+    separateFromList(npcs);
+    separateFromList(facilityNpcs);
 
     // Interaction proximity + raycast (held prop Drop, dynamic Props PickUp, Gallery Dolls Pause/Play, Furniture, NPCs!)
     player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0; player.focusLabel = '';
@@ -1610,7 +1634,8 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
         heldBy: null,
       };
       dynamicProps.push(pr);
-      player.lastEvent = `Spawned ${pr.name} in front of Ana.`;
+      facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
+      player.lastEvent = `Spawned ${pr.name} in front of Ana (NavGrid updated!).`;
       return id;
     },
     spawnStaticBarrier: () => {
@@ -1631,11 +1656,11 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
         toggleable: true,
         disabled: false,
       });
-      facilityNavGrid.rebuild(sceneData);
+      facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       player.lastEvent = 'Spawned temporary barrier wall & rebuilt A* NavGrid!';
     },
     rebuildNavGrid: () => {
-      facilityNavGrid.rebuild(sceneData);
+      facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
     },
   });
 
@@ -1680,7 +1705,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
       const fac = buildFacilityExpansion(1000);
       for (const fe of fac.entities) sceneData.entities.push(fe);
       dynamicProps = fac.dynamicProps;
-      facilityNavGrid.rebuild(sceneData);
+      facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       maybeBuildGallery();
     }
 
@@ -1804,7 +1829,10 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
     stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
     stepCarriedProps(dt);
     for (const n of npcs) updateNpcSkin(n, dt);
-    stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime);
+    stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime, {
+      dynamicProps,
+      worldNpcs: npcs,
+    });
 
     const cam = updatePlayerCamera(player, sceneData, dt);
     curEyePos = cam.eye;

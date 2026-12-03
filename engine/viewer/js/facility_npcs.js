@@ -20,198 +20,37 @@ import {
 } from './animation_runtime.js';
 import { createLocomotionController, stepLocomotionController } from './character_animator.js';
 import { entityAABB } from './math.js';
+import {
+  NAV_PARAMS,
+  TerrainAwareNavGrid,
+  classifyWorldEntity,
+  collectNearbyObstacles,
+  computeAnticipatoryObstacleSteering,
+  computePredictiveAgentCoordination,
+  computeSlopeSpeedFactor,
+  enforceHardAgentSeparation,
+} from './npc_navigation.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
 /**
- * Explicitly classifies scene entities for NPC navigation & collision:
- *  - 'ignore'   : non-solid, disabled, open door, billboard, sign, elevated railing
- *  - 'walkable' : ground, road, sidewalk, ramp, stairs, bridge deck, climbable low step <= 0.34m
- *  - 'blocker'  : impassable wall, barrier, crate, obstacle, table, chair, bed, tall block (> 0.34m)
+ * Explicitly classifies scene entities for NPC navigation & collision.
+ * Delegates to the shared world classifier in npc_navigation.js.
  */
 export function classifyFacilityEntity(e, agentY = 0) {
-  if (!e || !e.solid || e.disabled) return 'ignore';
-  if (e.kind === 2 && e.state_open) return 'ignore';
-  if (e.tag === 'billboard' || e.tag === 'sign_pillar' || e.tag === 'gallery_pedestal' || e.tag === 'bridge_pier') {
-    return 'ignore';
-  }
-  if (e.kind === 4 || e.kind === 'ramp' || e.tag === 'ramp' ||
-      e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk' ||
-      e.tag === 'stairs' || e.tag === 'stairs_top') {
-    return 'walkable';
-  }
-  const b = entityAABB(e);
-  // Overhead structures well above agent's head or strictly beneath feet do not block horizontal travel
-  if (b[1] >= agentY + 1.50 || b[4] <= agentY + 0.14) return 'ignore';
-  // Walkable low step only if top <= agentY + 0.34m AND tagged walkable
-  if (b[4] <= agentY + 0.34 && (e.tag === 'climb_pad')) return 'walkable';
-  return 'blocker';
+  return classifyWorldEntity(e, agentY);
 }
 
 // ---------------------------------------------------------------------------
-// 2D A* NavGrid for the Facility (X: 35..95, Z: -30..+33, fine 0.50m cell)
+// Cost-Aware & Slope-Aware 2D A* NavGrid covering Test_Grounds + Facility
 // ---------------------------------------------------------------------------
-export class FacilityNavGrid {
-  constructor() {
-    this.minX = 35.0;
-    this.minZ = -30.0;
-    this.cell = 0.50;
-    this.cols = Math.ceil((95.0 - 35.0) / this.cell);
-    this.rows = Math.ceil((33.0 - -30.0) / this.cell);
-    this.blocked = new Uint8Array(this.cols * this.rows);
-    this.version = 0;
+export class FacilityNavGrid extends TerrainAwareNavGrid {
+  constructor(bounds = null) {
+    super(bounds || { minX: -20.0, maxX: 96.0, minZ: -32.0, maxZ: 34.0, cell: 0.50 });
   }
-
-  worldToCell(wx, wz) {
-    const gx = clamp(Math.floor((wx - this.minX) / this.cell), 0, this.cols - 1);
-    const gz = clamp(Math.floor((wz - this.minZ) / this.cell), 0, this.rows - 1);
-    return [gx, gz];
-  }
-
-  cellToWorld(gx, gz) {
-    return [
-      this.minX + (gx + 0.5) * this.cell,
-      this.minZ + (gz + 0.5) * this.cell,
-    ];
-  }
-
-  isWalkable(gx, gz) {
-    if (gx < 0 || gz < 0 || gx >= this.cols || gz >= this.rows) return false;
-    return this.blocked[gz * this.cols + gx] === 0;
-  }
-
-  rebuild(sceneData, agentRadius = 0.38) {
-    this.blocked.fill(0);
-    if (!sceneData || !sceneData.entities) { this.version++; return; }
-
-    for (const e of sceneData.entities) {
-      if (classifyFacilityEntity(e, 0.04) !== 'blocker') continue;
-      const b = entityAABB(e);
-      const minX = b[0] - agentRadius;
-      const maxX = b[3] + agentRadius;
-      const minZ = b[2] - agentRadius;
-      const maxZ = b[5] + agentRadius;
-
-      const gx0 = clamp(Math.floor((minX - this.minX) / this.cell), 0, this.cols - 1);
-      const gx1 = clamp(Math.floor((maxX - this.minX) / this.cell), 0, this.cols - 1);
-      const gz0 = clamp(Math.floor((minZ - this.minZ) / this.cell), 0, this.rows - 1);
-      const gz1 = clamp(Math.floor((maxZ - this.minZ) / this.cell), 0, this.rows - 1);
-      for (let gz = gz0; gz <= gz1; gz++) {
-        for (let gx = gx0; gx <= gx1; gx++) {
-          this.blocked[gz * this.cols + gx] = 1;
-        }
-      }
-    }
-    this.version++;
-  }
-
   hasLOS(ax, az, bx, bz) {
-    const dist = Math.hypot(bx - ax, bz - az);
-    const steps = Math.max(1, Math.ceil(dist / (this.cell * 0.45)));
-    for (let i = 1; i < steps; i++) {
-      const t = i / steps;
-      const [gx, gz] = this.worldToCell(ax + (bx - ax) * t, az + (bz - az) * t);
-      if (!this.isWalkable(gx, gz)) return false;
-    }
-    return true;
-  }
-
-  findNearestWalkable(gx, gz) {
-    if (this.isWalkable(gx, gz)) return [gx, gz];
-    for (let r = 1; r <= 5; r++) {
-      for (let dz = -r; dz <= r; dz++) {
-        for (let dx = -r; dx <= r; dx++) {
-          if (this.isWalkable(gx + dx, gz + dz)) return [gx + dx, gz + dz];
-        }
-      }
-    }
-    return null;
-  }
-
-  findPath(startX, startZ, goalX, goalZ) {
-    const sRaw = this.worldToCell(startX, startZ);
-    const gRaw = this.worldToCell(goalX, goalZ);
-    const s = this.findNearestWalkable(sRaw[0], sRaw[1]);
-    const g = this.findNearestWalkable(gRaw[0], gRaw[1]);
-    if (!s || !g) return null;
-
-    const N = this.cols * this.rows;
-    const gScore = new Float32Array(N); gScore.fill(1e9);
-    const fScore = new Float32Array(N); fScore.fill(1e9);
-    const cameFrom = new Int32Array(N); cameFrom.fill(-1);
-    const closed = new Uint8Array(N);
-    const open = [];
-
-    const sIdx = s[1] * this.cols + s[0];
-    const gIdx = g[1] * this.cols + g[0];
-    gScore[sIdx] = 0;
-    fScore[sIdx] = Math.hypot(g[0] - s[0], g[1] - s[1]);
-    open.push(sIdx);
-
-    const dirs = [
-      [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
-      [1, 1, 1.414], [-1, 1, 1.414], [1, -1, 1.414], [-1, -1, 1.414],
-    ];
-
-    let iterations = 0;
-    while (open.length > 0 && iterations++ < 2200) {
-      let bestI = 0, bestF = fScore[open[0]];
-      for (let i = 1; i < open.length; i++) {
-        if (fScore[open[i]] < bestF) { bestF = fScore[open[i]]; bestI = i; }
-      }
-      const cur = open[bestI];
-      open[bestI] = open[open.length - 1];
-      open.pop();
-
-      if (cur === gIdx) {
-        // Reconstruct raw grid path
-        const raw = [];
-        let node = cur;
-        while (node !== -1) {
-          const cx = node % this.cols;
-          const cz = (node / this.cols) | 0;
-          raw.push(this.cellToWorld(cx, cz));
-          node = cameFrom[node];
-        }
-        raw.reverse();
-        if (raw.length > 0) raw[raw.length - 1] = [goalX, goalZ];
-        // Line-of-Sight path smoothing!
-        const smooth = [raw[0]];
-        let anchor = 0;
-        while (anchor < raw.length - 1) {
-          let far = raw.length - 1;
-          while (far > anchor + 1 && !this.hasLOS(raw[anchor][0], raw[anchor][1], raw[far][0], raw[far][1])) {
-            far--;
-          }
-          smooth.push(raw[far]);
-          anchor = far;
-        }
-        return smooth;
-      }
-
-      if (closed[cur]) continue;
-      closed[cur] = 1;
-      const cx = cur % this.cols;
-      const cz = (cur / this.cols) | 0;
-
-      for (const [dx, dz, cost] of dirs) {
-        const nx = cx + dx, nz = cz + dz;
-        if (!this.isWalkable(nx, nz)) continue;
-        // Prevent diagonal corner cutting across solid blocks
-        if (dx !== 0 && dz !== 0 && (!this.isWalkable(cx + dx, cz) || !this.isWalkable(cx, cz + dz))) continue;
-        const nIdx = nz * this.cols + nx;
-        if (closed[nIdx]) continue;
-        const tentG = gScore[cur] + cost;
-        if (tentG < gScore[nIdx]) {
-          cameFrom[nIdx] = cur;
-          gScore[nIdx] = tentG;
-          fScore[nIdx] = tentG + Math.hypot(g[0] - nx, g[1] - nz);
-          open.push(nIdx);
-        }
-      }
-    }
-    return null; // Truly blocked!
+    return this.hasSafeLOS(ax, az, bx, bz);
   }
 }
 
@@ -430,77 +269,136 @@ export function setFacilityNpcSkin(npc, skin) {
 
 /**
  * Axis-separated solid obstacle resolver for NPCs:
- *  - Prevents passing through walls, closed doors, barriers, crates, and furniture
+ *  - Prevents passing through walls, closed doors, barriers, crates, furniture AND dynamic/improvised props!
  *  - Uses exact entityAABB() (supports rotated entities)
  *  - Smooth depenetration cap when a barrier spawns on top of an NPC (zero teleport pop)
  */
-function resolveNpcSolidMove(curX, curZ, targetX, targetZ, agentY, sceneData, radius = 0.34) {
-  if (!sceneData || !sceneData.entities) return { x: targetX, z: targetZ, hitWall: false };
+function resolveNpcSolidMove(curX, curZ, targetX, targetZ, agentY, sceneData, dynamicProps = null, radius = 0.34) {
   let x = targetX, z = curZ;
   let hitWall = false;
 
-  // Pass 1: X axis
-  for (const e of sceneData.entities) {
-    if (classifyFacilityEntity(e, agentY) !== 'blocker') continue;
-    const b = entityAABB(e);
-    const minX = b[0] - radius, maxX = b[3] + radius;
-    const minZ = b[2] - radius, maxZ = b[5] + radius;
-    if (x > minX && x < maxX && z > minZ && z < maxZ) {
-      hitWall = true;
-      if (curX <= minX) x = minX - 0.002;
-      else if (curX >= maxX) x = maxX + 0.002;
-      else {
-        const pL = x - minX, pR = maxX - x;
-        const maxPush = 0.055;
-        x += (pL < pR) ? -Math.min(pL, maxPush) : Math.min(pR, maxPush);
+  const resolveAxis = (axis) => {
+    const checkBox = (minX, maxX, minZ, maxZ) => {
+      if (x > minX && x < maxX && z > minZ && z < maxZ) {
+        hitWall = true;
+        if (axis === 'x') {
+          if (curX <= minX) x = minX - 0.002;
+          else if (curX >= maxX) x = maxX + 0.002;
+          else {
+            const pL = x - minX, pR = maxX - x;
+            x += (pL < pR) ? -Math.min(pL, 0.055) : Math.min(pR, 0.055);
+          }
+        } else {
+          if (curZ <= minZ) z = minZ - 0.002;
+          else if (curZ >= maxZ) z = maxZ + 0.002;
+          else {
+            const pT = z - minZ, pB = maxZ - z;
+            z += (pT < pB) ? -Math.min(pT, 0.055) : Math.min(pB, 0.055);
+          }
+        }
+      }
+    };
+
+    if (sceneData && sceneData.entities) {
+      for (const e of sceneData.entities) {
+        if (classifyFacilityEntity(e, agentY) !== 'blocker') continue;
+        const b = entityAABB(e);
+        checkBox(b[0] - radius, b[3] + radius, b[2] - radius, b[5] + radius);
       }
     }
-  }
+    if (dynamicProps && dynamicProps.length) {
+      for (const pr of dynamicProps) {
+        if (pr.heldBy) continue;
+        const hx = (pr.size ? pr.size[0] : 0.4) * 0.5;
+        const hy = pr.size ? pr.size[1] : 0.4;
+        const hz = (pr.size ? pr.size[2] : 0.4) * 0.5;
+        if (hy < 0.22 || pr.y + hy <= agentY + 0.12 || pr.y >= agentY + 1.55) continue;
+        checkBox(pr.x - hx - radius, pr.x + hx + radius, pr.z - hz - radius, pr.z + hz + radius);
+      }
+    }
+  };
 
-  // Pass 2: Z axis
+  resolveAxis('x');
   z = targetZ;
-  for (const e of sceneData.entities) {
-    if (classifyFacilityEntity(e, agentY) !== 'blocker') continue;
-    const b = entityAABB(e);
-    const minX = b[0] - radius, maxX = b[3] + radius;
-    const minZ = b[2] - radius, maxZ = b[5] + radius;
-    if (x > minX && x < maxX && z > minZ && z < maxZ) {
-      hitWall = true;
-      if (curZ <= minZ) z = minZ - 0.002;
-      else if (curZ >= maxZ) z = maxZ + 0.002;
-      else {
-        const pT = z - minZ, pB = maxZ - z;
-        const maxPush = 0.055;
-        z += (pT < pB) ? -Math.min(pT, maxPush) : Math.min(pB, maxPush);
-      }
-    }
-  }
-
+  resolveAxis('z');
   return { x, z, hitWall };
 }
 
 /**
- * Steps all Autonomous Facility NPCs:
- *  - Dynamic A* planning & automatic replanning when barriers/obstacles change
- *  - Strict solid wall/crate collision (zero wall penetration, zero magic block teleporting!)
- *  - Stuck detection & alternate route recovery
- *  - Contextual animation distribution across BOTH 19-bone Ana & 12-bone Mateus/Kito/Dummy rigs!
+ * Steps all Autonomous Facility NPCs with 5-Layer Intelligent Navigation:
+ *  1. Cost- & Slope-Aware Global A* (rebuilds only when world/dynamic obstacles change; zero per-frame A* spam!)
+ *  2. Anticipatory Multi-Feeler Obstacle Perception (steers smoothly meters BEFORE contact!)
+ *  3. Predictive Velocity-Obstacle (TTC) Coordination (NPC<->NPC & NPC<->Player overtaking, head-on, narrow corridors)
+ *  4. Slope-Adapted Velocity & Unclimbable Steep-Slope Recognition (>38° slows to 0 & replans alternate route!)
+ *  5. Hard Non-Overlap Safety Layer (0.00cm penetration against walls, dynamic props, NPCs & player!)
  */
-export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, simpleAnimPack, rigModel, player, dt, simTime) {
+export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, simpleAnimPack, rigModel, player, dt, simTime, extraOpts = null) {
   if (!facilityNpcs || !facilityNpcs.length) return;
   const safeDt = clamp(dt, 0.001, 0.05);
+  const dynamicProps = extraOpts && extraOpts.dynamicProps ? extraOpts.dynamicProps : null;
+  const worldNpcs = extraOpts && extraOpts.worldNpcs ? extraOpts.worldNpcs : null;
+
+  // Sync stationary large dynamic props into NavGrid only if moved/added/removed (zero per-frame overhead when unchanged!)
+  if (navGrid && dynamicProps && typeof navGrid.syncDynamicPropsIfChanged === 'function') {
+    navGrid.syncDynamicPropsIfChanged(sceneData, dynamicProps);
+  }
+
+  // Assemble unified peer-agent list once per tick for predictive TTC coordination & hard separation
+  const allAgents = [];
+  for (let i = 0; i < facilityNpcs.length; i++) allAgents.push(facilityNpcs[i]);
+  if (player) {
+    allAgents.push({
+      id: -1,
+      isPlayer: true,
+      x: player.x,
+      y: player.y || 0,
+      z: player.z,
+      vx: player.vx || 0,
+      vz: player.vz || 0,
+    });
+  }
+  if (worldNpcs && worldNpcs.length) {
+    for (let i = 0; i < worldNpcs.length; i++) {
+      const wn = worldNpcs[i];
+      allAgents.push({
+        id: 1000 + (wn.id || i),
+        x: wn.x,
+        y: wn.y || 0,
+        z: wn.z,
+        vx: wn.vx || 0,
+        vz: wn.vz || 0,
+      });
+    }
+  }
 
   for (const n of facilityNpcs) {
+    const prevX = n.x, prevZ = n.z;
+    if (!n.navMetrics) {
+      n.navMetrics = {
+        anticipatedDetours: 0,
+        wallCollisions: 0,
+        slopeDeg: 0,
+        slopeSpeedFactor: 1,
+        minAgentDist: Infinity,
+        yieldingTime: 0,
+        firstAnticipationDist: null,
+        totalDistance: 0,
+        steepBlockedEvents: 0,
+      };
+    }
+    n._replanCooldown = Math.max(0, (n._replanCooldown || 0) - safeDt);
+
     let contextualGuard = false;
     let contextualWave = false;
 
     if (n.paused) {
       n.localSpeed = 0;
+      n.vx = 0; n.vz = 0;
       n.state = 'paused';
       n.stateLabel = 'Paused (Dev Menu)';
     } else if (n.reactionClip) {
       // Combat Hit / Stagger / Knockdown / Recovery state — with solid wall clamping!
-      const kRes = resolveNpcSolidMove(n.x, n.z, n.x + n.knockVx * safeDt, n.z + n.knockVz * safeDt, n.y, sceneData);
+      const kRes = resolveNpcSolidMove(n.x, n.z, n.x + n.knockVx * safeDt, n.z + n.knockVz * safeDt, n.y, sceneData, dynamicProps);
       n.x = kRes.x; n.z = kRes.z;
       if (kRes.hitWall) { n.knockVx *= -0.15; n.knockVz *= -0.15; }
       n.knockVx *= Math.exp(-7.5 * safeDt);
@@ -554,11 +452,12 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
 
         const activeGoal = n.patrolPoints[n.patrolIndex % n.patrolPoints.length];
 
-        // Build or rebuild A* route when NavGrid version changed or route empty
+        // LAYER 1 — Build or rebuild Cost-Aware A* route ONLY when NavGrid version changed or replan requested
         if (n.useAStar && navGrid) {
           if (n.navVersionSeen !== navGrid.version || n.route.length === 0) {
             const path = navGrid.findPath(n.x, n.z, activeGoal[0], activeGoal[1]);
             n.navVersionSeen = navGrid.version;
+            n._replanCooldown = NAV_PARAMS.REPLAN_COOLDOWN_S;
             if (path && path.length > 0) {
               n.route = path;
               n.routeIdx = path.length > 1 ? 1 : 0;
@@ -593,60 +492,106 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
           let wp = n.route[Math.min(n.routeIdx, n.route.length - 1)] || activeGoal;
           let dx = wp[0] - n.x, dz = wp[1] - n.z;
           let distWp = Math.hypot(dx, dz);
-          if (distWp < 0.55 && n.routeIdx < n.route.length - 1) {
+          if (distWp < 0.62 && n.routeIdx < n.route.length - 1) {
             n.routeIdx++;
             wp = n.route[n.routeIdx];
             dx = wp[0] - n.x; dz = wp[1] - n.z;
             distWp = Math.hypot(dx, dz);
           }
 
-          let dirX = distWp > 1e-4 ? dx / distWp : 0;
-          let dirZ = distWp > 1e-4 ? dz / distWp : 0;
+          const goalDirX = distWp > 1e-4 ? dx / distWp : Math.sin(n.yaw);
+          const goalDirZ = distWp > 1e-4 ? dz / distWp : -Math.cos(n.yaw);
 
-          // Soft separation from other Facility NPCs & Player
-          let sepX = 0, sepZ = 0;
-          for (const other of facilityNpcs) {
-            if (other === n) continue;
-            const ox = n.x - other.x, oz = n.z - other.z;
-            const od = Math.hypot(ox, oz);
-            if (od > 1e-4 && od < 0.95) {
-              const w = (0.95 - od) / 0.95;
-              sepX += (ox / od) * w * 0.7;
-              sepZ += (oz / od) * w * 0.7;
-            }
-          }
-          if (player) {
-            const px = n.x - player.x, pz = n.z - player.z;
-            const pd = Math.hypot(px, pz);
-            if (pd > 1e-4 && pd < 0.95) {
-              const w = (0.95 - pd) / 0.95;
-              sepX += (px / pd) * w * 0.65;
-              sepZ += (pz / pd) * w * 0.65;
-            }
-          }
-          let steerX = dirX + sepX, steerZ = dirZ + sepZ;
-          const steerL = Math.hypot(steerX, steerZ);
-          if (steerL > 1e-4) { steerX /= steerL; steerZ /= steerL; }
+          // LAYER 2 — Anticipatory Obstacle Perception (static + dynamic/improvised props + steep ramps!)
+          const nearbyObs = collectNearbyObstacles(n.x, n.z, n.y, sceneData, dynamicProps, 5.2);
+          const obsSteer = computeAnticipatoryObstacleSteering(n, goalDirX, goalDirZ, nearbyObs, sceneData);
 
+          if (obsSteer.detected) {
+            if (!n._wasAvoidingObs) {
+              n.navMetrics.anticipatedDetours++;
+              if (n.navMetrics.firstAnticipationDist === null) {
+                n.navMetrics.firstAnticipationDist = obsSteer.anticipatedDist;
+              }
+            }
+            n._wasAvoidingObs = true;
+            if (obsSteer.blockedAhead && n.useAStar && n._replanCooldown <= 0) {
+              n.navVersionSeen = -1;
+            }
+          } else {
+            n._wasAvoidingObs = false;
+          }
+
+          // LAYER 3 — Predictive Velocity-Obstacle (TTC) Coordination with Player & Other NPCs
           const arrivalScale = clamp(distToGoal / 1.4, 0.35, 1.0);
-          const targetSpd = n.desiredSpeed * arrivalScale;
-          n.localSpeed += (targetSpd - n.localSpeed) * (1 - Math.exp(-6.5 * safeDt));
+          const desiredSpdPreSlope = n.desiredSpeed * arrivalScale * obsSteer.speedScale;
+          const agentCoord = computePredictiveAgentCoordination(
+            n, obsSteer.steerX, obsSteer.steerZ, desiredSpdPreSlope,
+            allAgents, obsSteer.leftClear, obsSteer.rightClear
+          );
+          if (agentCoord.minAgentDist < n.navMetrics.minAgentDist) {
+            n.navMetrics.minAgentDist = agentCoord.minAgentDist;
+          }
+          if (agentCoord.yielding) n.navMetrics.yieldingTime += safeDt;
+
+          // Smooth heading blending (prevents high-frequency steering jitter while keeping responsive curves!)
+          let steerX = agentCoord.steerX;
+          let steerZ = agentCoord.steerZ;
+          const sl = Math.hypot(steerX, steerZ);
+          if (sl > 1e-4) { steerX /= sl; steerZ /= sl; }
+
+          // LAYER 4 — Terrain Slope Speed Adaptation & Unclimbable Steep-Incline Recognition (>38°)!
+          const probeAheadDist = 0.40;
+          const gHere = probeGroundAt(sceneData, n.x, n.z, n.y);
+          const gAhead = probeGroundAt(sceneData, n.x + steerX * probeAheadDist, n.z + steerZ * probeAheadDist, gHere.y);
+          const signedSlopeRad = Math.atan2(gAhead.y - gHere.y, probeAheadDist);
+          const slopeSpeedFactor = computeSlopeSpeedFactor(signedSlopeRad);
+          n.navMetrics.slopeDeg = signedSlopeRad * (180 / Math.PI);
+          n.navMetrics.slopeSpeedFactor = slopeSpeedFactor;
+
+          let targetSpd = desiredSpdPreSlope * agentCoord.speedScale * slopeSpeedFactor;
+
+          if (slopeSpeedFactor <= 0.01) {
+            // Physically unclimbable slope ahead (e.g., 45° ramp)! Never push endlessly — brake & replan alternate route!
+            n.navMetrics.steepBlockedEvents++;
+            n.localSpeed *= Math.exp(-12.0 * safeDt);
+            if (n.useAStar && n._replanCooldown <= 0) {
+              n.navVersionSeen = -1;
+            }
+            // Gently step back/sideways away from steep incline instead of grinding into it
+            steerX = -steerX * 0.4 + (-steerZ) * 0.6;
+            steerZ = -steerZ * 0.4 + (steerX) * 0.6;
+            const rl = Math.hypot(steerX, steerZ);
+            if (rl > 1e-4) { steerX /= rl; steerZ /= rl; }
+            targetSpd = 0.45;
+          }
+
+          n.localSpeed += (targetSpd - n.localSpeed) * (1 - Math.exp(-7.5 * safeDt));
 
           const targetYaw = Math.atan2(steerX, -steerZ);
           const yawDiff = wrapAngle(targetYaw - n.yaw);
-          n.yaw = wrapAngle(n.yaw + clamp(yawDiff, -6.5 * safeDt, 6.5 * safeDt));
+          n.yaw = wrapAngle(n.yaw + clamp(yawDiff, -7.2 * safeDt, 7.2 * safeDt));
 
+          // LAYER 5a — Axis-Separated Solid Wall & Dynamic Prop Collision
           const stepX = steerX * n.localSpeed * safeDt;
           const stepZ = steerZ * n.localSpeed * safeDt;
-          const moved = resolveNpcSolidMove(n.x, n.z, n.x + stepX, n.z + stepZ, n.y, sceneData);
+          const moved = resolveNpcSolidMove(n.x, n.z, n.x + stepX, n.z + stepZ, n.y, sceneData, dynamicProps);
           const actualMoved = Math.hypot(moved.x - n.x, moved.z - n.z);
           n.x = moved.x;
           n.z = moved.z;
 
+          // LAYER 5b — Hard Non-Overlap Safety Constraint against Player & All Other NPCs (respecting solid walls!)
+          const sepRes = enforceHardAgentSeparation(n, allAgents, (cx, cz, tx, tz) =>
+            resolveNpcSolidMove(cx, cz, tx, tz, n.y, sceneData, dynamicProps)
+          );
+          if (sepRes.minDist < n.navMetrics.minAgentDist) {
+            n.navMetrics.minAgentDist = sepRes.minDist;
+          }
+
           if (moved.hitWall) {
+            n.navMetrics.wallCollisions++;
             n.localSpeed = Math.min(n.localSpeed, actualMoved / safeDt);
             n.wallHitAccum = (n.wallHitAccum || 0) + safeDt;
-            if (n.wallHitAccum > 0.35 && n.useAStar) {
+            if (n.wallHitAccum > 0.25 && n.useAStar && n._replanCooldown <= 0) {
               n.navVersionSeen = -1; // Immediate A* replan around blocker!
               n.wallHitAccum = 0;
             }
@@ -654,16 +599,16 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
             n.wallHitAccum = Math.max(0, (n.wallHitAccum || 0) - safeDt * 2.0);
           }
 
-          n.state = n.localSpeed > 2.2 ? 'running' : 'walking';
-          n.stateLabel = n.objectiveLabel;
+          n.state = agentCoord.yielding ? 'yielding' : (n.localSpeed > 2.2 ? 'running' : 'walking');
+          n.stateLabel = agentCoord.yielding ? 'Yielding Right-of-Way' : n.objectiveLabel;
 
-          // Net-progress stuck watchdog -> force A* replan if stuck > 1.4s!
+          // Net-progress stuck watchdog -> force A* replan if stuck > 1.3s!
           n.stuckWatchTimer += safeDt;
-          if (n.stuckWatchTimer >= 1.4) {
+          if (n.stuckWatchTimer >= 1.3) {
             const netMoved = Math.hypot(n.x - n.stuckWatchPos[0], n.z - n.stuckWatchPos[1]);
             n.stuckWatchPos = [n.x, n.z];
             n.stuckWatchTimer = 0;
-            if ((netMoved < 0.30 || moved.hitWall) && n.useAStar) {
+            if ((netMoved < 0.30 || moved.hitWall) && n.useAStar && n._replanCooldown <= 0) {
               n.navVersionSeen = -1;
             }
           }
@@ -671,11 +616,19 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
       }
     }
 
+    // Track actual frame velocity (for other agents' TTC velocity prediction!) & total distance traveled
+    const dStep = Math.hypot(n.x - prevX, n.z - prevZ);
+    n.vx = (n.x - prevX) / safeDt;
+    n.vz = (n.z - prevZ) / safeDt;
+    n.navMetrics.totalDistance += dStep;
+
     // Continuous walkable ground height tracking (ramps, bridges, stairs <= 0.34m — zero magical climbing onto tall blocks!)
     const gProbe = probeGroundAt(sceneData, n.x, n.z, n.y);
     const maxStepPerTick = 0.36;
     if (gProbe.y - n.y <= maxStepPerTick) {
-      n.y += (gProbe.y - n.y) * Math.min(1, safeDt * 24.0);
+      // Track ramps tightly without vertical lag so steep ramps (20-35°) stay flush with terrain!
+      const followRate = gProbe.isRamp ? 1.0 : Math.min(1, safeDt * 24.0);
+      n.y += (gProbe.y - n.y) * followRate;
     }
     if (n.y > n.peakY) n.peakY = n.y;
 

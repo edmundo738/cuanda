@@ -416,6 +416,7 @@ export function probeGroundAt(sceneData, wx, wz, refY = 0) {
   }
   let bestY = -Infinity;
   let nx = 0, ny = 1, nz = 0;
+  let isRamp = false;
   const pad = 0.04;
   for (const e of sceneData.entities) {
     if (e.disabled) continue;
@@ -428,6 +429,7 @@ export function probeGroundAt(sceneData, wx, wz, refY = 0) {
       const ry = rampHeightAt(e, wx, wz);
       if (ry > bestY && ry <= refY + 0.58) {
         bestY = ry;
+        isRamp = true;
         // Finite-difference surface normal for ramp ankle alignment!
         const eps = 0.08;
         const dhdx = (rampHeightAt(e, wx + eps, wz) - rampHeightAt(e, wx - eps, wz)) / (2 * eps);
@@ -439,12 +441,13 @@ export function probeGroundAt(sceneData, wx, wz, refY = 0) {
       // Any solid top surface (ground, road, sidewalk, stairs, cube, crate, table, pedestal) within reachable vertical window!
       if (b[4] <= refY + 0.45 && b[4] >= refY - 1.50 && b[4] > bestY) {
         bestY = b[4];
+        isRamp = false;
         nx = 0; ny = 1; nz = 0;
       }
     }
   }
   if (bestY === -Infinity) bestY = 0;
-  return { y: bestY, nx, ny, nz };
+  return { y: bestY, nx, ny, nz, isRamp };
 }
 
 // ---------------------------------------------------------------------------

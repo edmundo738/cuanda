@@ -11,6 +11,10 @@
 //        graceful posture exit (sit/lie), and held-item preservation.
 
 import { entityAABB, rampHeightAt } from './math.js?v=4.0';
+import {
+  computePredictiveAgentCoordination,
+  enforceHardAgentSeparation,
+} from './npc_navigation.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -808,30 +812,28 @@ export function stepNpcsLocalPhysics(npcs, dt, sceneData, player) {
       }
     }
 
-    // Gentle personal-space tangential steering around player & other NPCs
+    // Predictive Velocity-Obstacle (TTC) steering around player & peer NPCs
     if (hasMoveTarget) {
-      let avX = 0, avZ = 0;
-      const avoid = (ox, oz, minD, wt) => {
-        const ax = n.x - ox, az = n.z - oz;
-        const d = Math.hypot(ax, az);
-        if (d > 0.02 && d < minD) {
-          const s = ((minD - d) / minD) * wt;
-          const nx = ax / d, nz = az / d;
-          avX += (nx * 0.70 - nz * 0.55) * s;
-          avZ += (nz * 0.70 + nx * 0.55) * s;
-        }
-      };
-      if (player) avoid(player.x, player.z, 1.05, 0.55);
+      const peers = [];
+      if (player) {
+        peers.push({
+          id: -1, isPlayer: true,
+          x: player.x, y: player.y || 0, z: player.z,
+          vx: player.vx || 0, vz: player.vz || 0,
+        });
+      }
       for (const other of npcs) {
         if (other.id !== n.id && !other.seated && !other.lying) {
-          avoid(other.x, other.z, 1.00, 0.65);
+          peers.push(other);
         }
       }
-      if (Math.hypot(avX, avZ) > 1e-4) {
-        dirX += avX;
-        dirZ += avZ;
-        const dl = Math.hypot(dirX, dirZ) || 1;
-        dirX /= dl; dirZ /= dl;
+      if (peers.length > 0) {
+        const coord = computePredictiveAgentCoordination(n, dirX, dirZ, targetSpeed, peers, 2.0, 2.0);
+        if (coord.active) {
+          dirX = coord.steerX;
+          dirZ = coord.steerZ;
+          targetSpeed *= coord.speedScale;
+        }
       }
     }
 
@@ -907,6 +909,18 @@ export function stepNpcsLocalPhysics(npcs, dt, sceneData, player) {
     n.x = preColX;
     n.z = preColZ;
     const col = resolveNpcSolidCollisions(n, sceneData);
+    // Hard non-overlap safety layer against Player & active peer NPCs (never clips through characters!)
+    if (!n.seated && !n.lying) {
+      const hardPeers = [];
+      if (player) hardPeers.push({ id: -1, isPlayer: true, x: player.x, y: player.y || 0, z: player.z });
+      for (const other of npcs) {
+        if (other.id !== n.id && !other.seated && !other.lying) hardPeers.push(other);
+      }
+      if (hardPeers.length > 0) {
+        enforceHardAgentSeparation(n, hardPeers, null);
+        resolveNpcSolidCollisions(n, sceneData);
+      }
+    }
     n.lastCollisionPush = col.pushDist;
     resolveNpcGroundY(n, sceneData, safeDt);
 
