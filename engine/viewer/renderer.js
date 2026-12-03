@@ -22,7 +22,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=5.0';
+} from '/js/animation_runtime.js?v=5.1';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -30,7 +30,7 @@ import {
   stepAnimationGallery,
   stepDynamicProps,
   createSignTexture,
-} from '/js/facility_world.js?v=5.0';
+} from '/js/facility_world.js?v=5.1';
 import {
   createPlayerControllerState,
   triggerPlayerAction,
@@ -38,14 +38,14 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=5.0';
+} from '/js/player_controller.js?v=5.1';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
   triggerFacilityNpcHit,
   stepFacilityNpcs,
-} from '/js/facility_npcs.js?v=5.0';
-import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
+} from '/js/facility_npcs.js?v=5.1';
+import { initDeveloperMenu } from '/js/dev_menu.js?v=5.1';
 
 (() => {
   'use strict';
@@ -163,13 +163,13 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
     console.log(`[CUANDA] Auto-built Zone A Animation Gallery: ${galleryDolls.length} dolls from ana_animations.json`);
   }
 
-  loadRiggedGLB(gl, '/api/studio/model/ana_rigged.glb?v=3.8')
+  loadRiggedGLB(gl, '/api/studio/model/ana_rigged.glb?v=5.1')
     .then((model) => {
       riggedNpcModels[2] = model;
       console.log(`[CUANDA] Rigged GLB loaded for Ana (Player + Gallery + NPCs): ${model.vertCount} verts, ${model.indexCount / 3} tris, ${model.joints.length} bones`);
     })
     .catch((err) => console.warn('[CUANDA] Fallback procedural rig for Ana:', err.message));
-  fetch('/api/anim-pack/ana_animations.json?v=5.0')
+  fetch('/api/anim-pack/ana_animations.json?v=5.1')
     .then((r) => (r.ok ? r.json() : null))
     .then((pack) => {
       if (pack && pack.clips) {
@@ -179,7 +179,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
       }
     })
     .catch(() => {});
-  fetch('/api/anim-pack/simple_rig_animations.json?v=5.0')
+  fetch('/api/anim-pack/simple_rig_animations.json?v=5.1')
     .then((r) => (r.ok ? r.json() : null))
     .then((pack) => {
       if (pack && pack.clips) {
@@ -361,7 +361,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
 
   const PHYS = {
     GRAVITY: -22.0, WALK: 4.6, SPRINT: 7.4, ACCEL: 38.0, AIR_ACCEL: 11.0, FRICTION: 12.5,
-    JUMP: 7.9, STEP_H: 0.42, CLIMB_H: 1.65, COYOTE: 0.12, JBUF: 0.12, MANTLE_T: 0.24,
+    JUMP: 7.9, STEP_H: 0.34, CLIMB_H: 0.34, COYOTE: 0.12, JBUF: 0.12, MANTLE_T: 0.0,
     RADIUS: 0.34, HEIGHT: 1.76, SKIN: 0.002, VERT_INSET: 0.008, INTERACT_RANGE: 3.0,
   };
 
@@ -471,30 +471,10 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
     }
   }
 
-  function tryMantle(wx, wz) {
-    let dx = wx, dz = wz;
-    const dl = Math.hypot(dx, dz);
-    if (dl < 0.05) { dx = Math.sin(player.yaw); dz = -Math.cos(player.yaw); }
-    else { dx /= dl; dz /= dl; }
-    const px = player.x + dx * 0.55, pz = player.z + dz * 0.55;
-    const probe = [px - PHYS.RADIUS, player.y + 0.12, pz - PHYS.RADIUS,
-                   px + PHYS.RADIUS, player.y + 1.45, pz + PHYS.RADIUS];
-    const wall = findOverlap(probe);
-    if (!wall || !wall.climbable) return false;
-    const topY = wall.pos[1] + wall.size[1];
-    const dh = topY - player.y;
-    if (dh <= 0.15 || dh > PHYS.CLIMB_H) return false;
-    const land = [px - PHYS.RADIUS, topY + PHYS.SKIN, pz - PHYS.RADIUS,
-                  px + PHYS.RADIUS, topY + PHYS.HEIGHT, pz + PHYS.RADIUS];
-    if (findOverlap(land)) return false;
-    player.mStart = [player.x, player.y, player.z];
-    player.mEnd   = [px, topY + PHYS.SKIN, pz];
-    player.mantleT = PHYS.MANTLE_T;
-    player.vx = player.vy = player.vz = 0;
-    player.grounded = false;
-    player.posture = 'mantling';
-    player.lastEvent = `A escalar obstáculo: ${wall.name}`;
-    return true;
+  function tryMantle() {
+    // Explicit rule: no magical teleport-mantling onto tall blocks without a real climbing animation.
+    // Walkable stairs (<= 0.34m) are handled continuously by STEP_H; taller obstacles require real Jump or navigation around.
+    return false;
   }
 
   function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed) {
@@ -734,10 +714,21 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
           player.exitStandPos = [player.x, player.y, player.z];
           player.activeFurnitureId = nearFacFurn.id;
           player.vx = player.vy = player.vz = 0;
-          player.x = nearFacFurn.pos[0]; player.y = nearFacFurn.pos[1]; player.z = nearFacFurn.pos[2];
-          player.posture = nearFacFurn.interact_type === 'lie' ? 'lying' : 'sitting';
+          const isLie = nearFacFurn.interact_type === 'lie';
+          player.x = nearFacFurn.pos[0];
+          player.y = isLie ? (nearFacFurn.pos[1] + nearFacFurn.size[1]) : nearFacFurn.pos[1];
+          player.z = nearFacFurn.pos[2];
+          if (isLie) {
+            // Align head/body strictly along the long axis of the bed (90° lying alignment, zero 180° flip!)
+            player.yaw = (nearFacFurn.size[0] > nearFacFurn.size[2])
+              ? (nearFacFurn.rotation_y || 0) + Math.PI * 0.5
+              : (nearFacFurn.rotation_y || 0) + Math.PI;
+          } else {
+            player.yaw = nearFacFurn.rotation_y || 0;
+          }
+          player.posture = isLie ? 'lying' : 'sitting';
           player.crouching = false;
-          player.lastEvent = `${player.posture === 'lying' ? 'Deitada' : 'Sentada'} em ${nearFacFurn.name} — [E] ou [Espaço] para levantar.`;
+          player.lastEvent = `${isLie ? 'Deitada' : 'Sentada'} em ${nearFacFurn.name} — [E] ou [Espaço] para levantar.`;
           return;
         }
       }
@@ -814,10 +805,14 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
             player.lastEvent = `${bestEnt.name} já está ocupada por ${wo.occupied_by}!`;
           } else {
             player.exitStandPos = [player.x, player.y, player.z];
-            player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1] + 0.15; player.z = bestEnt.pos[2];
+            // Place cleanly on top of the mattress (y = pos[1] + 0.50m) & align head on pillow (-Z), feet toward +Z!
+            player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1] + 0.50; player.z = bestEnt.pos[2];
             player.vx = player.vy = player.vz = 0;
+            player.yaw = (bestEnt.size[0] > bestEnt.size[2])
+              ? (bestEnt.rotation_y || 0) + Math.PI * 0.5
+              : (bestEnt.rotation_y || 0) + Math.PI;
             player.posture = 'lying'; player.activeFurnitureId = bestEnt.id;
-            player.lastEvent = `Deitado em ${bestEnt.name} — a recuperar energia...`;
+            player.lastEvent = `Deitada em ${bestEnt.name} — a recuperar energia...`;
             fetch('/api/sim/action', {
               method: 'POST', headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ type: 'claim_slot', entity_id: bestEnt.entity_id || '' })
@@ -1148,6 +1143,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
         }, dt);
         const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, npc.animState, {
           x: npc.x, y: npc.y, z: npc.z, yaw: npc.yaw,
+          speed: npc.loco.smoothSpeed || 0,
           dt, sceneData, sitting, lying,
           enableIK: !sitting && !lying && !postureExiting,
         });
@@ -1224,10 +1220,17 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
     // 1. Hardware-skinned 19-bone GLB character rendering (e.g. Ana — ana_rigged.glb)
     const rigModel = riggedNpcModels[npc.id];
     if (rigModel && npc.rigSkinFlat) {
+      // Ana's retargeted lie_down/lie_idle clip ALREADY rotates the skeleton horizontally (90° supine/side).
+      // Applying another rotateX(+PI/2) caused a 180° head-down inversion — align horizontally on mattress instead!
+      let glbRoot = mat4.mul(mat4.translate(npc.x, npc.y, npc.z), mat4.rotateY(-npc.yaw));
+      if (npc.lying) {
+        glbRoot = mat4.mul(mat4.translate(npc.x, npc.y + 0.50, npc.z), mat4.rotateY(Math.PI));
+        glbRoot = mat4.mul(glbRoot, mat4.translate(0, -0.34, -0.10));
+      }
       if (activePass === 'shadow') {
         gl.useProgram(skinShadowProg);
         gl.uniformMatrix4fv(ssLoc.lightVP, false, curLightVP);
-        gl.uniformMatrix4fv(ssLoc.model, false, root);
+        gl.uniformMatrix4fv(ssLoc.model, false, glbRoot);
         gl.uniformMatrix4fv(ssLoc.bones, false, npc.rigSkinFlat);
         gl.bindVertexArray(rigModel.vao);
         gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
@@ -1238,7 +1241,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
       gl.useProgram(skinMainProg);
       gl.uniformMatrix4fv(smLoc.vp, false, curVP);
       gl.uniformMatrix4fv(smLoc.lightVP, false, curLightVP);
-      gl.uniformMatrix4fv(smLoc.model, false, root);
+      gl.uniformMatrix4fv(smLoc.model, false, glbRoot);
       gl.uniformMatrix4fv(smLoc.bones, false, npc.rigSkinFlat);
       gl.uniform3fv(smLoc.camPos, curEyePos);
       gl.uniform3f(smLoc.tint, 1.0, 1.0, 1.0);
@@ -1308,10 +1311,9 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
     if (!rigModel || !skinFlat) return;
     let root = mat4.mul(mat4.translate(x, y, z), mat4.rotateY(-yaw));
     if (lying) {
-      root = mat4.mul(root, mat4.translate(0, 0.59, 0.04));
-      root = mat4.mul(root, mat4.rotateY(Math.PI));
-      root = mat4.mul(root, mat4.rotateX(Math.PI * 0.5));
-      root = mat4.mul(root, mat4.translate(0, -0.92, 0));
+      // Ana's real KayKit lie_down/lie_idle clip already lays her horizontally along local +Z (head at +Z, feet at -Z).
+      // Zero extra rotateX(PI/2)! Seat her pelvis gently onto the mattress top surface (y is already mattressTopY).
+      root = mat4.mul(root, mat4.translate(0, -0.34, -0.10));
     }
     if (activePass === 'shadow') {
       gl.useProgram(skinShadowProg);

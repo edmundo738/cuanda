@@ -136,31 +136,34 @@ export function buildFacilityExpansion(startId = 1000) {
   // 0. MAIN FACILITY GROUND SLAB & ACCESS BRIDGE (Connecting Test_Grounds X=+18 -> Facility X=+36)
   // =========================================================================
   addBox('Facility_Ground_Main', 'ground', 'concrete', [66.0, -0.5, 1.0], [62.0, 0.5, 68.0], [0.80, 0.82, 0.85]);
+  // Ground valley bed beneath the Access Bridge (bridges visual gap between Test_Grounds X=20 and Facility X=35)
+  addBox('Access_Bridge_Canal_Bed', 'ground', 'concrete', [27.5, -0.55, 1.0], [16.5, 0.5, 68.0], [0.58, 0.66, 0.74]);
 
   // Connecting road strip from Road_Test_Strip (x=18, z=-7.2) to Access Bridge
   addBox('Connector_Road_West', 'road', 'asphalt', [19.8, 0.0, -7.2], [3.6, 0.03, 5.2], [0.95, 0.95, 0.96]);
 
-  // Elevated Access Bridge (x = 21.6 .. 35.4, z = -7.2, width 5.2m, deck height 1.15m)
-  addRamp('Access_Bridge_Ramp_W', 'sandstone', [23.6, 0.0, -7.2], [4.0, 1.15, 5.2], 3, [0.88, 0.86, 0.82], { zone: 'bridge' });
+  // Elevated Access Bridge (x = 21.6 .. 35.6, z = -7.2, width 5.2m, deck height 1.15m)
+  // ramp_dir: 2 rises toward +X (West ascent), 3 rises toward -X (East descent)
+  addRamp('Access_Bridge_Ramp_W', 'sandstone', [23.6, 0.0, -7.2], [4.0, 1.15, 5.2], 2, [0.88, 0.86, 0.82], { zone: 'bridge' });
   addBox('Access_Bridge_Deck', 'stairs_top', 'asphalt', [28.6, 0.90, -7.2], [6.0, 0.25, 5.2], [0.86, 0.88, 0.92], { zone: 'bridge' });
-  addRamp('Access_Bridge_Ramp_E', 'sandstone', [33.6, 0.0, -7.2], [4.0, 1.15, 5.2], 2, [0.88, 0.86, 0.82], { zone: 'bridge' });
+  addRamp('Access_Bridge_Ramp_E', 'sandstone', [33.6, 0.0, -7.2], [4.0, 1.15, 5.2], 3, [0.88, 0.86, 0.82], { zone: 'bridge' });
   // Bridge structural piers + safety railings
-  addBox('Access_Bridge_Pier_W', 'structure', 'concrete', [26.2, 0.0, -7.2], [0.65, 0.90, 4.8], [0.55, 0.58, 0.64]);
-  addBox('Access_Bridge_Pier_E', 'structure', 'concrete', [31.0, 0.0, -7.2], [0.65, 0.90, 4.8], [0.55, 0.58, 0.64]);
+  addBox('Access_Bridge_Pier_W', 'bridge_pier', 'concrete', [26.4, -0.05, -7.2], [0.65, 0.95, 4.8], [0.55, 0.58, 0.64]);
+  addBox('Access_Bridge_Pier_E', 'bridge_pier', 'concrete', [30.8, -0.05, -7.2], [0.65, 0.95, 4.8], [0.55, 0.58, 0.64]);
   for (const rz of [-9.72, -4.68]) {
     addBox(`Access_Bridge_Rail_${rz < -7 ? 'N' : 'S'}`, 'railing', 'metal', [28.6, 1.15, rz], [6.0, 0.95, 0.14], [0.24, 0.48, 0.68]);
   }
-  // Hollywood-style Main Entrance Billboard spanning over the bridge approach!
+  // Hollywood-style Main Entrance Billboard grounded cleanly to the valley floor (zero floating pillars!)
   addBillboard(
     'Billboard_Welcome_Facility',
     'WELCOME TO CUANDA FACILITY',
     'ANIMATION · PHYSICS · LOCOMOTION & AI RESEARCH',
     '#f3b35c',
-    [28.6, 1.15, -10.8],
+    [28.6, -0.05, -10.8],
     0,
     9.6,
     2.2,
-    3.6
+    4.65
   );
 
   // Central Hub Plaza & Connecting Roads/Sidewalks linking EVERY zone physically!
@@ -214,14 +217,15 @@ export function buildFacilityExpansion(startId = 1000) {
   addBox('Tracks_Start_Strip', 'road', 'sandstone', [40.0, 0.01, 6.0], [0.5, 0.04, 16.5], [0.30, 0.92, 0.55], { zone: 'tracks' });
   addBox('Tracks_Finish_Strip', 'road', 'sandstone', [88.0, 0.01, 6.0], [0.5, 0.04, 16.5], [0.95, 0.35, 0.32], { zone: 'tracks' });
 
-  // --- TRACK 1 (z = 0.0): ELEVATED BRIDGE TRACK (progressive slopes 8°, 16°, 22° -> +2.6m -> descent) ---
+  // --- TRACK 1 (z = 0.0): ELEVATED BRIDGE TRACK (progressive slopes 8.5°, 16.7° -> +2.40m -> descent) ---
+  // ramp_dir: 2 rises toward +X (ascent), 3 rises toward -X (descent)
   addBox('Track1_Approach', 'road', 'asphalt', [42.0, 0.0, 0.0], [4.0, 0.03, 3.4], [0.75, 0.80, 0.90], { zone: 'tracks' });
-  // Segment 1: gentle 8.5° climb (6m run, +0.9m rise)
-  addRamp('Track1_Ramp_Up1', 'sandstone', [47.0, 0.0, 0.0], [6.0, 0.90, 3.4], 3, [0.92, 0.88, 0.80], { zone: 'tracks' });
+  // Segment 1: gentle 8.5° climb (6m run, +0.9m rise: x=44..50)
+  addRamp('Track1_Ramp_Up1', 'sandstone', [47.0, 0.0, 0.0], [6.0, 0.90, 3.4], 2, [0.92, 0.88, 0.80], { zone: 'tracks' });
   addBox('Track1_Landing_1', 'stairs_top', 'concrete', [51.5, 0.0, 0.0], [3.0, 0.90, 3.4], [0.80, 0.83, 0.88], { zone: 'tracks' });
-  // Segment 2: steeper 16.7° climb (5m run, +1.5m rise -> total 2.40m)
+  // Segment 2: steeper 16.7° climb (5m run, +1.5m rise: x=53..58 -> total 2.40m)
   addBox('Track1_SubBase_2', 'stairs_top', 'concrete', [55.5, 0.0, 0.0], [5.0, 0.90, 3.4], [0.64, 0.68, 0.75], { zone: 'tracks' });
-  addRamp('Track1_Ramp_Up2', 'sandstone', [55.5, 0.90, 0.0], [5.0, 1.50, 3.4], 3, [0.94, 0.86, 0.74], { zone: 'tracks' });
+  addRamp('Track1_Ramp_Up2', 'sandstone', [55.5, 0.90, 0.0], [5.0, 1.50, 3.4], 2, [0.94, 0.86, 0.74], { zone: 'tracks' });
   // High Elevated Bridge Deck (x=58..70, height 2.40m) with piers & safety rails!
   addBox('Track1_High_Deck', 'stairs_top', 'asphalt', [64.0, 2.15, 0.0], [12.0, 0.25, 3.4], [0.82, 0.86, 0.94], { zone: 'tracks' });
   addBox('Track1_Pier_1', 'bridge_pier', 'concrete', [61.0, 0.0, 0.0], [0.7, 2.15, 3.0], [0.54, 0.58, 0.64], { zone: 'tracks' });
@@ -229,11 +233,11 @@ export function buildFacilityExpansion(startId = 1000) {
   for (const rz of [-1.62, 1.62]) {
     addBox(`Track1_Rail_${rz < 0 ? 'N' : 'S'}`, 'railing', 'metal', [64.0, 2.40, rz], [12.0, 0.85, 0.12], [0.22, 0.56, 0.82], { zone: 'tracks' });
   }
-  // Descent back to ground (x=70..83)
+  // Descent back to ground (x=70..84)
   addBox('Track1_SubBase_Down', 'stairs_top', 'concrete', [72.5, 0.0, 0.0], [5.0, 0.90, 3.4], [0.64, 0.68, 0.75], { zone: 'tracks' });
-  addRamp('Track1_Ramp_Down1', 'sandstone', [72.5, 0.90, 0.0], [5.0, 1.50, 3.4], 2, [0.94, 0.86, 0.74], { zone: 'tracks' });
+  addRamp('Track1_Ramp_Down1', 'sandstone', [72.5, 0.90, 0.0], [5.0, 1.50, 3.4], 3, [0.94, 0.86, 0.74], { zone: 'tracks' });
   addBox('Track1_Landing_2', 'stairs_top', 'concrete', [76.5, 0.0, 0.0], [3.0, 0.90, 3.4], [0.80, 0.83, 0.88], { zone: 'tracks' });
-  addRamp('Track1_Ramp_Down2', 'sandstone', [81.0, 0.0, 0.0], [6.0, 0.90, 3.4], 2, [0.92, 0.88, 0.80], { zone: 'tracks' });
+  addRamp('Track1_Ramp_Down2', 'sandstone', [81.0, 0.0, 0.0], [6.0, 0.90, 3.4], 3, [0.92, 0.88, 0.80], { zone: 'tracks' });
   addBox('Track1_Exit', 'road', 'asphalt', [86.5, 0.0, 0.0], [5.0, 0.03, 3.4], [0.75, 0.80, 0.90], { zone: 'tracks' });
 
   // Observation Walkway between Track 1 and Track 2 (z = +3.0)
@@ -250,10 +254,10 @@ export function buildFacilityExpansion(startId = 1000) {
 
   // --- TRACK 3 (z = +12.0): UNEVEN TERRAIN TRACK (depressions/holes, mounds, ramps, low obstacles) ---
   addBox('Track3_Base_A', 'road', 'asphalt', [42.5, 0.0, 12.0], [5.0, 0.03, 3.4], [0.78, 0.74, 0.68], { zone: 'tracks' });
-  // Mound 1 (ramp up -> cap -> ramp down)
-  addRamp('Track3_Mound1_Up', 'terracotta', [47.0, 0.0, 12.0], [2.4, 0.32, 3.4], 3, [0.85, 0.68, 0.52], { zone: 'tracks' });
+  // Mound 1 (ramp up -> cap -> ramp down: x=45.8..52.2)
+  addRamp('Track3_Mound1_Up', 'terracotta', [47.0, 0.0, 12.0], [2.4, 0.32, 3.4], 2, [0.85, 0.68, 0.52], { zone: 'tracks' });
   addBox('Track3_Mound1_Top', 'stairs', 'terracotta', [49.0, 0.0, 12.0], [1.6, 0.32, 3.4], [0.82, 0.65, 0.50], { zone: 'tracks' });
-  addRamp('Track3_Mound1_Dn', 'terracotta', [51.0, 0.0, 12.0], [2.4, 0.32, 3.4], 2, [0.85, 0.68, 0.52], { zone: 'tracks' });
+  addRamp('Track3_Mound1_Dn', 'terracotta', [51.0, 0.0, 12.0], [2.4, 0.32, 3.4], 3, [0.85, 0.68, 0.52], { zone: 'tracks' });
   // Raised shoulders creating a central depression/trench (x=53..59)
   addBox('Track3_Ridge_N', 'stairs', 'sandstone', [56.0, 0.0, 10.9], [5.5, 0.22, 1.1], [0.86, 0.80, 0.70], { zone: 'tracks' });
   addBox('Track3_Ridge_S', 'stairs', 'sandstone', [56.0, 0.0, 13.1], [5.5, 0.22, 1.1], [0.86, 0.80, 0.70], { zone: 'tracks' });
@@ -261,12 +265,12 @@ export function buildFacilityExpansion(startId = 1000) {
   addBox('Track3_Bump_L1', 'stairs', 'concrete', [61.5, 0.0, 11.2], [2.6, 0.18, 1.6], [0.78, 0.76, 0.72], { zone: 'tracks' });
   addBox('Track3_Bump_R1', 'stairs', 'concrete', [63.5, 0.0, 12.8], [2.6, 0.24, 1.6], [0.74, 0.72, 0.68], { zone: 'tracks' });
   // Low obstacle box in center (forces lateral steering / avoidance!)
-  addBox('Track3_Obstacle_1', 'obstacle', 'crate', [68.5, 0.0, 11.7], [0.85, 0.75, 0.95], [0.95, 0.62, 0.35], { zone: 'tracks', climbable: true });
-  // Steep ripple waves (x=72..82)
-  addRamp('Track3_Wave1_Up', 'sandstone', [73.0, 0.0, 12.0], [2.2, 0.42, 3.4], 3, [0.88, 0.80, 0.68], { zone: 'tracks' });
-  addRamp('Track3_Wave1_Dn', 'sandstone', [75.2, 0.0, 12.0], [2.2, 0.42, 3.4], 2, [0.88, 0.80, 0.68], { zone: 'tracks' });
+  addBox('Track3_Obstacle_1', 'obstacle', 'crate', [68.5, 0.0, 11.7], [0.85, 0.75, 0.95], [0.95, 0.62, 0.35], { zone: 'tracks', climbable: false });
+  // Steep ripple waves (x=71.9..76.3)
+  addRamp('Track3_Wave1_Up', 'sandstone', [73.0, 0.0, 12.0], [2.2, 0.42, 3.4], 2, [0.88, 0.80, 0.68], { zone: 'tracks' });
+  addRamp('Track3_Wave1_Dn', 'sandstone', [75.2, 0.0, 12.0], [2.2, 0.42, 3.4], 3, [0.88, 0.80, 0.68], { zone: 'tracks' });
   addBox('Track3_Step_Low', 'stairs', 'concrete', [78.5, 0.0, 12.0], [2.0, 0.20, 3.4], [0.76, 0.78, 0.82], { zone: 'tracks' });
-  addBox('Track3_Obstacle_2', 'obstacle', 'crate', [82.5, 0.0, 12.6], [0.85, 0.75, 0.95], [0.95, 0.62, 0.35], { zone: 'tracks', climbable: true });
+  addBox('Track3_Obstacle_2', 'obstacle', 'crate', [82.5, 0.0, 12.6], [0.85, 0.75, 0.95], [0.95, 0.62, 0.35], { zone: 'tracks', climbable: false });
   addBox('Track3_Base_B', 'road', 'asphalt', [86.8, 0.0, 12.0], [4.6, 0.03, 3.4], [0.78, 0.74, 0.68], { zone: 'tracks' });
 
   // =========================================================================
@@ -540,14 +544,18 @@ export function stepAnimationGallery(dolls, anaAnimPack, rigModel, camPos, dt) {
     // Strip any subtle pelvis XZ drift so gallery mannequins stay rigidly centered on their pedestal!
     sample.pelvis[0] = 0;
     sample.pelvis[2] = 0;
-    // Clamp non-posture clips to ground cleanly without sinking into the pedestal
-    const noGroundClips = new Set(['sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit', 'jump_start', 'jump_loop', 'death']);
+    // Only apply flat-pedestal ground clamping to grounded upright clips; never distort jumps, rolls, sits, lies, kicks or deaths!
+    const noGroundClips = new Set([
+      'sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit',
+      'jump_start', 'jump_loop', 'roll', 'kick', 'death', 'recover',
+    ]);
     const useGroundIK = !noGroundClips.has(d.clipKey);
 
     const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, d.animState, {
       x: d.x, y: d.y, z: d.z, yaw: d.yaw,
+      speed: 0, allowFootLock: false,
       dt: Math.min(0.05, Math.max(0.016, stepDt)),
-      sceneData: null, // flat pedestal surface at d.y
+      sceneData: null, // probeGroundAt returns flat pedestal top y === d.y!
       enableIK: useGroundIK,
     });
     d.rigSkinFlat = res.skinFlat;

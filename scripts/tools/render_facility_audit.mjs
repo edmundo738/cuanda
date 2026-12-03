@@ -248,10 +248,10 @@ function drawBox3D(canvas, cam, pos, size, col) {
 function drawRamp3D(canvas, cam, pos, size, dir, col) {
   const x0 = pos[0]-size[0]/2, x1 = pos[0]+size[0]/2, y0 = pos[1], y1 = pos[1]+size[1], z0 = pos[2]-size[2]/2, z1 = pos[2]+size[2]/2;
   const q = (a,b,c,d,cl) => { drawTri3D(canvas,cam,a,b,c,cl); drawTri3D(canvas,cam,a,c,d,cl); };
-  if (dir === 3) { // rises +X
+  if (dir === 2) { // rises +X (matches math.js rampHeightAt & renderer.js createUnitRampVAO!)
     q([x0,y0,z0],[x1,y1,z0],[x1,y1,z1],[x0,y0,z1], col);
     drawTri3D(canvas,cam,[x0,y0,z1],[x1,y0,z1],[x1,y1,z1], col.map(v=>(v*0.8)|0));
-  } else if (dir === 2) { // rises -X
+  } else if (dir === 3) { // rises -X
     q([x0,y1,z0],[x1,y0,z0],[x1,y0,z1],[x0,y1,z1], col);
     drawTri3D(canvas,cam,[x0,y0,z1],[x1,y0,z1],[x0,y1,z1], col.map(v=>(v*0.8)|0));
   } else {

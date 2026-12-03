@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-03T20:22:02.331Z",
+  "generated_at": "2026-12-03T21:37:53.370Z",
   "packages": [
     {
       "name": "Quaternius Universal Animation Library (Standard Free)",
@@ -129,7 +129,7 @@
         "death"
       ],
       "clip_count": 38,
-      "size_kb": 773.7
+      "size_kb": 774
     },
     {
       "file": "assets/animation_library/integrated/simple_rig_animations.json",
@@ -156,7 +156,7 @@
         "hit"
       ],
       "clip_count": 19,
-      "size_kb": 156.6
+      "size_kb": 156.8
     }
   ]
 }

@@ -337,11 +337,13 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
   }, dt);
 
   const ikEnabled = !sitting && !lying && p.grounded &&
-    p.actionClip !== 'roll' && p.actionClip !== 'death' &&
-    !(overrideClip && ['sit_idle', 'lie_idle', 'death', 'jump_loop'].includes(overrideClip));
+    !['roll', 'kick', 'death', 'recover'].includes(p.actionClip) &&
+    !(overrideClip && ['sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit', 'roll', 'kick', 'death', 'recover', 'jump_start', 'jump_loop'].includes(overrideClip));
 
   const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, p.animState, {
     x: p.x, y: p.y + p.stepSmooth, z: p.z, yaw: p.yaw,
+    speed: p.horizSpeed,
+    allowFootLock: !p.actionClip && !overrideClip && !p.crouching && p.horizSpeed >= 0.25,
     dt, sceneData, sitting, lying, airborne: !p.grounded,
     enableIK: ikEnabled,
   });

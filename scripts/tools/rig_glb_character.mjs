@@ -130,7 +130,7 @@ function detectAnatomicalSkeleton(mesh) {
     [side * 0.095, yTarget, -0.01]
   );
 
-  const yHip   = yCrotch + 0.055;
+  const yHip   = yCrotch + 0.075;
   const yKnee  = yCrotch * 0.67;
   const yAnkle = H * 0.058;
 
@@ -247,9 +247,15 @@ function computeGeodesicSkinWeights(mesh, joints, lm) {
       } else {
         b = isR ? RIG_BONE.R_UPPER_ARM : RIG_BONE.L_UPPER_ARM;
       }
-    } else if (y >= lm.yCrotch + 0.025) {
-      // Torso (Clavicle transition on upper outer shoulders -> Chest -> Spine -> Pelvis)
-      if (y >= joints[RIG_BONE.CHEST][1] + 0.075 && ax >= lm.xShoulder * 0.45) {
+    } else if (y >= lm.yCrotch + 0.015) {
+      // Anatomical hip/shorts boundary:
+      // Outer thigh & shorts legs follow L_THIGH / R_THIGH up to the iliac crease (~yHip + 0.038),
+      // tapering smoothly down to yCrotch + 0.025 at the medial crotch seam so the denim shorts
+      // deform WITH the thighs during Sprint, Kick, Sit, and Crouch (zero shorts-vs-leg tear!).
+      const hipSeamY = lm.yCrotch + 0.020 + Math.min(1.0, ax / 0.11) * ((lm.yHip - lm.yCrotch) + 0.035);
+      if (y < hipSeamY && ax > 0.014) {
+        b = x >= 0 ? RIG_BONE.R_THIGH : RIG_BONE.L_THIGH;
+      } else if (y >= joints[RIG_BONE.CHEST][1] + 0.075 && ax >= lm.xShoulder * 0.45) {
         b = x >= 0 ? RIG_BONE.R_CLAVICLE : RIG_BONE.L_CLAVICLE;
       } else if (y >= (joints[RIG_BONE.SPINE][1] + joints[RIG_BONE.CHEST][1]) * 0.5) {
         b = RIG_BONE.CHEST;
@@ -273,8 +279,8 @@ function computeGeodesicSkinWeights(mesh, joints, lm) {
     W[r * 19 + b] = 1.0;
   }
 
-  // Topology-aware Laplacian heat diffusion (24 iterations -> silky organic bends across every joint!)
-  const ITERS = 24;
+  // Topology-aware Laplacian heat diffusion (32 iterations -> silky organic bends across shorts/hips/knees!)
+  const ITERS = 32;
   let Wnext = new Float32Array(nRep * 19);
   for (let it = 0; it < ITERS; it++) {
     for (let r = 0; r < nRep; r++) {

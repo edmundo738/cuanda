@@ -19,18 +19,44 @@ import {
   probeGroundAt,
 } from './animation_runtime.js';
 import { createLocomotionController, stepLocomotionController } from './character_animator.js';
+import { entityAABB } from './math.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
 
+/**
+ * Explicitly classifies scene entities for NPC navigation & collision:
+ *  - 'ignore'   : non-solid, disabled, open door, billboard, sign, elevated railing
+ *  - 'walkable' : ground, road, sidewalk, ramp, stairs, bridge deck, climbable low step <= 0.34m
+ *  - 'blocker'  : impassable wall, barrier, crate, obstacle, table, chair, bed, tall block (> 0.34m)
+ */
+export function classifyFacilityEntity(e, agentY = 0) {
+  if (!e || !e.solid || e.disabled) return 'ignore';
+  if (e.kind === 2 && e.state_open) return 'ignore';
+  if (e.tag === 'billboard' || e.tag === 'sign_pillar' || e.tag === 'gallery_pedestal' || e.tag === 'bridge_pier') {
+    return 'ignore';
+  }
+  if (e.kind === 4 || e.kind === 'ramp' || e.tag === 'ramp' ||
+      e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk' ||
+      e.tag === 'stairs' || e.tag === 'stairs_top') {
+    return 'walkable';
+  }
+  const b = entityAABB(e);
+  // Overhead structures well above agent's head or strictly beneath feet do not block horizontal travel
+  if (b[1] >= agentY + 1.50 || b[4] <= agentY + 0.14) return 'ignore';
+  // Walkable low step only if top <= agentY + 0.34m AND tagged walkable
+  if (b[4] <= agentY + 0.34 && (e.tag === 'climb_pad')) return 'walkable';
+  return 'blocker';
+}
+
 // ---------------------------------------------------------------------------
-// 2D A* NavGrid for the Facility (X: 35..95, Z: -30..+33, cell 0.65m)
+// 2D A* NavGrid for the Facility (X: 35..95, Z: -30..+33, fine 0.50m cell)
 // ---------------------------------------------------------------------------
 export class FacilityNavGrid {
   constructor() {
     this.minX = 35.0;
     this.minZ = -30.0;
-    this.cell = 0.65;
+    this.cell = 0.50;
     this.cols = Math.ceil((95.0 - 35.0) / this.cell);
     this.rows = Math.ceil((33.0 - -30.0) / this.cell);
     this.blocked = new Uint8Array(this.cols * this.rows);
@@ -55,24 +81,17 @@ export class FacilityNavGrid {
     return this.blocked[gz * this.cols + gx] === 0;
   }
 
-  rebuild(sceneData, agentRadius = 0.36) {
+  rebuild(sceneData, agentRadius = 0.38) {
     this.blocked.fill(0);
     if (!sceneData || !sceneData.entities) { this.version++; return; }
 
     for (const e of sceneData.entities) {
-      if (!e.solid || e.disabled) continue;
-      // Walkable surfaces are NOT obstacles!
-      if (e.kind === 4 || e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk' ||
-          e.tag === 'stairs' || e.tag === 'stairs_top' || e.tag === 'ramp' || e.tag === 'gallery_pedestal') {
-        continue;
-      }
-      // Elevated bridge railings & high structures above ground don't block ground grid except at ground level
-      if (e.pos[1] > 1.35) continue;
-
-      const minX = e.pos[0] - e.size[0] * 0.5 - agentRadius;
-      const maxX = e.pos[0] + e.size[0] * 0.5 + agentRadius;
-      const minZ = e.pos[2] - e.size[2] * 0.5 - agentRadius;
-      const maxZ = e.pos[2] + e.size[2] * 0.5 + agentRadius;
+      if (classifyFacilityEntity(e, 0.04) !== 'blocker') continue;
+      const b = entityAABB(e);
+      const minX = b[0] - agentRadius;
+      const maxX = b[3] + agentRadius;
+      const minZ = b[2] - agentRadius;
+      const maxZ = b[5] + agentRadius;
 
       const gx0 = clamp(Math.floor((minX - this.minX) / this.cell), 0, this.cols - 1);
       const gx1 = clamp(Math.floor((maxX - this.minX) / this.cell), 0, this.cols - 1);
@@ -410,25 +429,80 @@ export function setFacilityNpcSkin(npc, skin) {
 }
 
 /**
+ * Axis-separated solid obstacle resolver for NPCs:
+ *  - Prevents passing through walls, closed doors, barriers, crates, and furniture
+ *  - Uses exact entityAABB() (supports rotated entities)
+ *  - Smooth depenetration cap when a barrier spawns on top of an NPC (zero teleport pop)
+ */
+function resolveNpcSolidMove(curX, curZ, targetX, targetZ, agentY, sceneData, radius = 0.34) {
+  if (!sceneData || !sceneData.entities) return { x: targetX, z: targetZ, hitWall: false };
+  let x = targetX, z = curZ;
+  let hitWall = false;
+
+  // Pass 1: X axis
+  for (const e of sceneData.entities) {
+    if (classifyFacilityEntity(e, agentY) !== 'blocker') continue;
+    const b = entityAABB(e);
+    const minX = b[0] - radius, maxX = b[3] + radius;
+    const minZ = b[2] - radius, maxZ = b[5] + radius;
+    if (x > minX && x < maxX && z > minZ && z < maxZ) {
+      hitWall = true;
+      if (curX <= minX) x = minX - 0.002;
+      else if (curX >= maxX) x = maxX + 0.002;
+      else {
+        const pL = x - minX, pR = maxX - x;
+        const maxPush = 0.055;
+        x += (pL < pR) ? -Math.min(pL, maxPush) : Math.min(pR, maxPush);
+      }
+    }
+  }
+
+  // Pass 2: Z axis
+  z = targetZ;
+  for (const e of sceneData.entities) {
+    if (classifyFacilityEntity(e, agentY) !== 'blocker') continue;
+    const b = entityAABB(e);
+    const minX = b[0] - radius, maxX = b[3] + radius;
+    const minZ = b[2] - radius, maxZ = b[5] + radius;
+    if (x > minX && x < maxX && z > minZ && z < maxZ) {
+      hitWall = true;
+      if (curZ <= minZ) z = minZ - 0.002;
+      else if (curZ >= maxZ) z = maxZ + 0.002;
+      else {
+        const pT = z - minZ, pB = maxZ - z;
+        const maxPush = 0.055;
+        z += (pT < pB) ? -Math.min(pT, maxPush) : Math.min(pB, maxPush);
+      }
+    }
+  }
+
+  return { x, z, hitWall };
+}
+
+/**
  * Steps all Autonomous Facility NPCs:
  *  - Dynamic A* planning & automatic replanning when barriers/obstacles change
- *  - Obstacle avoidance & NPC-to-NPC separation
- *  - Stuck detection & alternate route recovery (zero wall grinding, zero teleportation!)
- *  - Full animation evaluation (19-bone GLB with Ground Probing + Two-Bone IK, OR 12-bone Simple Rig)
+ *  - Strict solid wall/crate collision (zero wall penetration, zero magic block teleporting!)
+ *  - Stuck detection & alternate route recovery
+ *  - Contextual animation distribution across BOTH 19-bone Ana & 12-bone Mateus/Kito/Dummy rigs!
  */
 export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, simpleAnimPack, rigModel, player, dt, simTime) {
   if (!facilityNpcs || !facilityNpcs.length) return;
   const safeDt = clamp(dt, 0.001, 0.05);
 
   for (const n of facilityNpcs) {
+    let contextualGuard = false;
+    let contextualWave = false;
+
     if (n.paused) {
       n.localSpeed = 0;
       n.state = 'paused';
       n.stateLabel = 'Paused (Dev Menu)';
     } else if (n.reactionClip) {
-      // Combat Hit / Stagger / Knockdown / Recovery state!
-      n.x += n.knockVx * safeDt;
-      n.z += n.knockVz * safeDt;
+      // Combat Hit / Stagger / Knockdown / Recovery state — with solid wall clamping!
+      const kRes = resolveNpcSolidMove(n.x, n.z, n.x + n.knockVx * safeDt, n.z + n.knockVz * safeDt, n.y, sceneData);
+      n.x = kRes.x; n.z = kRes.z;
+      if (kRes.hitWall) { n.knockVx *= -0.15; n.knockVz *= -0.15; }
       n.knockVx *= Math.exp(-7.5 * safeDt);
       n.knockVz *= Math.exp(-7.5 * safeDt);
       n.localSpeed = 0;
@@ -445,176 +519,181 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
           n.reactionClip = null;
           n.state = 'walking';
           n.stateLabel = n.objectiveLabel;
+          n.navVersionSeen = -1; // Recalculate route cleanly after recovery!
         }
       }
     } else {
-      // Autonomous Navigation & Objective Execution!
-      const goal = n.patrolPoints[n.patrolIndex % n.patrolPoints.length];
-      const distToGoal = Math.hypot(goal[0] - n.x, goal[1] - n.z);
-
-      if (distToGoal < 0.65) {
-        // Reached objective waypoint -> advance to next patrol/track target!
-        if (n.role.startsWith('track_')) {
-          n.lastLapTime = Math.max(0.1, simTime - n.trackLapStart);
-          n.lapCount++;
-          n.trackLapStart = simTime;
+      // Contextual sparring guard: when player approaches sparring NPC closely while blocking/attacking, raise guard!
+      if (n.role === 'sparring' && player && (player.blocking || player.actionClip === 'punch_jab' || player.actionClip === 'punch_cross')) {
+        const dp = Math.hypot(player.x - n.x, player.z - n.z);
+        if (dp < 3.0) {
+          contextualGuard = true;
+          n.yaw = Math.atan2(player.x - n.x, -(player.z - n.z));
+          n.localSpeed *= Math.exp(-10.0 * safeDt);
+          n.state = 'blocking';
+          n.stateLabel = 'Sparring Guard (Blocking)';
         }
-        n.patrolIndex = (n.patrolIndex + 1) % n.patrolPoints.length;
-        n.route = [];
-        n.routeIdx = 0;
-        n.blocked = false;
       }
 
-      const activeGoal = n.patrolPoints[n.patrolIndex % n.patrolPoints.length];
+      if (!contextualGuard) {
+        // Autonomous Navigation & Objective Execution!
+        const goal = n.patrolPoints[n.patrolIndex % n.patrolPoints.length];
+        const distToGoal = Math.hypot(goal[0] - n.x, goal[1] - n.z);
 
-      // Build or rebuild A* route when NavGrid version changed (e.g. Dev Menu toggled a barrier!) or route empty
-      if (n.useAStar && navGrid) {
-        if (n.navVersionSeen !== navGrid.version || n.route.length === 0) {
-          const path = navGrid.findPath(n.x, n.z, activeGoal[0], activeGoal[1]);
-          n.navVersionSeen = navGrid.version;
-          if (path && path.length > 0) {
-            n.route = path;
-            n.routeIdx = path.length > 1 ? 1 : 0;
-            n.blocked = false;
-            n.blockedTimer = 0;
-            n.replanCount++;
-          } else {
-            n.route = [];
-            n.blocked = true;
-            n.blockedTimer += safeDt;
-            n.state = 'blocked_awaiting_replan';
-            n.stateLabel = 'Blocked — Awaiting Alternate Path';
+        if (distToGoal < 0.65) {
+          if (n.role.startsWith('track_')) {
+            n.lastLapTime = Math.max(0.1, simTime - n.trackLapStart);
+            n.lapCount++;
+            n.trackLapStart = simTime;
           }
-        }
-      } else {
-        n.route = [activeGoal];
-        n.routeIdx = 0;
-        n.blocked = false;
-      }
-
-      if (n.blocked) {
-        // Smooth deceleration to zero; periodically try alternate patrol target if stuck > 2.2s
-        n.localSpeed *= Math.exp(-9.0 * safeDt);
-        n.blockedTimer += safeDt;
-        if (n.blockedTimer > 2.2 && n.patrolPoints.length > 1) {
           n.patrolIndex = (n.patrolIndex + 1) % n.patrolPoints.length;
-          n.navVersionSeen = -1; // trigger immediate A* attempt to alternate goal!
-          n.blockedTimer = 0;
-        }
-      } else {
-        // Follow current waypoint with smooth steering & NPC-to-NPC / player avoidance
-        let wp = n.route[Math.min(n.routeIdx, n.route.length - 1)] || activeGoal;
-        let dx = wp[0] - n.x, dz = wp[1] - n.z;
-        let distWp = Math.hypot(dx, dz);
-        if (distWp < 0.55 && n.routeIdx < n.route.length - 1) {
-          n.routeIdx++;
-          wp = n.route[n.routeIdx];
-          dx = wp[0] - n.x; dz = wp[1] - n.z;
-          distWp = Math.hypot(dx, dz);
+          n.route = [];
+          n.routeIdx = 0;
+          n.blocked = false;
         }
 
-        let dirX = distWp > 1e-4 ? dx / distWp : 0;
-        let dirZ = distWp > 1e-4 ? dz / distWp : 0;
+        const activeGoal = n.patrolPoints[n.patrolIndex % n.patrolPoints.length];
 
-        // Soft separation from other Facility NPCs & Player (prevents clipping/stacking!)
-        let sepX = 0, sepZ = 0;
-        for (const other of facilityNpcs) {
-          if (other === n) continue;
-          const ox = n.x - other.x, oz = n.z - other.z;
-          const od = Math.hypot(ox, oz);
-          if (od > 1e-4 && od < 0.95) {
-            const w = (0.95 - od) / 0.95;
-            sepX += (ox / od) * w * 0.7;
-            sepZ += (oz / od) * w * 0.7;
-          }
-        }
-        if (player) {
-          const px = n.x - player.x, pz = n.z - player.z;
-          const pd = Math.hypot(px, pz);
-          if (pd > 1e-4 && pd < 0.95) {
-            const w = (0.95 - pd) / 0.95;
-            sepX += (px / pd) * w * 0.65;
-            sepZ += (pz / pd) * w * 0.65;
-          }
-        }
-        let steerX = dirX + sepX, steerZ = dirZ + sepZ;
-        const steerL = Math.hypot(steerX, steerZ);
-        if (steerL > 1e-4) { steerX /= steerL; steerZ /= steerL; }
-
-        // Smooth acceleration & arrival braking
-        const arrivalScale = clamp(distToGoal / 1.4, 0.35, 1.0);
-        const targetSpd = n.desiredSpeed * arrivalScale;
-        n.localSpeed += (targetSpd - n.localSpeed) * (1 - Math.exp(-6.5 * safeDt));
-
-        // Smooth yaw turning (local -Z forward -> yaw = atan2(dirX, -dirZ))
-        const targetYaw = Math.atan2(steerX, -steerZ);
-        const yawDiff = wrapAngle(targetYaw - n.yaw);
-        n.yaw = wrapAngle(n.yaw + clamp(yawDiff, -6.5 * safeDt, 6.5 * safeDt));
-
-        const stepX = steerX * n.localSpeed * safeDt;
-        const stepZ = steerZ * n.localSpeed * safeDt;
-        let nextX = n.x + stepX, nextZ = n.z + stepZ;
-
-        // Solid obstacle collision clamp (non-walkable boxes only)
-        let hitWall = false;
-        if (sceneData && sceneData.entities) {
-          const r = 0.30;
-          for (const e of sceneData.entities) {
-            if (!e.solid || e.disabled) continue;
-            if (e.kind === 4 || e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk' ||
-                e.tag === 'stairs' || e.tag === 'stairs_top' || e.tag === 'ramp' || e.tag === 'bridge_pier') continue;
-            if (e.pos[1] > n.y + 1.4 || e.pos[1] + e.size[1] < n.y + 0.15) continue;
-            const minX = e.pos[0] - e.size[0] * 0.5 - r;
-            const maxX = e.pos[0] + e.size[0] * 0.5 + r;
-            const minZ = e.pos[2] - e.size[2] * 0.5 - r;
-            const maxZ = e.pos[2] + e.size[2] * 0.5 + r;
-            if (nextX > minX && nextX < maxX && nextZ > minZ && nextZ < maxZ) {
-              const pL = nextX - minX, pR = maxX - nextX, pT = nextZ - minZ, pB = maxZ - nextZ;
-              const m = Math.min(pL, pR, pT, pB);
-              const maxPush = 0.06; // Smooth depenetration cap (zero teleport pop if barrier spawns on NPC!)
-              if (m === pL) nextX -= Math.min(pL, maxPush);
-              else if (m === pR) nextX += Math.min(pR, maxPush);
-              else if (m === pT) nextZ -= Math.min(pT, maxPush);
-              else nextZ += Math.min(pB, maxPush);
-              hitWall = true;
+        // Build or rebuild A* route when NavGrid version changed or route empty
+        if (n.useAStar && navGrid) {
+          if (n.navVersionSeen !== navGrid.version || n.route.length === 0) {
+            const path = navGrid.findPath(n.x, n.z, activeGoal[0], activeGoal[1]);
+            n.navVersionSeen = navGrid.version;
+            if (path && path.length > 0) {
+              n.route = path;
+              n.routeIdx = path.length > 1 ? 1 : 0;
+              n.blocked = false;
+              n.blockedTimer = 0;
+              n.replanCount++;
+            } else {
+              n.route = [];
+              n.blocked = true;
+              n.blockedTimer += safeDt;
+              n.state = 'blocked_awaiting_replan';
+              n.stateLabel = 'Blocked — Destination Unreachable';
             }
           }
+        } else {
+          n.route = [activeGoal];
+          n.routeIdx = 0;
+          n.blocked = false;
         }
-        n.x = nextX;
-        n.z = nextZ;
-        n.state = n.localSpeed > 2.2 ? 'running' : 'walking';
-        n.stateLabel = n.objectiveLabel;
 
-        // Net-progress stuck watchdog -> force A* replan if stuck > 1.8s!
-        n.stuckWatchTimer += safeDt;
-        if (n.stuckWatchTimer >= 1.8) {
-          const netMoved = Math.hypot(n.x - n.stuckWatchPos[0], n.z - n.stuckWatchPos[1]);
-          n.stuckWatchPos = [n.x, n.z];
-          n.stuckWatchTimer = 0;
-          if ((netMoved < 0.28 || hitWall) && n.useAStar) {
-            n.navVersionSeen = -1; // force fresh A* route!
+        if (n.blocked) {
+          // Stop cleanly without grinding into walls; try alternate patrol point after 2.0s
+          n.localSpeed *= Math.exp(-10.0 * safeDt);
+          n.blockedTimer += safeDt;
+          contextualWave = n.blockedTimer > 0.6 && n.blockedTimer < 1.8;
+          if (n.blockedTimer > 2.0 && n.patrolPoints.length > 1) {
+            n.patrolIndex = (n.patrolIndex + 1) % n.patrolPoints.length;
+            n.navVersionSeen = -1;
+            n.blockedTimer = 0;
+          }
+        } else {
+          let wp = n.route[Math.min(n.routeIdx, n.route.length - 1)] || activeGoal;
+          let dx = wp[0] - n.x, dz = wp[1] - n.z;
+          let distWp = Math.hypot(dx, dz);
+          if (distWp < 0.55 && n.routeIdx < n.route.length - 1) {
+            n.routeIdx++;
+            wp = n.route[n.routeIdx];
+            dx = wp[0] - n.x; dz = wp[1] - n.z;
+            distWp = Math.hypot(dx, dz);
+          }
+
+          let dirX = distWp > 1e-4 ? dx / distWp : 0;
+          let dirZ = distWp > 1e-4 ? dz / distWp : 0;
+
+          // Soft separation from other Facility NPCs & Player
+          let sepX = 0, sepZ = 0;
+          for (const other of facilityNpcs) {
+            if (other === n) continue;
+            const ox = n.x - other.x, oz = n.z - other.z;
+            const od = Math.hypot(ox, oz);
+            if (od > 1e-4 && od < 0.95) {
+              const w = (0.95 - od) / 0.95;
+              sepX += (ox / od) * w * 0.7;
+              sepZ += (oz / od) * w * 0.7;
+            }
+          }
+          if (player) {
+            const px = n.x - player.x, pz = n.z - player.z;
+            const pd = Math.hypot(px, pz);
+            if (pd > 1e-4 && pd < 0.95) {
+              const w = (0.95 - pd) / 0.95;
+              sepX += (px / pd) * w * 0.65;
+              sepZ += (pz / pd) * w * 0.65;
+            }
+          }
+          let steerX = dirX + sepX, steerZ = dirZ + sepZ;
+          const steerL = Math.hypot(steerX, steerZ);
+          if (steerL > 1e-4) { steerX /= steerL; steerZ /= steerL; }
+
+          const arrivalScale = clamp(distToGoal / 1.4, 0.35, 1.0);
+          const targetSpd = n.desiredSpeed * arrivalScale;
+          n.localSpeed += (targetSpd - n.localSpeed) * (1 - Math.exp(-6.5 * safeDt));
+
+          const targetYaw = Math.atan2(steerX, -steerZ);
+          const yawDiff = wrapAngle(targetYaw - n.yaw);
+          n.yaw = wrapAngle(n.yaw + clamp(yawDiff, -6.5 * safeDt, 6.5 * safeDt));
+
+          const stepX = steerX * n.localSpeed * safeDt;
+          const stepZ = steerZ * n.localSpeed * safeDt;
+          const moved = resolveNpcSolidMove(n.x, n.z, n.x + stepX, n.z + stepZ, n.y, sceneData);
+          const actualMoved = Math.hypot(moved.x - n.x, moved.z - n.z);
+          n.x = moved.x;
+          n.z = moved.z;
+
+          if (moved.hitWall) {
+            n.localSpeed = Math.min(n.localSpeed, actualMoved / safeDt);
+            n.wallHitAccum = (n.wallHitAccum || 0) + safeDt;
+            if (n.wallHitAccum > 0.35 && n.useAStar) {
+              n.navVersionSeen = -1; // Immediate A* replan around blocker!
+              n.wallHitAccum = 0;
+            }
+          } else {
+            n.wallHitAccum = Math.max(0, (n.wallHitAccum || 0) - safeDt * 2.0);
+          }
+
+          n.state = n.localSpeed > 2.2 ? 'running' : 'walking';
+          n.stateLabel = n.objectiveLabel;
+
+          // Net-progress stuck watchdog -> force A* replan if stuck > 1.4s!
+          n.stuckWatchTimer += safeDt;
+          if (n.stuckWatchTimer >= 1.4) {
+            const netMoved = Math.hypot(n.x - n.stuckWatchPos[0], n.z - n.stuckWatchPos[1]);
+            n.stuckWatchPos = [n.x, n.z];
+            n.stuckWatchTimer = 0;
+            if ((netMoved < 0.30 || moved.hitWall) && n.useAStar) {
+              n.navVersionSeen = -1;
+            }
           }
         }
       }
     }
 
-    // Ground height tracking (ramps, bridges, stairs, uneven bumps!)
-    const gProbe = probeGroundAt(sceneData, n.x, n.z, n.y + 0.35);
-    n.y += (gProbe.y - n.y) * Math.min(1, safeDt * 24.0);
+    // Continuous walkable ground height tracking (ramps, bridges, stairs <= 0.34m — zero magical climbing onto tall blocks!)
+    const gProbe = probeGroundAt(sceneData, n.x, n.z, n.y);
+    const maxStepPerTick = 0.36;
+    if (gProbe.y - n.y <= maxStepPerTick) {
+      n.y += (gProbe.y - n.y) * Math.min(1, safeDt * 24.0);
+    }
     if (n.y > n.peakY) n.peakY = n.y;
 
     // Step animation controller (19-bone GLB Ana OR 12-bone Simple Rig Mateus/Kito/Dummy!)
     stepLocomotionController(n.loco, safeDt, n.localSpeed, 0, 0, false);
 
+    const actionPhase = n.reactionClip ? clamp(n.reactionTimer / Math.max(0.15, n.reactionDuration), 0, 1) : 0;
     if (n.skin === 'ana' && rigModel && anaAnimPack) {
-      const actionPhase = n.reactionClip ? clamp(n.reactionTimer / Math.max(0.15, n.reactionDuration), 0, 1) : 0;
       const sample = stepRetargetedAnimation(n.animState, anaAnimPack, {
         speed: n.localSpeed,
+        blocking: contextualGuard,
+        greeting: contextualWave,
         actionClip: n.reactionClip,
         actionPhase,
       }, safeDt);
       const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, n.animState, {
         x: n.x, y: n.y, z: n.z, yaw: n.yaw,
+        speed: n.localSpeed,
         dt: safeDt, sceneData,
         enableIK: !n.reactionClip || n.reactionClip === 'hit' || n.reactionClip === 'hit_head',
       });
@@ -622,8 +701,14 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
       n.rigWorldMats = res.world;
       n.activeClip = n.animState.activeClipName || 'idle';
     } else if (simpleAnimPack) {
-      n.simplePose = evaluateSimpleRigFromPack(n.animState, simpleAnimPack, n.loco, {}, safeDt);
-      n.activeClip = n.localSpeed > 2.2 ? 'run' : (n.localSpeed > 0.2 ? 'walk' : 'idle');
+      n.simplePose = evaluateSimpleRigFromPack(n.animState, simpleAnimPack, n.loco, {
+        speed: n.localSpeed,
+        blocking: contextualGuard,
+        greeting: contextualWave,
+        actionClip: n.reactionClip,
+        actionPhase,
+      }, safeDt);
+      n.activeClip = n.reactionClip || (contextualGuard ? 'block' : (n.localSpeed > 2.2 ? 'run' : (n.localSpeed > 0.2 ? 'walk' : 'idle')));
     }
   }
 }
