@@ -103,13 +103,18 @@ void main() {
 
   float ndl = max(dot(n, sunDir), 0.0);
   float shadow = calcShadow(v_light_pos, n, sunDir);
+  vec3 viewDir = normalize(u_cam_pos - v_world_pos);
+  float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 2.8);
   vec3 hemi = mix(vec3(0.32, 0.27, 0.23), vec3(0.56, 0.64, 0.76), n.y * 0.5 + 0.5);
   float ao = mix(0.84, 1.0, clamp(v_world_pos.y * 1.4, 0.0, 1.0));
   vec3 sunCol = vec3(1.04, 0.94, 0.80) * ndl * mix(0.24, 1.0, shadow);
-  vec3 lit = albedo * (hemi * 0.58 * ao + sunCol * 0.84);
+  // Subtle stylized cool sky rim catches sculpted low-poly facets cleanly
+  vec3 rimLight = vec3(0.58, 0.72, 0.88) * (rim * 0.14 * (0.35 + 0.65 * max(n.y, 0.0)));
+  vec3 lit = albedo * (hemi * 0.58 * ao + sunCol * 0.84) + rimLight;
 
   if (u_highlight > 0.01) {
-    lit = mix(lit, vec3(1.0, 0.88, 0.52), u_highlight * 0.34);
+    // Crisp golden Fresnel rim highlight — preserves character colors & sculpted facets (no beige washout!)
+    lit = lit * (1.0 + 0.12 * u_highlight) + vec3(1.0, 0.84, 0.42) * (rim * 0.48 * u_highlight);
   }
 
   float dist = length(u_cam_pos - v_world_pos);

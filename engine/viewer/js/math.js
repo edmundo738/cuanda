@@ -63,6 +63,10 @@ export const mat4 = {
   rotateX(rad) {
     const m = mat4.identity(), c = Math.cos(rad), s = Math.sin(rad);
     m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m;
+  },
+  rotateZ(rad) {
+    const m = mat4.identity(), c = Math.cos(rad), s = Math.sin(rad);
+    m[0] = c; m[1] = s; m[4] = -s; m[5] = c; return m;
   }
 };
 
