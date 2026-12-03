@@ -1,7 +1,9 @@
-import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.7';
-import { SHADOW_VS, SHADOW_FS, MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.7';
-import { createRadioController } from '/js/audio.js?v=3.7';
-import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=3.7';
+import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.8';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.8';
+import { createRadioController } from '/js/audio.js?v=3.8';
+import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=3.8';
+import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=3.8';
+import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMatrices } from '/js/character_animator.js?v=3.8';
 
 (() => {
   'use strict';
@@ -46,15 +48,22 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
                    gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
   const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
 
-  let shadowProg, mainProg;
+  let shadowProg, mainProg, skinShadowProg, skinMainProg;
   try {
-    shadowProg = linkProgram(gl, SHADOW_VS, SHADOW_FS);
-    mainProg   = linkProgram(gl, MAIN_VS, MAIN_FS);
+    shadowProg     = linkProgram(gl, SHADOW_VS, SHADOW_FS);
+    mainProg       = linkProgram(gl, MAIN_VS, MAIN_FS);
+    skinShadowProg = linkProgram(gl, SKIN_SHADOW_VS, SHADOW_FS);
+    skinMainProg   = linkProgram(gl, SKIN_MAIN_VS, MAIN_FS);
   } catch (err) {
     showFatalError(err.message || String(err));
     return;
   }
   const sLoc = { lightVP: gl.getUniformLocation(shadowProg, 'u_light_vp'), model: gl.getUniformLocation(shadowProg, 'u_model') };
+  const ssLoc = {
+    lightVP: gl.getUniformLocation(skinShadowProg, 'u_light_vp'),
+    model:   gl.getUniformLocation(skinShadowProg, 'u_model'),
+    bones:   gl.getUniformLocation(skinShadowProg, 'u_bones[0]'),
+  };
   const mLoc = {
     vp: gl.getUniformLocation(mainProg, 'u_vp'),
     model: gl.getUniformLocation(mainProg, 'u_model'),
@@ -71,6 +80,29 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
     tex: gl.getUniformLocation(mainProg, 'u_tex'),
     shadowMap: gl.getUniformLocation(mainProg, 'u_shadow_map'),
   };
+  const smLoc = {
+    vp: gl.getUniformLocation(skinMainProg, 'u_vp'),
+    model: gl.getUniformLocation(skinMainProg, 'u_model'),
+    lightVP: gl.getUniformLocation(skinMainProg, 'u_light_vp'),
+    bones: gl.getUniformLocation(skinMainProg, 'u_bones[0]'),
+    tint: gl.getUniformLocation(skinMainProg, 'u_tint'),
+    camPos: gl.getUniformLocation(skinMainProg, 'u_cam_pos'),
+    highlight: gl.getUniformLocation(skinMainProg, 'u_highlight'),
+    psxMode: gl.getUniformLocation(skinMainProg, 'u_psx_mode'),
+    useTex: gl.getUniformLocation(skinMainProg, 'u_use_tex'),
+    hasShadow: gl.getUniformLocation(skinMainProg, 'u_has_shadow'),
+    tex: gl.getUniformLocation(skinMainProg, 'u_tex'),
+    shadowMap: gl.getUniformLocation(skinMainProg, 'u_shadow_map'),
+  };
+
+  // Hardware-skinned rigged GLB characters (mapped by NPC id: 2 = Ana)
+  const riggedNpcModels = {};
+  loadRiggedGLB(gl, '/api/studio/model/ana_rigged.glb?v=3.8')
+    .then((model) => {
+      riggedNpcModels[2] = model;
+      console.log(`[CUANDA] Rigged GLB loaded for Ana: ${model.vertCount} verts, ${model.indexCount / 3} tris, ${model.joints.length} bones`);
+    })
+    .catch((err) => console.warn('[CUANDA] Fallback procedural rig for Ana:', err.message));
 
   // ---------- 2048x2048 Depth Shadow Map ----------
   const SHADOW_RES = 2048;
@@ -921,7 +953,64 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
     return npc.meshInst;
   }
 
-  function updateNpcSkin(npc) {
+  let curEyePos = [0, 1.62, 0];
+
+  function updateNpcSkin(npc, dt = 0.016) {
+    // 1. Hardware-skinned 19-bone GLB character path (e.g. Ana — ana_rigged.glb)
+    const rigModel = riggedNpcModels[npc.id];
+    if (rigModel) {
+      const spd = Math.hypot(npc.vx || 0, npc.vz || 0);
+      const sitting = Boolean(npc.seated && !npc.lying);
+      const holding = Boolean(npc.heldEntityId);
+      const interacting = (npc.reachTimer || 0) > 0.05;
+      const talking = (npc.state === 'socializing' || npc.state === 'react_player');
+
+      // Gaze look-at: naturally turns head toward player when within 6m and mostly in front
+      const dxP = player.x - npc.x;
+      const dzP = player.z - npc.z;
+      const distP = Math.hypot(dxP, dzP);
+      let lookYaw = 0, lookPitch = 0;
+      if (distP > 0.25 && distP < 6.0 && !npc.lying) {
+        const worldAngleToPlayer = Math.atan2(dxP, -dzP);
+        let relYaw = worldAngleToPlayer - npc.yaw;
+        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+        if (Math.abs(relYaw) < 1.35) {
+          // Local rotateY(+yaw) turns -Z toward -X (NPC's right), while +relYaw is +X (NPC's left), so invert sign
+          lookYaw = Math.max(-0.72, Math.min(0.72, -relYaw * 0.78));
+          const dyEye = (player.y + player.eyeSmoothY) - (npc.y + 1.34);
+          lookPitch = Math.max(-0.32, Math.min(0.32, Math.atan2(dyEye, distP) * 0.65));
+        }
+      }
+
+      // Trigger expressive wave when greeting / reacting closely to player while standing
+      const greeting = talking && !sitting && !npc.lying && !holding && distP < 5.5;
+      const target = evaluateNaturalTargetPose({
+        speed: spd,
+        walkPhase: npc.walkPhase || 0,
+        time: npc.idlePhase || 0,
+        sitting,
+        lying: Boolean(npc.lying),
+        greeting,
+        carrying: holding,
+        interacting,
+        lookYaw,
+        lookPitch,
+      });
+
+      if (!npc.rigPose) {
+        npc.rigPose = createZeroPose();
+        Object.assign(npc.rigPose, target);
+      } else {
+        blendPose(npc.rigPose, target, dt, 10.5);
+      }
+      const res = computeRigSkinMatrices(rigModel.joints, npc.rigPose);
+      npc.rigSkinFlat = res.skinFlat;
+      npc.rigWorldMats = res.worldMats;
+      return;
+    }
+
+    // 2. Fallback single-mesh procedural rig (Mateus, Kito, or before GLB completes fetch)
     const inst = ensureNpcSkinInstance(npc);
     const spd = Math.hypot(npc.vx || 0, npc.vz || 0);
     const speedNorm = Math.min(1, spd / 1.55);
@@ -986,7 +1075,6 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
   }
 
   function renderNpc(npc) {
-    const inst = ensureNpcSkinInstance(npc);
     const hl = (npc.id === player.focusNpcId) ? 1.0 : 0.0;
     const isFemale = (npc.id === 2);
 
@@ -1000,6 +1088,49 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
       root = mat4.mul(root, mat4.rotateX(Math.PI * 0.5));
       root = mat4.mul(root, mat4.translate(0, -0.92, 0));
     }
+
+    // 1. Hardware-skinned 19-bone GLB character rendering (e.g. Ana — ana_rigged.glb)
+    const rigModel = riggedNpcModels[npc.id];
+    if (rigModel && npc.rigSkinFlat) {
+      if (activePass === 'shadow') {
+        gl.useProgram(skinShadowProg);
+        gl.uniformMatrix4fv(ssLoc.lightVP, false, curLightVP);
+        gl.uniformMatrix4fv(ssLoc.model, false, root);
+        gl.uniformMatrix4fv(ssLoc.bones, false, npc.rigSkinFlat);
+        gl.bindVertexArray(rigModel.vao);
+        gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
+        gl.useProgram(shadowProg);
+        return;
+      }
+
+      gl.useProgram(skinMainProg);
+      gl.uniformMatrix4fv(smLoc.vp, false, curVP);
+      gl.uniformMatrix4fv(smLoc.lightVP, false, curLightVP);
+      gl.uniformMatrix4fv(smLoc.model, false, root);
+      gl.uniformMatrix4fv(smLoc.bones, false, npc.rigSkinFlat);
+      gl.uniform3fv(smLoc.camPos, curEyePos);
+      gl.uniform3f(smLoc.tint, 1.0, 1.0, 1.0);
+      gl.uniform1f(smLoc.highlight, hl);
+      gl.uniform1i(smLoc.psxMode, psxMode ? 1 : 0);
+      gl.uniform1i(smLoc.hasShadow, shadowOK ? 1 : 0);
+      gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
+      gl.uniform1i(smLoc.tex, 0);
+      gl.uniform1i(smLoc.shadowMap, 1);
+      if (rigModel.tex) {
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, rigModel.tex);
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+
+      gl.bindVertexArray(rigModel.vao);
+      gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
+      gl.useProgram(mainProg);
+      return;
+    }
+
+    // 2. Fallback procedural single-mesh skinned character
+    const inst = ensureNpcSkinInstance(npc);
 
     if (activePass === 'shadow') {
       gl.uniformMatrix4fv(sLoc.model, false, root);
@@ -1186,7 +1317,7 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
       physAcc -= FIXED_DT;
     }
     stepNpcs(dt);
-    for (const n of npcs) updateNpcSkin(n);
+    for (const n of npcs) updateNpcSkin(n, dt);
     syncBackend(dt, sprint);
 
     const lightView = mat4.lookAt([15, 25, 13], [0, 0, -2], [0, 1, 0]);
@@ -1215,6 +1346,7 @@ import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const eye = [player.x, player.y + player.eyeSmoothY + player.stepSmooth, player.z];
+    curEyePos = eye;
     const cp = Math.cos(player.pitch);
     const target = [eye[0] + Math.sin(player.yaw) * cp, eye[1] + Math.sin(player.pitch), eye[2] - Math.cos(player.yaw) * cp];
     const proj = mat4.perspective(68 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 160);

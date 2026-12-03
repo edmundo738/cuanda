@@ -6,9 +6,53 @@ uniform mat4 u_light_vp;
 uniform mat4 u_model;
 void main() { gl_Position = u_light_vp * u_model * vec4(a_pos, 1.0); }`;
 
+export const SKIN_SHADOW_VS = `#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=3) in vec4 a_joints;
+layout(location=4) in vec4 a_weights;
+uniform mat4 u_light_vp;
+uniform mat4 u_model;
+uniform mat4 u_bones[19];
+void main() {
+  mat4 sm = a_weights.x * u_bones[int(a_joints.x + 0.5)]
+          + a_weights.y * u_bones[int(a_joints.y + 0.5)]
+          + a_weights.z * u_bones[int(a_joints.z + 0.5)]
+          + a_weights.w * u_bones[int(a_joints.w + 0.5)];
+  gl_Position = u_light_vp * u_model * (sm * vec4(a_pos, 1.0));
+}`;
+
 export const SHADOW_FS = `#version 300 es
 precision mediump float;
 void main() {}`;
+
+export const SKIN_MAIN_VS = `#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec2 a_uv;
+layout(location=3) in vec4 a_joints;
+layout(location=4) in vec4 a_weights;
+uniform mat4 u_vp;
+uniform mat4 u_model;
+uniform mat4 u_light_vp;
+uniform mat4 u_bones[19];
+out vec3 v_world_pos;
+out vec3 v_world_norm;
+out vec2 v_uv;
+out vec4 v_light_pos;
+void main() {
+  mat4 sm = a_weights.x * u_bones[int(a_joints.x + 0.5)]
+          + a_weights.y * u_bones[int(a_joints.y + 0.5)]
+          + a_weights.z * u_bones[int(a_joints.z + 0.5)]
+          + a_weights.w * u_bones[int(a_joints.w + 0.5)];
+  vec4 sp = sm * vec4(a_pos, 1.0);
+  vec3 sn = normalize(mat3(sm) * a_norm);
+  vec4 wp = u_model * sp;
+  v_world_pos = wp.xyz;
+  v_world_norm = normalize(mat3(u_model) * sn);
+  v_light_pos = u_light_vp * wp;
+  v_uv = a_uv;
+  gl_Position = u_vp * wp;
+}`;
 
 export const MAIN_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
