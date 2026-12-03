@@ -38,7 +38,7 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=5.2';
+} from '/js/player_controller.js?v=5.4';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
@@ -47,8 +47,20 @@ import {
 } from '/js/facility_npcs.js?v=5.2';
 import { initDeveloperMenu } from '/js/dev_menu.js?v=5.3';
 import { WorldClock } from '/js/world_clock.js?v=5.3';
-import { CuandaObservability } from '/js/observability.js?v=5.3';
+import { CuandaObservability } from '/js/observability.js?v=5.4';
 import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
+import {
+  isEntityCarryable,
+  isDirectPickupEntity,
+  computeEntityCarryTransform,
+  computePlacementSpot,
+  stepThrownEntities,
+  findBestWorldEntityTarget,
+  formatEntityPrompt,
+  formatHeldEntityPrompt,
+  useHeldWorldEntity,
+  canNpcVisuallyHoldEntity,
+} from '/js/carry_system.js?v=5.4';
 
 (() => {
   'use strict';
@@ -480,7 +492,105 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
     return false;
   }
 
-  function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed) {
+  const thrownEntities = [];
+  let carrySyncAccum = 0;
+
+  function pickupWorldEntity(ent) {
+    if (!ent || !isEntityCarryable(ent)) return false;
+    if (ent.carrier_actor_id && ent.carrier_actor_id !== 'player_001') {
+      player.lastEvent = `${ent.name} está atualmente na mão de outro morador.`;
+      return false;
+    }
+    // Check furniture slot occupancy before picking up a Chair/Bed
+    if (ent.kind === 6 || ent.kind === 7) {
+      const wo = (serverState && serverState.world_objects || []).find((o) => o.entity_id === ent.entity_id);
+      if (wo && wo.slot_status === 'OCCUPIED' && wo.occupied_by && wo.occupied_by !== 'player_001') {
+        player.lastEvent = `${ent.name} está ocupado por ${wo.occupied_by}!`;
+        return false;
+      }
+    }
+    // Remember original solid state so furniture does not block Ana while carried, then restore on drop
+    if (ent._origSolid === undefined) ent._origSolid = Boolean(ent.solid);
+    ent.solid = false;
+    ent.carrier_actor_id = 'player_001';
+    ent._lastVisualCarrier = 'player_001';
+    ent.targetPos = null;
+    ent.targetRotY = undefined;
+    player.heldEntity = ent;
+
+    const tf = computeEntityCarryTransform(ent, player);
+    ent.pos[0] = tf.x; ent.pos[1] = tf.y; ent.pos[2] = tf.z;
+    ent.rotation_y = tf.rotation_y;
+
+    triggerPlayerAction(player, 'pickup', anaAnimPack, {
+      duration: 0.42,
+      eventText: `Ana pegou ${ent.name} na mão! [E] Usar · [G] Pousar · [Q] Atirar`,
+    });
+
+    if (typeof cors !== 'undefined' && cors) {
+      cors.recordEvent({
+        event_type: 'PLAYER_PICKUP',
+        severity: 'info',
+        entity_id: 'player_ana',
+        subsystem: 'player',
+        position: [player.x, player.y, player.z],
+        related_entity_ids: [ent.entity_id || ent.name],
+        event_data: { object_name: ent.name, entity_id: ent.entity_id || '', kind: ent.kind },
+      });
+    }
+
+    fetch('/api/sim/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'pickup_object', entity_id: ent.entity_id || '', id: ent.id }),
+    }).then((r) => r.json()).then((res) => {
+      if (res && res.ok === false && res.code === 'HELD_BY_NPC' && player.heldEntity === ent) {
+        ent.solid = ent._origSolid;
+        player.heldEntity = null;
+        player.lastEvent = res.message || `${ent.name} já está com outro morador.`;
+      }
+    }).catch(() => {});
+    return true;
+  }
+
+  function dropHeldWorldEntity() {
+    if (!player.heldEntity) return false;
+    const ent = player.heldEntity;
+    const spot = computePlacementSpot(ent, player, sceneData);
+    ent.pos[0] = spot.x; ent.pos[1] = spot.y; ent.pos[2] = spot.z;
+    ent.rotation_y = spot.rotation_y;
+    ent.targetPos = [spot.x, spot.y, spot.z];
+    ent.targetRotY = spot.rotation_y;
+    ent.carrier_actor_id = '';
+    ent._lastVisualCarrier = '';
+    if (ent._origSolid !== undefined) ent.solid = ent._origSolid;
+    player.heldEntity = null;
+    player.lastEvent = `Pousaste ${ent.name} suavemente (${spot.y > 0.2 ? 'na superfície' : 'no chão'}).`;
+
+    if (typeof cors !== 'undefined' && cors) {
+      cors.recordEvent({
+        event_type: 'PLAYER_DROP',
+        severity: 'info',
+        entity_id: 'player_ana',
+        subsystem: 'player',
+        position: [player.x, player.y, player.z],
+        related_entity_ids: [ent.entity_id || ent.name],
+        event_data: { object_name: ent.name, method: 'place', placed_at: [spot.x, spot.y, spot.z] },
+      });
+    }
+
+    fetch('/api/sim/action', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'drop_object',
+        entity_id: ent.entity_id || '',
+        id: ent.id,
+        x: spot.x, y: spot.y, z: spot.z, rotation_y: spot.rotation_y,
+      }),
+    }).catch(() => {});
+    return true;
+  }
+
+  function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed, grabPressed = false) {
     if (!sceneData) return;
 
     // Smooth hinge animations for Door (kind=2) and Chest lid (kind=8)
@@ -681,12 +791,12 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
     separateFromList(npcs);
     separateFromList(facilityNpcs);
 
-    // Interaction proximity + raycast (held prop Drop, dynamic Props PickUp, Gallery Dolls Pause/Play, Furniture, NPCs!)
+    // Interaction proximity + raycast (held prop/entity Use/Drop, dynamic Props PickUp, World Entity Carry, Gallery, Furniture, NPCs!)
     player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0; player.focusLabel = '';
 
     if (player.heldProp) {
-      player.focusLabel = `A carregar ${player.heldProp.name} — [E: Largar] · [Q / Botão Dir.: Atirar]`;
-      if (interactPressed) {
+      player.focusLabel = `Na mão: ${player.heldProp.name} — [E / G: Largar] · [Q / Botão Dir.: Atirar]`;
+      if (interactPressed || grabPressed) {
         const pr = player.heldProp;
         pr.heldBy = null;
         const sf = Math.sin(player.yaw), cf = -Math.cos(player.yaw);
@@ -694,6 +804,44 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
         player.heldProp = null;
         player.lastEvent = `Largaste ${pr.name} fisicamente no chão.`;
         return;
+      }
+    } else if (player.heldEntity) {
+      const held = player.heldEntity;
+      player.focusId = held.id;
+      player.focusLabel = formatHeldEntityPrompt(held);
+      if (grabPressed) {
+        dropHeldWorldEntity();
+        return;
+      }
+      if (interactPressed) {
+        const useRes = useHeldWorldEntity(held, player, sceneData);
+        if (useRes.shouldDrop) {
+          dropHeldWorldEntity();
+          return;
+        }
+        if (useRes.handled) {
+          if (useRes.message) player.lastEvent = useRes.message;
+          if (useRes.toggledEntity) {
+            const te = useRes.toggledEntity;
+            if (te.kind === 9) setRadioAudio(te.state_open);
+            fetch('/api/sim/action', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'toggle_object', entity_id: te.entity_id || '', open: te.state_open }),
+            }).catch(() => {});
+          }
+          if (typeof cors !== 'undefined' && cors) {
+            cors.recordEvent({
+              event_type: 'PLAYER_USE_HELD',
+              severity: 'info',
+              entity_id: 'player_ana',
+              subsystem: 'player',
+              position: [player.x, player.y, player.z],
+              related_entity_ids: [held.entity_id || held.name],
+              event_data: { object_name: held.name, detail: useRes.message || 'used' },
+            });
+          }
+          return;
+        }
       }
     } else {
       // 1. Check nearby grabbable dynamic physics props (Zone E + Dev spawned)
@@ -719,11 +867,11 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
 
       if (nearProp) {
         player.focusPropId = nearProp.id;
-        player.focusLabel = `${nearProp.name} [E: Pegar com a mão]`;
-        if (interactPressed) {
+        player.focusLabel = `${nearProp.name} [E / G: Pegar com a mão]`;
+        if (interactPressed || grabPressed) {
           nearProp.heldBy = 'player';
           player.heldProp = nearProp;
-          triggerPlayerAction(player, 'pickup', anaAnimPack, { duration: 0.45, eventText: `Ana pegou ${nearProp.name} na mão direita! [Q] Atirar · [E] Largar` });
+          triggerPlayerAction(player, 'pickup', anaAnimPack, { duration: 0.45, eventText: `Ana pegou ${nearProp.name} na mão direita! [Q] Atirar · [E/G] Largar` });
           return;
         }
       } else if (nearDoll) {
@@ -761,122 +909,116 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
       }
     }
 
-    // Standard Test Grounds raycast (Doors, Chairs, Bed, Chest, Radio, C++20 NPCs)
-    const ex = player.x, ey = player.y + player.eyeSmoothY + player.stepSmooth, ez = player.z;
-    const cp = Math.cos(player.camPitch);
-    const ldx = Math.sin(player.camYaw) * cp, ldy = Math.sin(player.camPitch), ldz = -Math.cos(player.camYaw) * cp;
+    // Standard Test Grounds raycast + forgiving proximity cone (Nsambo props, Radio, Doors, Chairs, Bed, Chest, Movable Furniture, NPCs!)
+    if (!player.heldProp && !player.heldEntity && !player.focusLabel) {
+      const ex = player.x, ey = player.y + player.eyeSmoothY + player.stepSmooth, ez = player.z;
+      const cp = Math.cos(player.camPitch);
+      const ldx = Math.sin(player.camYaw) * cp, ldy = Math.sin(player.camPitch), ldz = -Math.cos(player.camYaw) * cp;
 
-    let bestT = PHYS.INTERACT_RANGE, bestEnt = null, bestNpc = null;
-    for (const e of sceneData.entities) {
-      if (!e.interactable || e.interact_type) continue;
-      const b = entityAABB(e);
-      const pad = [b[0]-0.08, b[1]-0.08, b[2]-0.08, b[3]+0.08, b[4]+0.08, b[5]+0.08];
-      const t = rayAABB(ex, ey, ez, ldx, ldy, ldz, pad);
-      if (t >= 0 && t < bestT) { bestT = t; bestEnt = e; bestNpc = null; }
-    }
-    for (const npc of npcs) {
-      const nb = [npc.x - 0.36, npc.y, npc.z - 0.36, npc.x + 0.36, npc.y + 1.75, npc.z + 0.36];
-      const t = rayAABB(ex, ey, ez, ldx, ldy, ldz, nb);
-      if (t >= 0 && t < bestT) { bestT = t; bestNpc = npc; bestEnt = null; }
-    }
-
-    if (bestNpc && !player.focusLabel) {
-      player.focusId = 0; player.focusNpcId = bestNpc.id;
-      player.focusLabel = `${bestNpc.name} (${bestNpc.role}) [E: Conversar]`;
-      if (interactPressed) {
-        bestNpc.state = 'react_player';
-        bestNpc.stateTimer = 5.5;
-        const replies = [
-          `"Olá kamba! Tudo firme aqui no Test Grounds de Cúanda?"`,
-          `"Experimenta sentar nas cadeiras, ligar o rádio ou examinar a lanterna do Nsambo na mesa!"`,
-          `"A rampa inclinada ali ao lado ficou super suave de subir!"`,
-        ];
-        bestNpc.speech = replies[(bestNpc.id + Math.floor(performance.now() / 1000)) % replies.length];
-        player.lastEvent = `${bestNpc.name}: ${bestNpc.speech}`;
+      const bestEnt = findBestWorldEntityTarget(player, sceneData, PHYS.INTERACT_RANGE);
+      let bestNpcT = PHYS.INTERACT_RANGE, bestNpc = null;
+      for (const npc of npcs) {
+        const nb = [npc.x - 0.36, npc.y, npc.z - 0.36, npc.x + 0.36, npc.y + 1.75, npc.z + 0.36];
+        const t = rayAABB(ex, ey, ez, ldx, ldy, ldz, nb);
+        if (t >= 0 && t < bestNpcT) { bestNpcT = t; bestNpc = npc; }
       }
-    } else if (bestEnt) {
-      player.focusId = bestEnt.id; player.focusNpcId = 0;
-      if (bestEnt.kind === 2) player.focusLabel = `${bestEnt.name} ${bestEnt.state_open ? '[E: Fechar]' : '[E: Abrir]'}`;
-      else if (bestEnt.kind === 6) player.focusLabel = `${bestEnt.name} [E: Sentar]`;
-      else if (bestEnt.kind === 7) player.focusLabel = `${bestEnt.name} [E: Deitar / Descansar]`;
-      else if (bestEnt.kind === 8) player.focusLabel = `${bestEnt.name} ${bestEnt.state_open ? '[E: Fechar baú]' : '[E: Abrir baú]'}`;
-      else if (bestEnt.kind === 9) player.focusLabel = `${bestEnt.name} ${bestEnt.state_open ? '[E: Desligar rádio]' : '[E: Ligar rádio]'}`;
-      else player.focusLabel = `${bestEnt.name} [E: Examinar]`;
 
-      if (interactPressed) {
-        if (bestEnt.kind === 2) {
-          bestEnt.state_open = !bestEnt.state_open;
-          player.lastEvent = `${bestEnt.name} ${bestEnt.state_open ? 'aberta' : 'fechada'}.`;
-          fetch('/api/sim/action', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
-          }).catch(() => {});
-        } else if (bestEnt.kind === 6) {
-          const wo = (serverState && serverState.world_objects || []).find((o) => o.entity_id === bestEnt.entity_id);
-          if (wo && wo.slot_status === 'OCCUPIED' && wo.occupied_by && wo.occupied_by !== 'player_001') {
-            player.lastEvent = `${bestEnt.name} já está ocupada por ${wo.occupied_by}!`;
-          } else {
-            player.exitStandPos = [player.x, player.y, player.z];
-            player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1]; player.z = bestEnt.pos[2];
-            player.vx = player.vy = player.vz = 0; player.yaw = bestEnt.rotation_y || 0;
-            player.posture = 'sitting'; player.activeFurnitureId = bestEnt.id;
-            player.lastEvent = `Sentado em ${bestEnt.name} (E ou WASD para levantar).`;
-            fetch('/api/sim/action', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ type: 'claim_slot', entity_id: bestEnt.entity_id || '' })
-            }).catch(() => {});
-          }
-        } else if (bestEnt.kind === 7) {
-          const wo = (serverState && serverState.world_objects || []).find((o) => o.entity_id === bestEnt.entity_id);
-          if (wo && wo.slot_status === 'OCCUPIED' && wo.occupied_by && wo.occupied_by !== 'player_001') {
-            player.lastEvent = `${bestEnt.name} já está ocupada por ${wo.occupied_by}!`;
-          } else {
-            player.exitStandPos = [player.x, player.y, player.z];
-            // Place cleanly on top of the mattress (y = pos[1] + 0.50m) & align head on pillow (-Z), feet toward +Z!
-            player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1] + 0.50; player.z = bestEnt.pos[2];
-            player.vx = player.vy = player.vz = 0;
-            player.yaw = (bestEnt.size[0] > bestEnt.size[2])
-              ? (bestEnt.rotation_y || 0) + Math.PI * 0.5
-              : (bestEnt.rotation_y || 0) + Math.PI;
-            player.posture = 'lying'; player.activeFurnitureId = bestEnt.id;
-            player.lastEvent = `Deitada em ${bestEnt.name} — a recuperar energia...`;
-            fetch('/api/sim/action', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ type: 'claim_slot', entity_id: bestEnt.entity_id || '' })
-            }).catch(() => {});
-          }
-        } else if (bestEnt.kind === 8) {
-          bestEnt.state_open = !bestEnt.state_open;
-          if (bestEnt.state_open && !bestEnt.looted) {
-            bestEnt.looted = true;
-            pendingBonusKz += 1500;
-            player.lastEvent = bestEnt.interact_text || 'Baú aberto (+1 500 Kz)!';
-          } else {
-            player.lastEvent = bestEnt.state_open ? 'Baú aberto.' : 'Baú fechado.';
-          }
-          fetch('/api/sim/action', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
-          }).catch(() => {});
-        } else if (bestEnt.kind === 9) {
-          bestEnt.state_open = !bestEnt.state_open;
-          setRadioAudio(bestEnt.state_open);
-          player.lastEvent = bestEnt.state_open
-            ? 'Rádio Cúanda FM 98.4 ligado (áudio espacial ativo)!'
-            : 'Rádio desligado.';
-          fetch('/api/sim/action', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
-          }).catch(() => {});
-        } else {
-          player.lastEvent = bestEnt.interact_text || `Examinou ${bestEnt.name}.`;
+      if (bestNpc && !bestEnt) {
+        player.focusId = 0; player.focusNpcId = bestNpc.id;
+        player.focusLabel = `${bestNpc.name} (${bestNpc.role}) [E: Conversar]`;
+        if (interactPressed) {
+          bestNpc.state = 'react_player';
+          bestNpc.stateTimer = 5.5;
+          const replies = [
+            `"Olá kamba! Tudo firme aqui no Test Grounds de Cúanda?"`,
+            `"Experimenta pegar a carta, a lanterna ou o rádio na mão com [E] ou [G]!"`,
+            `"A rampa inclinada ali ao lado ficou super suave de subir!"`,
+          ];
+          bestNpc.speech = replies[(bestNpc.id + Math.floor(performance.now() / 1000)) % replies.length];
+          player.lastEvent = `${bestNpc.name}: ${bestNpc.speech}`;
         }
+      } else if (bestEnt) {
+        player.focusId = bestEnt.id; player.focusNpcId = 0;
+        player.focusLabel = formatEntityPrompt(bestEnt);
+
+        if (grabPressed && isEntityCarryable(bestEnt)) {
+          pickupWorldEntity(bestEnt);
+        } else if (interactPressed) {
+          if (isDirectPickupEntity(bestEnt)) {
+            pickupWorldEntity(bestEnt);
+          } else if (bestEnt.kind === 2) {
+            bestEnt.state_open = !bestEnt.state_open;
+            player.lastEvent = `${bestEnt.name} ${bestEnt.state_open ? 'aberta' : 'fechada'}.`;
+            fetch('/api/sim/action', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
+            }).catch(() => {});
+          } else if (bestEnt.kind === 6) {
+            const wo = (serverState && serverState.world_objects || []).find((o) => o.entity_id === bestEnt.entity_id);
+            if (wo && wo.slot_status === 'OCCUPIED' && wo.occupied_by && wo.occupied_by !== 'player_001') {
+              player.lastEvent = `${bestEnt.name} já está ocupada por ${wo.occupied_by}!`;
+            } else {
+              player.exitStandPos = [player.x, player.y, player.z];
+              player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1]; player.z = bestEnt.pos[2];
+              player.vx = player.vy = player.vz = 0; player.yaw = bestEnt.rotation_y || 0;
+              player.posture = 'sitting'; player.activeFurnitureId = bestEnt.id;
+              player.lastEvent = `Sentado em ${bestEnt.name} (E ou WASD para levantar).`;
+              fetch('/api/sim/action', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: 'claim_slot', entity_id: bestEnt.entity_id || '' })
+              }).catch(() => {});
+            }
+          } else if (bestEnt.kind === 7) {
+            const wo = (serverState && serverState.world_objects || []).find((o) => o.entity_id === bestEnt.entity_id);
+            if (wo && wo.slot_status === 'OCCUPIED' && wo.occupied_by && wo.occupied_by !== 'player_001') {
+              player.lastEvent = `${bestEnt.name} já está ocupada por ${wo.occupied_by}!`;
+            } else {
+              player.exitStandPos = [player.x, player.y, player.z];
+              player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1] + 0.50; player.z = bestEnt.pos[2];
+              player.vx = player.vy = player.vz = 0;
+              player.yaw = (bestEnt.size[0] > bestEnt.size[2])
+                ? (bestEnt.rotation_y || 0) + Math.PI * 0.5
+                : (bestEnt.rotation_y || 0) + Math.PI;
+              player.posture = 'lying'; player.activeFurnitureId = bestEnt.id;
+              player.lastEvent = `Deitada em ${bestEnt.name} — a recuperar energia...`;
+              fetch('/api/sim/action', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ type: 'claim_slot', entity_id: bestEnt.entity_id || '' })
+              }).catch(() => {});
+            }
+          } else if (bestEnt.kind === 8) {
+            bestEnt.state_open = !bestEnt.state_open;
+            if (bestEnt.state_open && !bestEnt.looted) {
+              bestEnt.looted = true;
+              pendingBonusKz += 1500;
+              player.lastEvent = bestEnt.interact_text || 'Baú aberto (+1 500 Kz)!';
+            } else {
+              player.lastEvent = bestEnt.state_open ? 'Baú aberto.' : 'Baú fechado.';
+            }
+            fetch('/api/sim/action', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
+            }).catch(() => {});
+          } else if (bestEnt.kind === 9) {
+            bestEnt.state_open = !bestEnt.state_open;
+            setRadioAudio(bestEnt.state_open);
+            player.lastEvent = bestEnt.state_open
+              ? 'Rádio Cúanda FM 98.4 ligado (áudio espacial ativo)! [G: Pegar na mão]'
+              : 'Rádio desligado. [G: Pegar na mão]';
+            fetch('/api/sim/action', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
+            }).catch(() => {});
+          } else {
+            player.lastEvent = bestEnt.interact_text || `Examinou ${bestEnt.name}.`;
+          }
+        }
+      } else {
+        player.focusId = 0; player.focusNpcId = 0; player.focusLabel = '';
       }
-    } else {
-      player.focusId = 0; player.focusNpcId = 0; player.focusLabel = '';
     }
 
-    // Spatial volume attenuation for radio
+    // Spatial volume attenuation for radio (follows Radio_01 even when carried in Ana's hand!)
     if (radio.isPlaying() && sceneData) {
       const rad = sceneData.entities.find((e) => e.kind === 9);
       if (rad) radio.updateSpatialVolume(player.x, player.z, rad.pos[0], rad.pos[2]);
@@ -889,19 +1031,25 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
     npcs = ingestNpcServerSnapshot(npcs, srvNpcs, createLocomotionController, opts);
   }
 
-  // Sync live world object states (Radio ON/OFF, Chest/Door open, and carried Nsambo props!)
+  // Sync live world object states (Radio ON/OFF, Chest/Door open, and carried/moved portable objects!)
   function applyWorldObjects(worldObjs) {
     if (!sceneData || !Array.isArray(worldObjs)) return;
     for (const wo of worldObjs) {
       const ent = sceneData.entities.find((e) => e.id === wo.id);
       if (!ent) continue;
+      // Never let stale server snapshot yank an entity out of Ana's hand or mid-throw flight!
+      const isHeldByPlayer = (player.heldEntity === ent);
+      const isInFlight = thrownEntities.some((t) => t.entity === ent);
       if (ent.kind === 2 || ent.kind === 8 || ent.kind === 9) {
-        if (ent.kind === 9 && ent.state_open !== wo.state_open) {
+        if (!isHeldByPlayer && ent.kind === 9 && ent.state_open !== wo.state_open) {
           setRadioAudio(wo.state_open);
         }
-        ent.state_open = wo.state_open;
+        if (!isHeldByPlayer) ent.state_open = wo.state_open;
       }
-      if (wo.pos && ent.tag === 'nsambo_prop') {
+      if (isHeldByPlayer || isInFlight) continue;
+
+      const syncPos = wo.pos && (ent.tag === 'nsambo_prop' || ent.tag === 'domestic' || ent.tag === 'furniture' || Boolean(wo.carrier_actor_id));
+      if (syncPos) {
         ent.targetPos = wo.pos;
         ent.targetRotY = wo.rotation_y || 0;
         ent.carrier_actor_id = wo.carrier_actor_id || '';
@@ -910,13 +1058,42 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
   }
 
   function stepCarriedProps(dt) {
-    // Attach carried Nsambo props directly to the NPC's smooth 120Hz local hand position!
+    // 1. Attach player-held world entity directly to Ana's real rigged Right Hand bone (bone 12 = rHand)!
+    if (player.heldEntity) {
+      const ent = player.heldEntity;
+      const tf = computeEntityCarryTransform(ent, player);
+      ent.pos[0] = tf.x;
+      ent.pos[1] = tf.y;
+      ent.pos[2] = tf.z;
+      ent.rotation_y = tf.rotation_y;
+      ent.carrier_actor_id = 'player_001';
+      ent._lastVisualCarrier = 'player_001';
+
+      // Periodically push live carried position to C++20 server (~5 Hz) so NPCs sense carried Radio/props!
+      carrySyncAccum += dt;
+      if (carrySyncAccum >= 0.20) {
+        carrySyncAccum = 0;
+        fetch('/api/sim/action', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'carry_update',
+            entity_id: ent.entity_id || '',
+            id: ent.id,
+            x: tf.x, y: tf.y, z: tf.z, rotation_y: tf.rotation_y,
+          }),
+        }).catch(() => {});
+      }
+    }
+
+    // 2. Attach NPC-carried props with strict proximity guard (ZERO cross-map visual teleport!)
     if (!sceneData) return;
     const propAlpha = 1 - Math.exp(-18.0 * dt);
     for (const e of sceneData.entities) {
-      if (e.carrier_actor_id) {
+      if (e === player.heldEntity) continue;
+      if (e.carrier_actor_id && e.carrier_actor_id !== 'player_001') {
         const carrier = npcs.find((n) => n.actor_id === e.carrier_actor_id);
-        if (carrier) {
+        if (carrier && canNpcVisuallyHoldEntity(e, carrier, 2.6)) {
+          e._lastVisualCarrier = carrier.actor_id;
           const sinY = Math.sin(carrier.yaw), cosY = Math.cos(carrier.yaw);
           let tx, ty, tz;
           // Use true right-hand bone socket (bone 12 = rHand) when rigged character world matrices are available!
@@ -940,6 +1117,8 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
           e.rotation_y = -carrier.yaw;
           continue;
         }
+      } else {
+        e._lastVisualCarrier = '';
       }
       if (e.targetPos) {
         e.pos[0] += (e.targetPos[0] - e.pos[0]) * propAlpha;
@@ -1456,22 +1635,54 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
 
   // ---------- Input ----------
   const keys = new Set();
-  let queuedJump = false, queuedInteract = false;
+  let queuedJump = false, queuedInteract = false, queuedGrab = false;
 
   function performPlayerThrow() {
-    if (!player.heldProp) return false;
-    const pr = player.heldProp;
-    pr.heldBy = null;
     const cp = Math.cos(player.camPitch);
     const fx = Math.sin(player.camYaw) * cp;
     const fy = Math.sin(player.camPitch);
     const fz = -Math.cos(player.camYaw) * cp;
-    pr.vx = fx * 9.8;
-    pr.vy = Math.max(2.6, fy * 7.5 + 3.6);
-    pr.vz = fz * 9.8;
-    player.heldProp = null;
-    triggerPlayerAction(player, 'throw', anaAnimPack, { duration: 0.55, eventText: `Ana lançou ${pr.name} fisicamente!` });
-    return true;
+
+    if (player.heldProp) {
+      const pr = player.heldProp;
+      pr.heldBy = null;
+      pr.vx = fx * 9.8;
+      pr.vy = Math.max(2.6, fy * 7.5 + 3.6);
+      pr.vz = fz * 9.8;
+      player.heldProp = null;
+      triggerPlayerAction(player, 'throw', anaAnimPack, { duration: 0.55, eventText: `Ana lançou ${pr.name} fisicamente!` });
+      return true;
+    }
+
+    if (player.heldEntity) {
+      const ent = player.heldEntity;
+      ent.carrier_actor_id = '';
+      ent._lastVisualCarrier = '';
+      player.heldEntity = null;
+      thrownEntities.push({
+        entity: ent,
+        vx: fx * 6.8,
+        vy: Math.max(2.2, fy * 5.2 + 2.8),
+        vz: fz * 6.8,
+        spin: 3.2,
+        restoreSolid: Boolean(ent._origSolid),
+      });
+      triggerPlayerAction(player, 'throw', anaAnimPack, { duration: 0.55, eventText: `Ana lançou ${ent.name}!` });
+      if (typeof cors !== 'undefined' && cors) {
+        cors.recordEvent({
+          event_type: 'PLAYER_DROP',
+          severity: 'info',
+          entity_id: 'player_ana',
+          subsystem: 'player',
+          position: [player.x, player.y, player.z],
+          related_entity_ids: [ent.entity_id || ent.name],
+          event_data: { object_name: ent.name, method: 'throw' },
+        });
+      }
+      return true;
+    }
+
+    return false;
   }
 
   function handleMeleeHitCheck(attackClip) {
@@ -1518,7 +1729,7 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
     if (pointerLocked) {
       if (e.button === 0) performPlayerPunch();
       else if (e.button === 2) {
-        if (player.heldProp) performPlayerThrow();
+        if (player.heldProp || player.heldEntity) performPlayerThrow();
         else player.blocking = true;
       }
     } else if (!devMenu || !devMenu.isOpen()) {
@@ -1575,6 +1786,7 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
         x: Number(player.x.toFixed(3)), y: Number(player.y.toFixed(3)), z: Number(player.z.toFixed(3)),
         yaw: Number(player.yaw.toFixed(3)), posture: player.posture, camMode: player.camMode,
         clip: player.activeClip || 'UNKNOWN',
+        held: player.heldEntity ? player.heldEntity.name : (player.heldProp ? player.heldProp.name : null),
       },
       facility_npcs: facilityNpcs.map((n) => ({
         id: n.id, name: n.name, skin: n.skin,
@@ -1676,8 +1888,21 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
     if (code === 'KeyB') player.blocking = true;
     if (code === 'KeyQ' && !keys.has('KeyQ')) performPlayerThrow();
     if (code === 'KeyG' && !keys.has('KeyG')) {
-      player.socialMode = 'wave'; player.socialTimer = 2.4;
-      player.lastEvent = 'Social: A cumprimentar (Wave)!';
+      const focusedEnt = (sceneData && player.focusId)
+        ? sceneData.entities.find((o) => o.id === player.focusId)
+        : null;
+      const canGrabContext = Boolean(
+        player.heldProp ||
+        player.heldEntity ||
+        player.focusPropId ||
+        (focusedEnt && isEntityCarryable(focusedEnt))
+      );
+      if (canGrabContext) {
+        queuedGrab = true;
+      } else {
+        player.socialMode = 'wave'; player.socialTimer = 2.4;
+        player.lastEvent = 'Social: A cumprimentar (Wave)!';
+      }
     }
     if (code === 'KeyT' && !keys.has('KeyT')) {
       player.socialMode = player.socialMode === 'talk' ? 'cheer' : 'talk';
@@ -1809,6 +2034,12 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
       player.vx = player.vy = player.vz = 0; player.yaw = sceneData.spawn_yaw || 0; player.camYaw = player.yaw; player.camPitch = -0.22;
       player.posture = 'standing'; player.crouching = false; player.activeFurnitureId = 0;
       if (player.heldProp) { player.heldProp.heldBy = null; player.heldProp = null; }
+      if (player.heldEntity) {
+        player.heldEntity.carrier_actor_id = '';
+        player.heldEntity._lastVisualCarrier = '';
+        if (player.heldEntity._origSolid !== undefined) player.heldEntity.solid = player.heldEntity._origSolid;
+        player.heldEntity = null;
+      }
       player.lastEvent = 'Ana reposta no ponto inicial (Test Grounds).';
     }
     fetch('/api/reset', { method: 'POST' }).catch(() => {});
@@ -1954,22 +2185,34 @@ import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
 
       if (player.camMode === 'free_cam') {
         stepFreeCamera(player, dt, fIn, rIn, upIn, sprint);
-        queuedJump = false; queuedInteract = false;
+        queuedJump = false; queuedInteract = false; queuedGrab = false;
       }
 
       physAcc += dt;
       while (physAcc >= FIXED_DT) {
         if (player.camMode !== 'free_cam') {
-          stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract);
+          stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract, queuedGrab);
         }
         stepNpcsLocalPhysics(npcs, FIXED_DT, sceneData, player);
-        queuedJump = false; queuedInteract = false;
+        queuedJump = false; queuedInteract = false; queuedGrab = false;
         physAcc -= FIXED_DT;
         ticksThisFrame++;
       }
 
       updatePlayerAnaAnimation(player, anaAnimPack, anaRigModel, sceneData, dt, handleMeleeHitCheck);
       stepDynamicProps(dynamicProps, dt, sceneData, player, player.handWorldPos);
+      stepThrownEntities(thrownEntities, dt, sceneData, (landed) => {
+        fetch('/api/sim/action', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            type: 'drop_object',
+            entity_id: landed.entity_id || '',
+            id: landed.id,
+            x: landed.pos[0], y: landed.pos[1], z: landed.pos[2],
+            rotation_y: landed.rotation_y || 0,
+          }),
+        }).catch(() => {});
+      });
       stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
       stepCarriedProps(dt);
       for (const n of npcs) updateNpcSkin(n, dt);

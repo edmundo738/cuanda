@@ -591,7 +591,8 @@ std::string EngineServer::build_state_json_locked() const {
     ss << "],\"world_objects\":[";
     bool first_obj = true;
     for (const auto& e : scene_.entities) {
-        if (!e.interactable) continue;
+        const bool is_portable = e.interactable || !e.carrier_actor_id.empty() || e.tag == "furniture" || e.tag == "domestic" || e.tag == "nsambo_prop";
+        if (!is_portable) continue;
         if (!first_obj) ss << ",";
         first_obj = false;
         const auto* sl = slots_.get_slot(e.entity_id);
@@ -679,6 +680,13 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
     }
     if (type == "reset_player") {
         slots_.release_all_for_actor("player_001");
+        for (auto& e : scene_.entities) {
+            if (e.carrier_actor_id == "player_001") {
+                e.carrier_actor_id.clear();
+                e.position = e.home_position;
+                e.rotation_y = 0.0f;
+            }
+        }
         player_ = PlayerState{};
         player_.position = scene_.spawn_pos;
         player_.yaw = scene_.spawn_yaw;
@@ -721,6 +729,86 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
             return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
         }
         return "{\"ok\":false,\"code\":\"OBJECT_NOT_FOUND\",\"message\":\"Entity not found\"}";
+    }
+    if (type == "pickup_object") {
+        std::string eid = extract_json_string(body, "entity_id", "");
+        uint32_t num_id = static_cast<uint32_t>(std::max(0.0f, extract_json_float(body, "id", 0.0f)));
+        Entity* ent = !eid.empty() ? scene_.find_by_entity_id(eid) : nullptr;
+        if (!ent && num_id > 0) ent = scene_.find_by_id(num_id);
+        if (!ent) {
+            return "{\"ok\":false,\"code\":\"OBJECT_NOT_FOUND\",\"message\":\"Objeto não encontrado.\"}";
+        }
+        // Reject immovable architecture / terrain
+        if (ent->tag == "ground" || ent->tag == "road" || ent->tag == "sidewalk" ||
+            ent->tag == "boundary" || ent->tag == "ramp" || ent->tag == "stairs" ||
+            ent->tag == "stairs_top" || ent->tag == "climb_pad" || ent->tag == "building" ||
+            ent->tag == "wall" || ent->kind == EntityKind::Ramp || ent->kind == EntityKind::Door) {
+            return "{\"ok\":false,\"code\":\"NOT_CARRYABLE\",\"message\":\"Estrutura fixa não pode ser carregada.\"}";
+        }
+        // Reject stealing directly out of an NPC's hand
+        if (!ent->carrier_actor_id.empty() && ent->carrier_actor_id != "player_001") {
+            return "{\"ok\":false,\"code\":\"HELD_BY_NPC\",\"message\":\"Este objeto está na mão de outro morador.\",\"state\":" + build_state_json_locked() + "}";
+        }
+        // Reject picking up furniture currently occupied by an NPC
+        if (const SmartSlot* sl = slots_.get_slot(ent->entity_id)) {
+            if (sl->state == SlotState::Occupied && !sl->owner_actor_id.empty() && sl->owner_actor_id != "player_001") {
+                return "{\"ok\":false,\"code\":\"SLOT_OCCUPIED\",\"message\":\"Objeto em uso por outro morador.\",\"state\":" + build_state_json_locked() + "}";
+            }
+        }
+        // Release any previous entity held by player_001 (single carried item invariant)
+        for (auto& other : scene_.entities) {
+            if (other.id != ent->id && other.carrier_actor_id == "player_001") {
+                other.carrier_actor_id.clear();
+            }
+        }
+        ent->carrier_actor_id = "player_001";
+        if (ent->kind == EntityKind::Chair || ent->kind == EntityKind::Bed) {
+            auto r = slots_.reserve_slot(ent->entity_id, "player_001", sim_time_, 3600.0);
+            if (r == ReserveResult::Success || r == ReserveResult::AlreadyReserved) {
+                slots_.occupy_slot(ent->entity_id, "player_001");
+            }
+        }
+        npcs_.on_item_claimed_by_actor(ent->entity_id, "player_001", scene_, &slots_, &bus_, sim_time_);
+        bus_.emit("PLAYER_PICKED_OBJECT", sim_time_, "player_001", ent->entity_id, "{}");
+        return "{\"ok\":true,\"code\":\"OK\",\"entity_id\":\"" + json_escape(ent->entity_id) +
+               "\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "drop_object") {
+        std::string eid = extract_json_string(body, "entity_id", "");
+        uint32_t num_id = static_cast<uint32_t>(std::max(0.0f, extract_json_float(body, "id", 0.0f)));
+        Entity* ent = !eid.empty() ? scene_.find_by_entity_id(eid) : nullptr;
+        if (!ent && num_id > 0) ent = scene_.find_by_id(num_id);
+        if (!ent) {
+            return "{\"ok\":false,\"code\":\"OBJECT_NOT_FOUND\",\"message\":\"Objeto não encontrado.\"}";
+        }
+        if (ent->carrier_actor_id == "player_001") {
+            ent->carrier_actor_id.clear();
+            const float dx = clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 19.2f);
+            const float dy = clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 12.0f);
+            const float dz = clampf(extract_json_float(body, "z", ent->position.z), -19.2f, 19.2f);
+            ent->position = {dx, dy, dz};
+            ent->rotation_y = extract_json_float(body, "rotation_y", ent->rotation_y);
+            if (ent->kind == EntityKind::Chair || ent->kind == EntityKind::Bed) {
+                slots_.release_slot(ent->entity_id, "player_001");
+            }
+            bus_.emit("PLAYER_DROPPED_OBJECT", sim_time_, "player_001", ent->entity_id, "{}");
+        }
+        return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "carry_update") {
+        std::string eid = extract_json_string(body, "entity_id", "");
+        uint32_t num_id = static_cast<uint32_t>(std::max(0.0f, extract_json_float(body, "id", 0.0f)));
+        Entity* ent = !eid.empty() ? scene_.find_by_entity_id(eid) : nullptr;
+        if (!ent && num_id > 0) ent = scene_.find_by_id(num_id);
+        if (ent && ent->carrier_actor_id == "player_001") {
+            ent->position = {
+                clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 19.2f),
+                clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 12.0f),
+                clampf(extract_json_float(body, "z", ent->position.z), -19.2f, 19.2f),
+            };
+            ent->rotation_y = extract_json_float(body, "rotation_y", ent->rotation_y);
+        }
+        return "{\"ok\":true,\"code\":\"OK\"}";
     }
     return "{\"ok\":false,\"code\":\"UNKNOWN_ACTION\",\"message\":\"Unknown action type: " + json_escape(type) + "\"}";
 }

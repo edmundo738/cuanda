@@ -42,6 +42,7 @@ export function createPlayerControllerState(spawn = [0, 0, 8.8], spawnYaw = 0) {
     activeFurnitureId: 0,
     savedStandPos: null,
     heldProp: null,      // Reference to dynamicProp currently held in right hand
+    heldEntity: null,    // Reference to world entity (Nsambo prop, Radio, furniture, etc.) held by Ana
 
     // One-shot / timed action overlay
     actionClip: null,
@@ -318,12 +319,12 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
     sitting,
     lying,
     crouching: p.crouching && p.posture === 'standing',
-    blocking: p.blocking && !p.heldProp && p.posture === 'standing',
+    blocking: p.blocking && !p.heldProp && !p.heldEntity && p.posture === 'standing',
     pushing: p.pushing && p.posture === 'standing',
     sprinting: p.sprinting,
     airborne: !p.grounded && !sitting && !lying,
     vy: p.vy,
-    carrying: Boolean(p.heldProp),
+    carrying: Boolean(p.heldProp || p.heldEntity),
     greeting: p.socialMode === 'wave',
     talking: p.socialMode === 'talk',
     cheering: p.socialMode === 'cheer',

@@ -204,6 +204,17 @@ public:
         bool require_return_item = false
     );
 
+    // Notify NPCs that another actor (e.g. player_001) claimed/picked up a world entity.
+    // Immediately cancels any pending GoToPickup targeting that item so NPCs never steal/teleport it!
+    void on_item_claimed_by_actor(
+        const std::string& entity_id,
+        const std::string& actor_id,
+        WorldScene& scene,
+        SmartObjectRegistry* slots = nullptr,
+        EventBus* bus = nullptr,
+        double sim_time = 0.0
+    );
+
 private:
     NavGrid2D nav_;
     std::vector<NpcAgent> agents_;

@@ -46,6 +46,15 @@ export function formatEventNarration(ev) {
     case 'PLAYER_ACTION':
       lines.push(`[FACT] Jogador (${ent}) executou ação '${d.action || 'UNKNOWN'}' em ${fmtPos(ev.position)}.`);
       break;
+    case 'PLAYER_PICKUP':
+      lines.push(`[FACT] Jogador (${ent}) pegou '${d.object_name || 'UNKNOWN'}' na mão em ${fmtPos(ev.position)}.`);
+      break;
+    case 'PLAYER_DROP':
+      lines.push(`[FACT] Jogador (${ent}) pousou/largou '${d.object_name || 'UNKNOWN'}' em ${fmtPos(d.placed_at || ev.position)} (${d.method || 'drop'}).`);
+      break;
+    case 'PLAYER_USE_HELD':
+      lines.push(`[FACT] Jogador (${ent}) usou '${d.object_name || 'UNKNOWN'}' na mão: ${d.detail || 'ação executada'}.`);
+      break;
     case 'PLAYER_STATE_CHANGE':
       lines.push(`[FACT] Jogador (${ent}) mudou estado: ${d.from || 'UNKNOWN'} -> ${d.to || 'UNKNOWN'} em ${fmtPos(ev.position)}.`);
       break;
@@ -601,7 +610,15 @@ export class CuandaObservability {
       }
 
       // Blocked transition -> trigger automatic incident capture!
-      const isBlocked = Boolean(n.blocked || n.blockedAwaitingReplan);
+      // For C++20 world_npcs, require brief persistence (>= 1.2s) so 100ms avoidance pauses
+      // do not spam PNG captures; facility_npcs trigger immediately on blockedAwaitingReplan/blocked.
+      const rawBlocked = Boolean(n.blocked || n.blockedAwaitingReplan);
+      const nowSim = this.clock ? this.clock.simSeconds : 0;
+      const blockedSince = rawBlocked ? (prev.blockedSince != null ? prev.blockedSince : nowSim) : null;
+      const isBlocked = (sub === 'world_npcs')
+        ? (rawBlocked && (nowSim - blockedSince) >= 1.2)
+        : rawBlocked;
+
       if (isBlocked && !prev.blocked) {
         const ev = this.recordEvent({
           event_type: 'NPC_BLOCKED',
@@ -655,6 +672,7 @@ export class CuandaObservability {
       this._entityPrevState.set(eid, {
         replanCount: n.replanCount || 0,
         blocked: isBlocked,
+        blockedSince,
         detours,
         wallHits: prev.wallHits,
         clip: n.activeClip || prev.clip,

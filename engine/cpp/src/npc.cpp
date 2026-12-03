@@ -572,13 +572,21 @@ Vec3 NpcSystem::compute_approach_point(const Entity& target, const Vec3& from_po
     }
 
     if (target.kind == EntityKind::Radio || target.tag == "nsambo_prop") {
-        // Items sitting on Table_01 (z=6.2, south chairs at z=7.35 -> stand clearly on north side z=5.05 or beside!)
-        if (target.position.x < 0.0f && std::fabs(target.position.z - 6.2f) < 1.2f) {
-            // North side of Table_01 is wide open (z = 5.05) — zero chair collision!
+        // Items sitting on Table_01 (x in [-7.2..-4.0], z near 6.2 -> stand clearly on open north side z=5.02!)
+        if (target.position.x > -7.2f && target.position.x < -4.0f && std::fabs(target.position.z - 6.2f) < 0.85f) {
             return {clampf(target.position.x, -6.6f, -4.6f), 0.0f, 5.02f};
         }
-        // Items on bedside Table_02 (x=7.65, z=5.75) -> stand slightly south-east or north
-        return {target.position.x, 0.0f, target.position.z - 0.85f};
+        // Items sitting on bedside Table_02 (x near 7.65, z near 5.75) -> stand just north of it
+        if (std::fabs(target.position.x - 7.65f) < 0.85f && std::fabs(target.position.z - 5.75f) < 0.85f) {
+            return {target.position.x, 0.0f, target.position.z - 0.85f};
+        }
+        // Item was moved elsewhere in the world (e.g. dropped by player): approach its ACTUAL current position!
+        Vec3 dir = from_pos - target.position;
+        dir.y = 0.0f;
+        float len = dir.length();
+        if (len < 0.01f) dir = {0.0f, 0.0f, -1.0f};
+        else dir = dir * (1.0f / len);
+        return {target.position.x + dir.x * 0.78f, 0.0f, target.position.z + dir.z * 0.78f};
     }
 
     if (target.kind == EntityKind::Chest) {
@@ -618,19 +626,80 @@ Vec3 NpcSystem::compute_hand_position(const NpcAgent& npc) const {
 void NpcSystem::sync_held_item_position(const NpcAgent& npc, WorldScene& scene) const {
     if (npc.held_entity_id.empty()) return;
     if (Entity* item = scene.find_by_entity_id(npc.held_entity_id)) {
+        // Strict ownership invariant: never hijack an item carried by another actor (e.g. player_001)!
+        if (item->carrier_actor_id != npc.actor_id) return;
         item->position = compute_hand_position(npc);
         item->rotation_y = npc.yaw;
+    }
+}
+
+void NpcSystem::on_item_claimed_by_actor(
+    const std::string& entity_id,
+    const std::string& actor_id,
+    WorldScene& scene,
+    SmartObjectRegistry* slots,
+    EventBus* bus,
+    double sim_time
+) {
+    if (entity_id.empty()) return;
+    for (auto& npc : agents_) {
+        if (npc.actor_id == actor_id) continue;
+        const bool was_targeting = (npc.pickup_entity_id == entity_id);
+        const bool was_holding = (npc.held_entity_id == entity_id);
+        if (!was_targeting && !was_holding) continue;
+
+        if (was_holding) {
+            npc.held_entity_id.clear();
+        }
+        if (was_targeting) {
+            npc.pickup_entity_id.clear();
+        }
+        // Cancel the interrupted pickup chain cleanly and choose a fresh goal!
+        if (npc.task_phase == NpcTaskPhase::GoToPickup || was_holding) {
+            if (slots && !npc.reserved_object_id.empty()) {
+                slots->release_slot(npc.reserved_object_id, npc.actor_id);
+                npc.reserved_object_id.clear();
+            }
+            npc.task_phase = NpcTaskPhase::None;
+            npc.dest_entity_id.clear();
+            npc.target_entity_id = 0;
+            clear_path(npc);
+            npc.state = NpcState::Idle;
+            npc.state_timer = 0.6f;
+            npc.speech_line = "Ok, podes ficar com isso!";
+            if (bus) {
+                bus->emit("NPC_PICKUP_CANCELLED", sim_time, npc.actor_id, entity_id,
+                          "{\"claimed_by\":\"" + actor_id + "\"}");
+            }
+            (void)scene;
+        }
     }
 }
 
 void NpcSystem::return_held_item_home(NpcAgent& npc, WorldScene& scene, EventBus* bus, double sim_time) {
     if (npc.held_entity_id.empty()) return;
     if (Entity* item = scene.find_by_entity_id(npc.held_entity_id)) {
-        item->position = item->home_position;
-        item->rotation_y = 0.0f;
-        item->carrier_actor_id.clear();
-        if (bus) {
-            bus->emit("NPC_PLACED_ITEM", sim_time, npc.actor_id, item->entity_id, "{}");
+        if (item->carrier_actor_id == npc.actor_id) {
+            const float dist_home = std::hypot(item->home_position.x - npc.position.x,
+                                               item->home_position.z - npc.position.z);
+            if (dist_home <= 2.4f) {
+                item->position = item->home_position;
+                item->rotation_y = 0.0f;
+            } else {
+                // Place cleanly right in front of the NPC on the ground instead of teleporting across the room!
+                const float sy = std::sin(npc.yaw);
+                const float cy = std::cos(npc.yaw);
+                item->position = {
+                    clampf(npc.position.x + sy * 0.55f, -18.0f, 18.0f),
+                    npc.position.y,
+                    clampf(npc.position.z - cy * 0.55f, -18.0f, 18.0f)
+                };
+                item->rotation_y = npc.yaw;
+            }
+            item->carrier_actor_id.clear();
+            if (bus) {
+                bus->emit("NPC_PLACED_ITEM", sim_time, npc.actor_id, item->entity_id, "{}");
+            }
         }
     }
     npc.held_entity_id.clear();
@@ -894,6 +963,37 @@ void NpcSystem::on_arrived_at_waypoint(
         if (!item || !item->carrier_actor_id.empty()) {
             choose_next_goal(npc, scene, slots, bus, sim_time);
             return;
+        }
+        // Strict physical proximity check: NEVER teleport a prop into an NPC's hand from far away!
+        const float pickup_dist_xz = std::hypot(item->position.x - npc.position.x,
+                                                item->position.z - npc.position.z);
+        const float pickup_dy = std::fabs(item->position.y - npc.position.y);
+        constexpr float kMaxPickupReachDist = 1.75f;
+        if (pickup_dist_xz > kMaxPickupReachDist || pickup_dy > 1.65f) {
+            if (npc.state_timer > 3.5f) {
+                Vec3 approach = compute_approach_point(*item, npc.position);
+                std::vector<Vec3> retry_path;
+                const float approach_dist = std::hypot(approach.x - npc.position.x, approach.z - npc.position.z);
+                if (approach_dist > 0.35f && nav_.find_path(npc.position, approach, retry_path)) {
+                    assign_path(npc, std::move(retry_path));
+                    npc.state = NpcState::Walking;
+                    npc.state_timer = std::min(npc.state_timer, 10.0f);
+                    npc.stuck_anchor = npc.position;
+                    npc.stuck_timer = 0.0f;
+                    return;
+                }
+            }
+            if (bus) {
+                bus->emit("NPC_PICKUP_ABORTED_TOO_FAR", sim_time, npc.actor_id, item->entity_id,
+                          "{\"dist_m\":" + std::to_string(pickup_dist_xz) + "}");
+            }
+            choose_next_goal(npc, scene, slots, bus, sim_time);
+            return;
+        }
+        // Face the prop before reaching out!
+        const Vec3 to_item = item->position - npc.position;
+        if (std::hypot(to_item.x, to_item.z) > 0.05f) {
+            npc.yaw = std::atan2(to_item.x, -to_item.z);
         }
         // Claim prop physically into right hand!
         item->carrier_actor_id = npc.actor_id;
