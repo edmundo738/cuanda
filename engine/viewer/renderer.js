@@ -1,9 +1,17 @@
-import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.8';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.8';
-import { createRadioController } from '/js/audio.js?v=3.8';
-import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=3.8';
-import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=3.8';
-import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMatrices } from '/js/character_animator.js?v=3.8';
+import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.9';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.9';
+import { createRadioController } from '/js/audio.js?v=3.9';
+import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=3.9';
+import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=3.9';
+import {
+  createZeroPose,
+  createLocomotionController,
+  stepLocomotionController,
+  evaluateNaturalTargetPose,
+  evaluateSimpleRigPose,
+  blendPose,
+  computeRigSkinMatrices,
+} from '/js/character_animator.js?v=3.9';
 
 (() => {
   'use strict';
@@ -688,29 +696,61 @@ import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMat
     }
   }
 
-  // ---------- Authoritative C++20 NPC & World-Object Mirror (BUG-001 FIX: zero duplicated JS A*/AI!) ----------
+  // ---------- Authoritative C++20 NPC & World-Object Mirror (AAA Dead-Reckoning + Continuous Locomotion!) ----------
   let npcs = [];
   function applyAuthoritativeNpcs(srvNpcs) {
     if (!Array.isArray(srvNpcs)) return;
+    const now = performance.now();
     if (npcs.length !== srvNpcs.length) {
-      npcs = srvNpcs.map((n) => ({
-        id: n.id, actor_id: n.actor_id || '', name: n.name, role: n.role,
-        x: n.pos[0], y: n.pos[1], z: n.pos[2],
-        tx: n.pos[0], ty: n.pos[1], tz: n.pos[2],
-        vx: 0, vz: 0, yaw: n.yaw || 0, tyaw: n.yaw || 0,
-        shirt: n.shirt, pants: n.pants, skin: n.skin,
-        speech: n.speech || '', state: (n.state_name || 'IDLE').toLowerCase(),
-        mood: n.mood || 'Contente', taskLabel: n.task_label || '',
-        heldEntityId: n.held_entity_id || '', reachTimer: n.reach_timer || 0,
-        walkPhase: n.walk_phase || 0, seated: Boolean(n.seated), lying: Boolean(n.lying),
-        needs: n.needs || { energy: 85, social: 65, curiosity: 55, comfort: 72 }
-      }));
+      npcs = srvNpcs.map((n, idx) => {
+        const vel = Array.isArray(n.vel) ? n.vel : [0, 0, 0];
+        return {
+          id: n.id, actor_id: n.actor_id || '', name: n.name, role: n.role,
+          x: n.pos[0], y: n.pos[1], z: n.pos[2],
+          srvX: n.pos[0], srvY: n.pos[1], srvZ: n.pos[2],
+          srvVx: vel[0] || 0, srvVy: vel[1] || 0, srvVz: vel[2] || 0,
+          srvYaw: n.yaw || 0,
+          srvAngVel: n.angular_vel || 0,
+          srvAccelFwd: n.accel_fwd || 0,
+          srvSlope: n.ground_slope || 0,
+          srvStamp: now,
+          vx: vel[0] || 0, vz: vel[2] || 0,
+          yaw: n.yaw || 0,
+          shirt: n.shirt, pants: n.pants, skin: n.skin,
+          speech: n.speech || '', state: (n.state_name || 'IDLE').toLowerCase(),
+          mood: n.mood || 'Contente', taskLabel: n.task_label || '',
+          heldEntityId: n.held_entity_id || '',
+          reachTimer: n.reach_timer || 0,
+          waveTimer: n.wave_timer || 0,
+          walkPhase: n.walk_phase || 0, seated: Boolean(n.seated), lying: Boolean(n.lying),
+          needs: n.needs || { energy: 85, social: 65, curiosity: 55, comfort: 72 },
+          loco: createLocomotionController(idx * 1.9 + 0.5),
+        };
+      });
       return;
     }
     for (let i = 0; i < srvNpcs.length; i++) {
       const s = srvNpcs[i], n = npcs[i];
-      n.tx = s.pos[0]; n.ty = s.pos[1]; n.tz = s.pos[2];
-      n.tyaw = s.yaw || 0;
+      const vel = Array.isArray(s.vel) ? s.vel : [0, 0, 0];
+      const wasPosture = (n.seated || n.lying);
+      const isPosture = (Boolean(s.seated) || Boolean(s.lying));
+      n.srvX = s.pos[0]; n.srvY = s.pos[1]; n.srvZ = s.pos[2];
+      n.srvVx = isPosture ? 0 : (vel[0] || 0);
+      n.srvVy = isPosture ? 0 : (vel[1] || 0);
+      n.srvVz = isPosture ? 0 : (vel[2] || 0);
+      n.srvYaw = s.yaw || 0;
+      n.srvAngVel = isPosture ? 0 : (s.angular_vel || 0);
+      n.srvAccelFwd = isPosture ? 0 : (s.accel_fwd || 0);
+      n.srvSlope = isPosture ? 0 : (s.ground_slope || 0);
+      n.srvStamp = now;
+
+      // Snap cleanly on large teleport / sit-down / stand-up transition > 1.8m
+      const jumpD = Math.hypot(n.srvX - n.x, n.srvZ - n.z);
+      if (jumpD > 1.8 || (wasPosture !== isPosture && jumpD > 0.85)) {
+        n.x = n.srvX; n.y = n.srvY; n.z = n.srvZ;
+        n.vx = n.srvVx; n.vz = n.srvVz;
+      }
+
       n.seated = Boolean(s.seated);
       n.lying = Boolean(s.lying);
       n.state = (s.state_name || 'IDLE').toLowerCase();
@@ -718,6 +758,7 @@ import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMat
       n.taskLabel = s.task_label || '';
       n.heldEntityId = s.held_entity_id || '';
       n.reachTimer = s.reach_timer || 0;
+      n.waveTimer = s.wave_timer || 0;
       n.speech = s.speech || '';
       n.needs = s.needs || n.needs;
     }
@@ -745,31 +786,78 @@ import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMat
   }
 
   function stepNpcs(dt) {
-    // Pure visual interpolation toward C++20 60Hz authoritative positions & yaw
-    const alpha = Math.min(1, dt * 14.0);
+    // Continuous Dead-Reckoning + Critically-Damped Tracking toward C++20 60Hz kinematics!
+    // Eliminates ALL HTTP-interval stop-and-go stutter between /api/sync snapshots!
+    const now = performance.now();
+    const posFollow = 1 - Math.exp(-11.5 * dt);
+    const yFollow   = 1 - Math.exp(-14.0 * dt);
+    const yawFollow = 1 - Math.exp(-10.5 * dt);
+
     for (const n of npcs) {
+      if (!n.loco) n.loco = createLocomotionController(n.id * 1.9);
+      const leadT = (n.seated || n.lying) ? 0 : Math.min(0.24, Math.max(0, (now - (n.srvStamp || now)) / 1000));
+      const predX = n.srvX + n.srvVx * leadT;
+      const predY = n.srvY + n.srvVy * leadT;
+      const predZ = n.srvZ + n.srvVz * leadT;
+      const predYaw = n.srvYaw + n.srvAngVel * Math.min(leadT, 0.14);
+
       const ox = n.x, oz = n.z;
-      n.x += (n.tx - n.x) * alpha;
-      n.y += (n.ty - n.y) * alpha;
-      n.z += (n.tz - n.z) * alpha;
-      let df = n.tyaw - n.yaw;
+      n.x += (predX - n.x) * posFollow;
+      n.y += (predY - n.y) * yFollow;
+      n.z += (predZ - n.z) * posFollow;
+
+      let df = predYaw - n.yaw;
       while (df > Math.PI) df -= 2 * Math.PI;
       while (df < -Math.PI) df += 2 * Math.PI;
-      n.yaw += df * alpha;
-      n.vx = (n.x - ox) / Math.max(0.001, dt);
-      n.vz = (n.z - oz) / Math.max(0.001, dt);
-      const spd = Math.hypot(n.vx, n.vz);
-      if (!n.seated && !n.lying && spd > 0.08) {
-        n.walkPhase = (n.walkPhase || 0) + dt * spd * 3.8;
-      } else if (n.seated || n.lying) {
-        n.walkPhase = 0;
+      n.yaw += df * yawFollow;
+
+      const visVx = (n.x - ox) / Math.max(0.001, dt);
+      const visVz = (n.z - oz) / Math.max(0.001, dt);
+      n.vx = visVx;
+      n.vz = visVz;
+
+      // Blend server authoritative speed with smoothed visual motion so walk speed NEVER drops to 0 between packets!
+      const srvSpd = Math.hypot(n.srvVx || 0, n.srvVz || 0);
+      const visSpd = Math.hypot(visVx, visVz);
+      const animSpeed = (n.seated || n.lying)
+        ? 0
+        : (srvSpd > 0.08 ? (0.68 * srvSpd + 0.32 * visSpd) : Math.min(visSpd, 0.35));
+
+      // Compute natural gaze look-at toward player when within 6m & mostly in front
+      const dxP = player.x - n.x;
+      const dzP = player.z - n.z;
+      const distP = Math.hypot(dxP, dzP);
+      let lookYaw = 0, lookPitch = 0;
+      if (distP > 0.25 && distP < 6.0 && !n.lying) {
+        const worldAngleToPlayer = Math.atan2(dxP, -dzP);
+        let relYaw = worldAngleToPlayer - n.yaw;
+        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+        if (Math.abs(relYaw) < 1.35) {
+          lookYaw = Math.max(-0.72, Math.min(0.72, -relYaw * 0.78));
+          const dyEye = (player.y + player.eyeSmoothY) - (n.y + 1.34);
+          lookPitch = Math.max(-0.32, Math.min(0.32, Math.atan2(dyEye, distP) * 0.65));
+        }
       }
-      n.idlePhase = (n.idlePhase || 0) + dt * 2.4;
+
+      stepLocomotionController(n.loco, {
+        speed: animSpeed,
+        angularVel: n.srvAngVel || 0,
+        accelFwd: n.srvAccelFwd || 0,
+        groundSlope: n.srvSlope || 0,
+        sitting: n.seated && !n.lying,
+        lying: n.lying,
+        lookYaw,
+        lookPitch,
+      }, dt);
+
+      n.walkPhase = n.loco.walkPhase;
+      n.idlePhase = n.loco.time;
     }
 
     // Smooth interpolation for carried Nsambo props so they glide cleanly in NPC hands!
     if (sceneData) {
-      const propAlpha = Math.min(1, dt * 18.0);
+      const propAlpha = 1 - Math.exp(-18.0 * dt);
       for (const e of sceneData.entities) {
         if (e.targetPos) {
           e.pos[0] += (e.targetPos[0] - e.pos[0]) * propAlpha;
@@ -956,53 +1044,32 @@ import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMat
   let curEyePos = [0, 1.62, 0];
 
   function updateNpcSkin(npc, dt = 0.016) {
+    if (!npc.loco) npc.loco = createLocomotionController(npc.id * 1.9);
+    const sitting = Boolean(npc.seated && !npc.lying);
+    const lying = Boolean(npc.lying);
+    const holding = Boolean(npc.heldEntityId);
+    const interacting = (npc.reachTimer || 0) > 0.05;
+    const talking = (npc.state === 'socializing' || npc.state === 'react_player');
+    const waving = (npc.waveTimer || 0) > 0.05;
+    const greeting = (waving || talking) && !sitting && !lying && !holding;
+
     // 1. Hardware-skinned 19-bone GLB character path (e.g. Ana — ana_rigged.glb)
     const rigModel = riggedNpcModels[npc.id];
     if (rigModel) {
-      const spd = Math.hypot(npc.vx || 0, npc.vz || 0);
-      const sitting = Boolean(npc.seated && !npc.lying);
-      const holding = Boolean(npc.heldEntityId);
-      const interacting = (npc.reachTimer || 0) > 0.05;
-      const talking = (npc.state === 'socializing' || npc.state === 'react_player');
-
-      // Gaze look-at: naturally turns head toward player when within 6m and mostly in front
-      const dxP = player.x - npc.x;
-      const dzP = player.z - npc.z;
-      const distP = Math.hypot(dxP, dzP);
-      let lookYaw = 0, lookPitch = 0;
-      if (distP > 0.25 && distP < 6.0 && !npc.lying) {
-        const worldAngleToPlayer = Math.atan2(dxP, -dzP);
-        let relYaw = worldAngleToPlayer - npc.yaw;
-        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
-        if (Math.abs(relYaw) < 1.35) {
-          // Local rotateY(+yaw) turns -Z toward -X (NPC's right), while +relYaw is +X (NPC's left), so invert sign
-          lookYaw = Math.max(-0.72, Math.min(0.72, -relYaw * 0.78));
-          const dyEye = (player.y + player.eyeSmoothY) - (npc.y + 1.34);
-          lookPitch = Math.max(-0.32, Math.min(0.32, Math.atan2(dyEye, distP) * 0.65));
-        }
-      }
-
-      // Trigger expressive wave when greeting / reacting closely to player while standing
-      const greeting = talking && !sitting && !npc.lying && !holding && distP < 5.5;
       const target = evaluateNaturalTargetPose({
-        speed: spd,
-        walkPhase: npc.walkPhase || 0,
-        time: npc.idlePhase || 0,
+        loco: npc.loco,
         sitting,
-        lying: Boolean(npc.lying),
+        lying,
         greeting,
         carrying: holding,
         interacting,
-        lookYaw,
-        lookPitch,
       });
 
       if (!npc.rigPose) {
         npc.rigPose = createZeroPose();
         Object.assign(npc.rigPose, target);
       } else {
-        blendPose(npc.rigPose, target, dt, 10.5);
+        blendPose(npc.rigPose, target, dt, 11.5);
       }
       const res = computeRigSkinMatrices(rigModel.joints, npc.rigPose);
       npc.rigSkinFlat = res.skinFlat;
@@ -1010,68 +1077,24 @@ import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMat
       return;
     }
 
-    // 2. Fallback single-mesh procedural rig (Mateus, Kito, or before GLB completes fetch)
+    // 2. Unified AAA biomechanical locomotion for procedural single-mesh NPCs (Mateus, Kito)
     const inst = ensureNpcSkinInstance(npc);
-    const spd = Math.hypot(npc.vx || 0, npc.vz || 0);
-    const speedNorm = Math.min(1, spd / 1.55);
-    const wp = npc.walkPhase || 0;
-    const ip = npc.idlePhase || 0;
-    const sitting = Boolean(npc.seated && !npc.lying);
-    const holding = Boolean(npc.heldEntityId);
-    const reaching = (npc.reachTimer || 0) > 0.05;
-    const talking = (npc.state === 'socializing' || npc.state === 'react_player');
-
-    const pose = {
-      hipDY: 0, hipDZ: 0,
-      pelvisYaw: 0, pelvisPitch: 0,
-      spinePitch: Math.sin(ip) * 0.015, spineYaw: 0,
-      chestPitch: 0, chestYaw: 0,
-      headPitch: talking ? Math.sin(ip * 1.8) * 0.07 : (sitting && holding ? -0.18 : 0),
-      headYaw: talking ? Math.sin(ip * 0.9) * 0.10 : 0,
-      lUpperX: 0, lElbowX: 0.14, lSplayZ: 0,
-      rUpperX: 0, rElbowX: 0.14, rSplayZ: 0,
-      lThighX: 0, lKneeX: 0,
-      rThighX: 0, rKneeX: 0,
-    };
-
-    if (sitting) {
-      pose.hipDY = -0.35;
-      pose.hipDZ = 0.06; // Back rests cleanly against chair backrest (+Z), knees forward (-Z)!
-      pose.lThighX = 1.50; pose.lKneeX = -1.46;
-      pose.rThighX = 1.50; pose.rKneeX = -1.46;
-      pose.lUpperX = 0.42; pose.lElbowX = 0.74;
-      pose.rUpperX = holding ? 0.62 : 0.42;
-      pose.rElbowX = holding ? 0.86 : 0.74;
-    } else if (npc.lying) {
-      pose.lThighX = 0.04; pose.lKneeX = -0.06;
-      pose.rThighX = 0.02; pose.rKneeX = -0.04;
-      pose.lUpperX = 0.05; pose.lElbowX = 0.14;
-      pose.rUpperX = 0.05; pose.rElbowX = 0.14;
+    const targetPose = evaluateSimpleRigPose(npc.loco, {
+      sitting,
+      lying,
+      greeting,
+      carrying: holding,
+      interacting,
+    });
+    if (!npc.simplePose) {
+      npc.simplePose = { ...targetPose };
     } else {
-      const bob = Math.abs(Math.sin(wp)) * speedNorm * 0.028;
-      const twist = Math.sin(wp) * speedNorm * 0.08;
-      pose.hipDY = bob;
-      pose.pelvisYaw = twist;
-      pose.chestYaw = -twist * 1.4;
-
-      const lThigh = Math.sin(wp) * speedNorm * 0.52;
-      const rThigh = -lThigh;
-      // Knee bends ONLY backward during swing-through!
-      pose.lThighX = lThigh;
-      pose.rThighX = rThigh;
-      pose.lKneeX = -Math.max(0, Math.cos(wp)) * speedNorm * 0.62;
-      pose.rKneeX = -Math.max(0, -Math.cos(wp)) * speedNorm * 0.62;
-
-      const talkWave = talking ? (0.34 + Math.sin(ip * 2.2) * 0.24) : 0;
-      const lArmSwing = -Math.sin(wp) * speedNorm * 0.42;
-      const rArmSwing =  Math.sin(wp) * speedNorm * 0.42;
-      pose.lUpperX = talking ? talkWave * 0.55 : lArmSwing;
-      pose.lElbowX = 0.14 + Math.max(0, lArmSwing) * 0.42 + (talking ? 0.44 : 0);
-      pose.rUpperX = (holding || reaching) ? 0.58 : (talking ? talkWave : rArmSwing);
-      pose.rElbowX = (holding || reaching) ? 0.72 : (0.14 + Math.max(0, rArmSwing) * 0.42 + (talking ? 0.52 : 0));
+      const k = 1 - Math.exp(-Math.max(0.001, dt) * 12.0);
+      for (const key of Object.keys(targetPose)) {
+        npc.simplePose[key] = (npc.simplePose[key] || 0) + (targetPose[key] - (npc.simplePose[key] || 0)) * k;
+      }
     }
-
-    inst.updatePose(pose);
+    inst.updatePose(npc.simplePose);
   }
 
   function renderNpc(npc) {
@@ -1268,7 +1291,7 @@ import { createZeroPose, evaluateNaturalTargetPose, blendPose, computeRigSkinMat
   let syncAccum = 0, syncInFlight = false;
   function syncBackend(dt, sprint) {
     syncAccum += dt;
-    if (syncAccum < 0.066 || syncInFlight) return;
+    if (syncAccum < 0.050 || syncInFlight) return;
     const elapsed = syncAccum; syncAccum = 0;
     const bonus = pendingBonusKz; pendingBonusKz = 0;
     syncInFlight = true;

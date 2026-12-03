@@ -444,7 +444,13 @@ std::string EngineServer::build_state_json_locked() const {
            << ",\"name\":\"" << json_escape(a.name) << "\""
            << ",\"role\":\"" << json_escape(a.role) << "\""
            << ",\"pos\":[" << a.position.x << "," << a.position.y << "," << a.position.z << "]"
+           << ",\"vel\":[" << a.velocity.x << "," << a.velocity.y << "," << a.velocity.z << "]"
            << ",\"yaw\":" << a.yaw
+           << ",\"angular_vel\":" << a.angular_vel
+           << ",\"accel_fwd\":" << a.accel_fwd
+           << ",\"ground_slope\":" << a.ground_slope
+           << ",\"walk_speed\":" << a.walk_speed
+           << ",\"wave_timer\":" << a.wave_timer
            << ",\"state\":" << static_cast<int>(a.state)
            << ",\"state_name\":\"" << npc_state_str(a.state) << "\""
            << ",\"mood\":\"" << json_escape(a.mood) << "\""

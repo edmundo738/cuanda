@@ -861,6 +861,8 @@ void NpcSystem::step(
 
     for (auto& npc : agents_) {
         npc.social_cooldown = std::max(0.0f, npc.social_cooldown - dt);
+        npc.player_greet_cooldown = std::max(0.0f, npc.player_greet_cooldown - dt);
+        npc.wave_timer = std::max(0.0f, npc.wave_timer - dt);
         npc.reach_timer = std::max(0.0f, npc.reach_timer - dt);
         npc.radio_reaction_cd = std::max(0.0f, npc.radio_reaction_cd - dt);
         npc.state_timer -= dt;
@@ -890,14 +892,15 @@ void NpcSystem::step(
         npc.needs.curiosity = std::max(10.0f, npc.needs.curiosity - 0.45f * dt);
         update_mood(npc, scene);
 
-        // Player proximity perception (polite greeting when not seated/lying)
+        // Player proximity perception with long cooldown (NO stop-and-go loops!)
+        // If NPC is actively walking on a task, they wave & greet IN STRIDE without halting!
         Vec3 to_player{player_pos.x - npc.position.x, 0.0f, player_pos.z - npc.position.z};
         float dist_player = to_player.length();
-        if (dist_player < 2.6f && !npc.seated && !npc.lying &&
+        if (dist_player < 2.8f && npc.player_greet_cooldown <= 0.0f &&
+            !npc.seated && !npc.lying &&
             npc.state != NpcState::UsingObject && npc.state != NpcState::ReactPlayer) {
-            npc.state = NpcState::ReactPlayer;
-            npc.state_timer = 3.2f;
-            npc.velocity = {0, 0, 0};
+            npc.player_greet_cooldown = 20.0f;
+            npc.wave_timer = 2.6f;
             if (!npc.held_entity_id.empty()) {
                 npc.speech_line = "Olá kamba! Estou a levar isto para usar ali.";
             } else if (radio_on) {
@@ -907,18 +910,35 @@ void NpcSystem::step(
                                 : (npc.id == 2) ? "Olá! Tudo a correr bem por aqui."
                                                 : "Tudo tranquilo aqui no bairro!";
             }
-            npc.last_decision_reason = "Perceção: jogador próximo (<2.6m)";
+            npc.last_decision_reason = "Perceção: saudação fluida ao jogador";
             if (bus) bus->emit("NPC_GREETED_PLAYER", sim_time, npc.actor_id, "player_001", "{}");
+
+            // Greet once with long 22s cooldown (NO stop-go-stop loops!); if carrying an item, wave IN STRIDE!
+            if (npc.held_entity_id.empty()) {
+                npc.state = NpcState::ReactPlayer;
+                npc.state_timer = 2.4f;
+            }
         }
 
         if (npc.state == NpcState::ReactPlayer) {
+            // Smooth inertial braking to zero while turning toward player
+            float brake = std::exp(-7.0f * dt);
+            npc.velocity.x *= brake;
+            npc.velocity.z *= brake;
+            npc.accel_fwd *= brake;
+            npc.ground_slope *= brake;
+
+            float prev_yaw = npc.yaw;
             float target_yaw = std::atan2(to_player.x, -to_player.z);
             float diff = target_yaw - npc.yaw;
             while (diff >  kPi) diff -= 2.0f * kPi;
             while (diff < -kPi) diff += 2.0f * kPi;
-            npc.yaw += diff * std::min(1.0f, dt * 6.5f);
+            float max_turn = 4.6f * dt;
+            npc.yaw += clampf(diff, -max_turn, max_turn);
+            npc.angular_vel = (npc.yaw - prev_yaw) / std::max(0.001f, dt);
+
             sync_held_item_position(npc, scene);
-            if (dist_player > 4.0f || npc.state_timer <= 0.0f) {
+            if (dist_player > 4.5f || npc.state_timer <= 0.0f) {
                 if (!npc.path.empty() && npc.path_index < npc.path.size()) {
                     npc.state = NpcState::Walking;
                     npc.state_timer = 15.0f;
@@ -943,8 +963,8 @@ void NpcSystem::step(
                     other.social_partner_id = npc.id;
                     npc.state_timer = 4.2f;
                     other.state_timer = 4.2f;
-                    npc.social_cooldown = 18.0f;
-                    other.social_cooldown = 18.0f;
+                    npc.social_cooldown = 28.0f;
+                    other.social_cooldown = 28.0f;
                     npc.velocity = {0, 0, 0};
                     other.velocity = {0, 0, 0};
                     npc.task_label = "A conversar com " + other.name;
@@ -966,13 +986,22 @@ void NpcSystem::step(
         }
 
         if (npc.state == NpcState::Socializing) {
+            float prev_yaw = npc.yaw;
+            npc.velocity = {0.0f, 0.0f, 0.0f};
+            npc.accel_fwd = 0.0f;
+            npc.ground_slope = 0.0f;
             for (const auto& other : agents_) {
                 if (other.id == npc.social_partner_id) {
                     Vec3 dir = other.position - npc.position;
-                    npc.yaw = std::atan2(dir.x, -dir.z);
+                    float target_yaw = std::atan2(dir.x, -dir.z);
+                    float diff = target_yaw - npc.yaw;
+                    while (diff >  kPi) diff -= 2.0f * kPi;
+                    while (diff < -kPi) diff += 2.0f * kPi;
+                    npc.yaw += clampf(diff, -5.0f * dt, 5.0f * dt);
                     break;
                 }
             }
+            npc.angular_vel = (npc.yaw - prev_yaw) / std::max(0.001f, dt);
             sync_held_item_position(npc, scene);
             if (npc.state_timer <= 0.0f) {
                 npc.social_partner_id = 0;
@@ -990,6 +1019,10 @@ void NpcSystem::step(
 
         // Performing action (sitting, lying, reading note, listening to radio, inspecting chest)
         if (npc.state == NpcState::UsingObject) {
+            npc.velocity = {0.0f, 0.0f, 0.0f};
+            npc.angular_vel = 0.0f;
+            npc.accel_fwd = 0.0f;
+            npc.ground_slope = 0.0f;
             sync_held_item_position(npc, scene);
             if (npc.state_timer <= 0.0f) {
                 // Stand up cleanly beside the chair/bed so NPC doesn't clip through furniture!
@@ -1031,6 +1064,12 @@ void NpcSystem::step(
         }
 
         if (npc.state == NpcState::Idle) {
+            float brake = std::exp(-8.0f * dt);
+            npc.velocity.x *= brake;
+            npc.velocity.z *= brake;
+            npc.angular_vel *= brake;
+            npc.accel_fwd *= brake;
+            npc.ground_slope *= brake;
             sync_held_item_position(npc, scene);
             if (npc.state_timer <= 0.0f) {
                 choose_next_goal(npc, scene, slots, bus, sim_time);
@@ -1039,7 +1078,7 @@ void NpcSystem::step(
         }
 
         // -------------------------------------------------------------------
-        // Walking along smoothed A* path with arrival deceleration & stuck recovery
+        // AAA Continuous Pure-Pursuit Path Following + Inertial Gait Physics
         // -------------------------------------------------------------------
         if (npc.path.empty() || npc.path_index >= npc.path.size()) {
             on_arrived_at_waypoint(npc, scene, slots, bus, sim_time);
@@ -1068,64 +1107,136 @@ void NpcSystem::step(
             continue;
         }
 
-        Vec3 wp = npc.path[npc.path_index];
-        Vec3 to_wp{wp.x - npc.position.x, 0.0f, wp.z - npc.position.z};
-        float dist = to_wp.length();
-        const bool is_final_wp = (npc.path_index + 1 >= npc.path.size());
-        const float arrive_radius = is_final_wp ? 0.30f : 0.42f;
-        if (dist < arrive_radius) {
-            npc.path_index++;
-            if (npc.path_index >= npc.path.size()) {
-                on_arrived_at_waypoint(npc, scene, slots, bus, sim_time);
+        // Advance intermediate waypoints WITHOUT skipping this physics frame (zero corner stutter!)
+        while (npc.path_index + 1 < npc.path.size()) {
+            const Vec3& cur_wp = npc.path[npc.path_index];
+            const float d_cur = std::hypot(cur_wp.x - npc.position.x, cur_wp.z - npc.position.z);
+            if (d_cur < 0.58f) {
+                npc.path_index++;
+            } else {
+                break;
             }
+        }
+
+        const Vec3& final_wp = npc.path.back();
+        const float dist_to_final = std::hypot(final_wp.x - npc.position.x, final_wp.z - npc.position.z);
+        const bool on_last_seg = (npc.path_index + 1 >= npc.path.size());
+        if (on_last_seg && dist_to_final < 0.30f) {
+            on_arrived_at_waypoint(npc, scene, slots, bus, sim_time);
             continue;
         }
 
-        // Smooth deceleration as NPC approaches final target (natural human gait!)
-        float target_spd = npc.walk_speed;
-        if (is_final_wp && dist < 1.1f) {
-            target_spd = npc.walk_speed * clampf(dist / 1.1f, 0.38f, 1.0f);
+        // Pure-Pursuit Look-Ahead point (0.82m ahead along polyline for wide, organic human turns!)
+        Vec3 steer_target = npc.path[npc.path_index];
+        {
+            const float look_ahead = 0.82f;
+            float dx = steer_target.x - npc.position.x;
+            float dz = steer_target.z - npc.position.z;
+            float seg_d = std::hypot(dx, dz);
+            if (!on_last_seg && seg_d < look_ahead) {
+                const Vec3& next_wp = npc.path[npc.path_index + 1];
+                const float nx = next_wp.x - steer_target.x;
+                const float nz = next_wp.z - steer_target.z;
+                const float nlen = std::hypot(nx, nz);
+                if (nlen > 0.01f) {
+                    const float rem = std::min(nlen, look_ahead - seg_d);
+                    steer_target.x += (nx / nlen) * rem;
+                    steer_target.z += (nz / nlen) * rem;
+                }
+            }
         }
-        Vec3 desired = to_wp * (target_spd / std::max(0.001f, dist));
 
-        // Gentle avoidance steering around player & other NPCs
+        Vec3 to_target{steer_target.x - npc.position.x, 0.0f, steer_target.z - npc.position.z};
+        float dist = to_target.length();
+        Vec3 dir = (dist > 0.001f) ? (to_target * (1.0f / dist)) : Vec3{std::sin(npc.yaw), 0.0f, -std::cos(npc.yaw)};
+
+        // Smooth arrival deceleration on final approach + natural curvature slowdown on tight turns
+        float target_spd = npc.walk_speed;
+        if (dist_to_final < 1.35f) {
+            target_spd *= clampf(0.32f + 0.68f * (dist_to_final / 1.35f), 0.32f, 1.0f);
+        }
+
+        // Gentle tangential avoidance around player & other NPCs (never stalls head-on!)
+        Vec3 avoid{0.0f, 0.0f, 0.0f};
         auto apply_avoid = [&](const Vec3& obs, float min_dist, float weight) {
             Vec3 away{npc.position.x - obs.x, 0.0f, npc.position.z - obs.z};
             float d = away.length();
-            if (d > 0.01f && d < min_dist) {
-                desired += away * ((min_dist - d) / d * weight);
+            if (d > 0.02f && d < min_dist) {
+                float strength = ((min_dist - d) / min_dist) * weight;
+                Vec3 n_away = away * (1.0f / d);
+                // Add slight right-hand tangential sidestep so two characters pass smoothly instead of deadlocking!
+                Vec3 tangent{-n_away.z, 0.0f, n_away.x};
+                avoid += (n_away * 0.72f + tangent * 0.55f) * strength;
             }
         };
-        apply_avoid(player_pos, 1.15f, 1.8f);
+        apply_avoid(player_pos, 1.15f, 1.25f);
         for (const auto& other : agents_) {
             if (other.id == npc.id) continue;
-            apply_avoid(other.position, 1.05f, 2.0f);
+            apply_avoid(other.position, 1.10f, 1.40f);
         }
 
-        float dspd = desired.length();
-        if (dspd > npc.walk_speed * 1.15f) desired = desired * ((npc.walk_speed * 1.15f) / dspd);
+        Vec3 desired_dir = dir * target_spd + avoid;
+        float desired_spd = desired_dir.length();
+        if (desired_spd > npc.walk_speed * 1.08f) {
+            desired_dir = desired_dir * ((npc.walk_speed * 1.08f) / desired_spd);
+            desired_spd = npc.walk_speed * 1.08f;
+        }
 
-        float steer = std::min(1.0f, dt * 6.5f);
-        npc.velocity.x += (desired.x - npc.velocity.x) * steer;
-        npc.velocity.z += (desired.z - npc.velocity.z) * steer;
+        // Turn-rate coupling: align body smoothly toward desired movement direction and slow slightly in sharp turns
+        if (desired_spd > 0.08f) {
+            float target_yaw = std::atan2(desired_dir.x, -desired_dir.z);
+            float diff = target_yaw - npc.yaw;
+            while (diff >  kPi) diff -= 2.0f * kPi;
+            while (diff < -kPi) diff += 2.0f * kPi;
+            const float turn_rate = 4.8f; // smooth human yaw rate (rad/s)
+            const float step_yaw = clampf(diff, -turn_rate * dt, turn_rate * dt);
+            npc.yaw += step_yaw;
+            const float inst_ang = step_yaw / std::max(0.001f, dt);
+            npc.angular_vel += (inst_ang - npc.angular_vel) * std::min(1.0f, dt * 10.0f);
+
+            // Reduce speed naturally on tight >60 deg turns so feet never skate sideways!
+            const float align = clampf(std::cos(diff), 0.35f, 1.0f);
+            desired_dir = desired_dir * align;
+        } else {
+            npc.angular_vel *= std::exp(-8.0f * dt);
+        }
+
+        // Inertial human acceleration & braking (smooth continuous speed curve!)
+        const float prev_spd = std::hypot(npc.velocity.x, npc.velocity.z);
+        const float steer_rate = (desired_dir.length() > prev_spd) ? 4.4f : 6.2f;
+        const float alpha = 1.0f - std::exp(-steer_rate * dt);
+        npc.velocity.x += (desired_dir.x - npc.velocity.x) * alpha;
+        npc.velocity.z += (desired_dir.z - npc.velocity.z) * alpha;
+
+        const Vec3 old_pos = npc.position;
         npc.position.x += npc.velocity.x * dt;
         npc.position.z += npc.velocity.z * dt;
 
         resolve_solid_collisions(npc, scene);
         resolve_ground_elevation(npc, scene, dt);
-        sync_held_item_position(npc, scene);
 
-        float hspd = std::sqrt(npc.velocity.x * npc.velocity.x + npc.velocity.z * npc.velocity.z);
-        if (hspd > 0.14f) {
-            float target_yaw = std::atan2(npc.velocity.x, -npc.velocity.z);
-            float diff = target_yaw - npc.yaw;
-            while (diff >  kPi) diff -= 2.0f * kPi;
-            while (diff < -kPi) diff += 2.0f * kPi;
-            // Rate-limited smooth turning (no robotic snapping!)
-            float max_turn = 5.2f * dt;
-            npc.yaw += clampf(diff, -max_turn, max_turn);
-            npc.walk_phase += dt * hspd * 3.8f;
+        // Compute true post-collision velocity & ground slope (ZERO running-in-place against walls!)
+        const float actual_vx = (npc.position.x - old_pos.x) / std::max(0.001f, dt);
+        const float actual_vy = (npc.position.y - old_pos.y) / std::max(0.001f, dt);
+        const float actual_vz = (npc.position.z - old_pos.z) / std::max(0.001f, dt);
+        npc.velocity.x = actual_vx;
+        npc.velocity.y = actual_vy;
+        npc.velocity.z = actual_vz;
+
+        const float hspd = std::hypot(actual_vx, actual_vz);
+        const float inst_accel = clampf((hspd - prev_spd) / std::max(0.001f, dt), -4.0f, 4.0f);
+        npc.accel_fwd += (inst_accel - npc.accel_fwd) * std::min(1.0f, dt * 8.0f);
+
+        const float inst_slope = (hspd > 0.12f) ? clampf(actual_vy / hspd, -0.55f, 0.55f) : 0.0f;
+        npc.ground_slope += (inst_slope - npc.ground_slope) * std::min(1.0f, dt * 8.0f);
+
+        // Stride-calibrated walk phase (matches human leg length: stride ~ 0.62..0.92m per step!)
+        if (hspd > 0.06f) {
+            const float stride_len = 0.64f + 0.24f * clampf(hspd / 2.2f, 0.0f, 1.0f);
+            npc.walk_phase += dt * (kPi * hspd / stride_len);
+            if (npc.walk_phase > 2.0f * kPi * 1000.0f) npc.walk_phase -= 2.0f * kPi * 1000.0f;
         }
+        sync_held_item_position(npc, scene);
     }
 
     // Pairwise NPC-to-NPC separation pass (prevents clipping/stacking between standing agents)

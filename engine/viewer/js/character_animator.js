@@ -72,38 +72,166 @@ export function createZeroPose() {
  * Generates target biomechanical pose for a given NPC state, time, locomotion speed, & context.
  * All angles tuned for natural, relaxed, lifelike human motion starting from a horizontal T-pose.
  */
-export function evaluateNaturalTargetPose(ctx) {
-  const {
-    t = 0,
-    phase = 0,
-    speed = 0,          // m/s (0 = idle, ~1.2 = walk, ~2.4 = jog)
-    posture = 'standing', // 'standing' | 'sitting' | 'lying'
-    greeting = false,
-    carrying = false,
-    interacting = false,
-    lookYaw = 0,        // desired head look-at yaw relative to body (-0.85..+0.85)
-    lookPitch = 0,      // desired head pitch (-0.35..+0.35)
-    seed = 0,
-  } = ctx;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / Math.max(1e-5, e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/**
+ * Persistent AAA Locomotion & Procedural Adaptation Controller (1 per character).
+ * Maintains continuous stride-calibrated phase, foot-settling when stopping, and
+ * critically-smoothed kinematic signals (speed, angularVel, accelFwd, groundSlope).
+ */
+export function createLocomotionController(seed = 0) {
+  return {
+    seed,
+    time: seed * 1.7,
+    walkPhase: 0,
+    smoothSpeed: 0,
+    smoothAngVel: 0,
+    smoothAccel: 0,
+    smoothSlope: 0,
+    gaitWeight: 0,
+    turnLean: 0,
+    pitchLean: 0,
+    lookYaw: 0,
+    lookPitch: 0,
+  };
+}
+
+/**
+ * Steps the locomotion controller at full render framerate (60–144 FPS) so gait never stutters or freezes.
+ */
+export function stepLocomotionController(loco, input, dt) {
+  const safeDt = clamp(dt || 0.016, 0.001, 0.05);
+  loco.time += safeDt;
+
+  const sitting = Boolean(input.sitting);
+  const lying = Boolean(input.lying);
+  const rawSpeed = (sitting || lying) ? 0 : Math.max(0, input.speed || 0);
+  const rawAng   = (sitting || lying) ? 0 : clamp(input.angularVel || 0, -5.0, 5.0);
+  const rawAccel = (sitting || lying) ? 0 : clamp(input.accelFwd || 0, -4.0, 4.0);
+  const rawSlope = (sitting || lying) ? 0 : clamp(input.groundSlope || 0, -0.5, 0.5);
+
+  // Smooth kinematic signals (faster ramp-up on start, gentle inertial settle on stop!)
+  const spdRate = (rawSpeed > loco.smoothSpeed) ? 9.5 : 6.8;
+  loco.smoothSpeed  += (rawSpeed - loco.smoothSpeed)  * (1 - Math.exp(-spdRate * safeDt));
+  loco.smoothAngVel += (rawAng   - loco.smoothAngVel) * (1 - Math.exp(-8.5 * safeDt));
+  loco.smoothAccel  += (rawAccel - loco.smoothAccel)  * (1 - Math.exp(-7.5 * safeDt));
+  loco.smoothSlope  += (rawSlope - loco.smoothSlope)  * (1 - Math.exp(-6.5 * safeDt));
+
+  // Smooth gait blend weight (0 = idle, 1 = full natural walk)
+  const targetGait = smoothstep(0.06, 0.58, loco.smoothSpeed);
+  const gaitRate = (targetGait > loco.gaitWeight) ? 8.5 : 5.8;
+  loco.gaitWeight += (targetGait - loco.gaitWeight) * (1 - Math.exp(-gaitRate * safeDt));
+
+  // Procedural GTA-style turn banking & acceleration pitch lean
+  const spdNorm = clamp(loco.smoothSpeed / 1.65, 0, 1.35);
+  const targetBank = clamp(loco.smoothAngVel * spdNorm * 0.065, -0.17, 0.17);
+  loco.turnLean += (targetBank - loco.turnLean) * (1 - Math.exp(-7.0 * safeDt));
+
+  const targetPitchLean = clamp(
+    -loco.smoothAccel * 0.028 - Math.max(0, loco.smoothSlope) * 0.24 - Math.max(0, spdNorm - 0.8) * 0.07,
+    -0.20, 0.12
+  );
+  loco.pitchLean += (targetPitchLean - loco.pitchLean) * (1 - Math.exp(-6.5 * safeDt));
+
+  // Stride-calibrated phase integration (ZERO foot-sliding!) + Foot-Settling on stop!
+  if (sitting || lying) {
+    loco.walkPhase = 0;
+  } else if (loco.smoothSpeed > 0.08) {
+    const strideLen = 0.64 + 0.24 * clamp(loco.smoothSpeed / 2.2, 0, 1);
+    const omega = (Math.PI * loco.smoothSpeed) / strideLen;
+    loco.walkPhase = (loco.walkPhase + omega * safeDt) % (Math.PI * 2);
+  } else if (loco.gaitWeight > 0.005) {
+    // Foot-Settling: gently finish the step to nearest double-support neutral phase (0 or PI)
+    const twoPi = Math.PI * 2;
+    const ph = ((loco.walkPhase % twoPi) + twoPi) % twoPi;
+    const nearest = (Math.abs(ph - Math.PI) < Math.min(ph, twoPi - ph)) ? Math.PI : (ph > Math.PI ? twoPi : 0);
+    loco.walkPhase = (ph + (nearest - ph) * (1 - Math.exp(-6.5 * safeDt))) % twoPi;
+  }
+
+  // Smooth gaze target tracking
+  const gRate = 1 - Math.exp(-7.5 * safeDt);
+  loco.lookYaw   += ((input.lookYaw   || 0) - loco.lookYaw)   * gRate;
+  loco.lookPitch += ((input.lookPitch || 0) - loco.lookPitch) * gRate;
+  return loco;
+}
+
+/**
+ * Asymmetric 60% Stance / 40% Swing human leg biomechanics evaluator!
+ * u in [0, 1): 0.00 = Heel-Strike, 0.30 = Mid-Stance, 0.60 = Toe-Off, 0.80 = Mid-Swing Peak.
+ */
+function evalBiomechanicalLeg(u, strideAmp, runBoost, slopeLift) {
+  const f = ((u % 1) + 1) % 1;
+  let thighX = 0;
+  let kneeX = 0;
+  let ankleX = 0;
+
+  if (f < 0.60) {
+    // === STANCE PHASE (60% of gait cycle — foot planted on ground!) ===
+    const t = f / 0.60;
+    thighX = strideAmp * (1.0 - 1.92 * t) + 0.04;
+    const cushion = Math.sin(clamp(t / 0.45, 0, 1) * Math.PI) * (0.16 + runBoost * 0.08);
+    const preSwing = smoothstep(0.72, 1.0, t) * 0.34;
+    kneeX = -(0.05 + cushion + preSwing);
+    if (t < 0.22) {
+      ankleX = 0.18 * (1.0 - t / 0.22);
+    } else if (t < 0.72) {
+      ankleX = -0.04 * ((t - 0.22) / 0.50);
+    } else {
+      ankleX = -0.04 - 0.26 * ((t - 0.72) / 0.28);
+    }
+  } else {
+    // === SWING PHASE (40% of gait cycle — graceful low pavement clearance for walk, higher lift for jog/stairs!) ===
+    const t = (f - 0.60) / 0.40;
+    const ease = t * t * (3 - 2 * t);
+    thighX = strideAmp * (-0.92 + 1.92 * ease) + 0.04 + Math.sin(t * Math.PI) * slopeLift * 0.35;
+    // Everyday walk peaks gently at ~0.62 rad (~35 deg); jog/stairs adds runBoost + slopeLift!
+    const peakKnee = 0.58 + runBoost * 0.52 + slopeLift * 0.55;
+    const swingBell = Math.sin(Math.pow(t, 0.85) * Math.PI);
+    kneeX = -(0.04 + swingBell * peakKnee + (1 - t) * 0.14);
+    ankleX = -0.24 * (1 - smoothstep(0.0, 0.45, t)) + 0.16 * smoothstep(0.55, 1.0, t);
+  }
+  return { thighX, kneeX, ankleX };
+}
+
+export function evaluateNaturalTargetPose(ctx = {}) {
+  const loco = ctx.loco || null;
+  const t         = loco ? loco.time : (ctx.t ?? ctx.time ?? 0);
+  const phase     = loco ? loco.walkPhase : (ctx.phase ?? ctx.walkPhase ?? 0);
+  const speed     = loco ? loco.smoothSpeed : (ctx.speed ?? 0);
+  const posture   = ctx.posture ?? (ctx.lying ? 'lying' : (ctx.sitting ? 'sitting' : 'standing'));
+  const greeting  = Boolean(ctx.greeting);
+  const carrying  = Boolean(ctx.carrying);
+  const interacting = Boolean(ctx.interacting);
+  const lookYaw   = loco ? loco.lookYaw : (ctx.lookYaw ?? 0);
+  const lookPitch = loco ? loco.lookPitch : (ctx.lookPitch ?? 0);
+  const seed      = loco ? loco.seed : (ctx.seed ?? 0);
+  const turnLean  = loco ? loco.turnLean : 0;
+  const pitchLean = loco ? loco.pitchLean : 0;
+  const slope     = loco ? loco.smoothSlope : 0;
+  const angVel    = loco ? loco.smoothAngVel : 0;
 
   const p = createZeroPose();
-  const breath = Math.sin(t * 1.9 + seed);
-  const slowSway = Math.sin(t * 0.72 + seed * 1.7);
-  const micro = Math.sin(t * 1.25 + seed * 2.3);
+  // Multi-frequency organic breathing & micro-life (never mechanical loop!)
+  const breath   = Math.sin(t * 1.65 + seed) * 0.72 + Math.sin(t * 0.78 + seed * 1.9) * 0.28;
+  const slowSway = Math.sin(t * 0.48 + seed * 2.3) * 0.70 + Math.sin(t * 0.23 + seed) * 0.30;
+  const micro    = Math.sin(t * 1.12 + seed * 0.7);
 
   // Base relaxed arms-down angle from horizontal T-pose (~71 deg down, slight natural forward angle!)
-  const baseDrop = 1.24; // ~71 deg down from horizontal -> natural relaxed A-pose beside shorts!
+  const baseDrop = 1.24;
   p.lClavZ = 0.08;
   p.rClavZ = 0.08;
   p.lArmDrop = baseDrop;
   p.rArmDrop = baseDrop;
   p.lArmFwd = 0.05;
   p.rArmFwd = 0.05;
-  p.lElbowBend = 0.18; // slight relaxed physiological elbow curl!
+  p.lElbowBend = 0.18;
   p.rElbowBend = 0.18;
 
   if (posture === 'sitting') {
-    // Natural seated pose on Chair_01 (90-deg hips & knees, relaxed forearms resting forward)
     p.hipDY = -0.18;
     p.hipDZ = -0.02;
     p.pelvisPitch = 0.05;
@@ -117,7 +245,6 @@ export function evaluateNaturalTargetPose(ctx) {
     p.rKneeX = -1.42;
     p.lAnkleX = -0.06;
     p.rAnkleX = -0.06;
-    // Relaxed arms resting over lap
     p.lArmDrop = 1.08;
     p.rArmDrop = 1.08;
     p.lArmFwd = 0.42;
@@ -126,14 +253,12 @@ export function evaluateNaturalTargetPose(ctx) {
     p.rElbowBend = 0.85;
     p.lArmTwist = 0.25;
     p.rArmTwist = 0.25;
-    // Subtle attentive head movement while seated
-    p.headYaw = Math.max(-0.75, Math.min(0.75, lookYaw + Math.sin(t * 0.55 + seed) * 0.14));
-    p.headPitch = Math.max(-0.30, Math.min(0.30, lookPitch + Math.sin(t * 0.9) * 0.04));
+    p.headYaw = clamp(lookYaw + Math.sin(t * 0.55 + seed) * 0.14, -0.75, 0.75);
+    p.headPitch = clamp(lookPitch + Math.sin(t * 0.9) * 0.04, -0.30, 0.30);
     return p;
   }
 
   if (posture === 'lying') {
-    // Relaxed sleeping pose with slow calm breathing
     const sleepBreath = Math.sin(t * 1.15 + seed);
     p.chestPitch = sleepBreath * 0.035;
     p.lArmDrop = 1.24;
@@ -148,121 +273,211 @@ export function evaluateNaturalTargetPose(ctx) {
     return p;
   }
 
-  // Locomotion blend factor (0 = pure idle, 1 = full natural walk)
-  const walkAmt = Math.max(0, Math.min(1, speed / 1.15));
-  const runBoost = Math.max(0, Math.min(0.45, (speed - 1.35) / 1.4));
+  // Smooth locomotion blend factor (0 = pure idle, 1 = full natural walk)
+  const walkAmt   = loco ? loco.gaitWeight : clamp(speed / 1.15, 0, 1);
+  const runBoost  = clamp((speed - 1.45) / 1.35, 0, 0.48);
+  const slopeLift = Math.max(0, slope);
 
-  if (walkAmt > 0.01) {
-    // === BIOMECHANICAL NATURAL HUMAN WALK / JOG CYCLE ===
+  if (walkAmt > 0.005) {
+    // === LAYER 1: AAA ASYMMETRIC BIOMECHANICAL HUMAN GAIT (60% Stance / 40% Swing) ===
+    const twoPi = Math.PI * 2;
+    const uL = (((phase / twoPi) % 1) + 1) % 1;
+    const uR = (uL + 0.5) % 1;
     const s = Math.sin(phase);
-    const c = Math.cos(phase);
-    const s2 = Math.sin(phase * 2.0);
-    const c2 = Math.cos(phase * 2.0);
 
-    const strideAmp = (0.50 + runBoost * 0.35) * walkAmt;
+    const strideAmp = (0.48 + runBoost * 0.34) * walkAmt;
+    const leftLeg  = evalBiomechanicalLeg(uL, strideAmp, runBoost, slopeLift);
+    const rightLeg = evalBiomechanicalLeg(uR, strideAmp, runBoost, slopeLift);
 
-    // 1. Pelvis translation & 3-axis gait oscillation (vertical bob + lateral weight shift!)
-    p.hipDY = (-Math.abs(s) * 0.028 + 0.014) * walkAmt;
-    p.hipDX = c * 0.022 * walkAmt;
-    p.pelvisYaw = s * 0.13 * walkAmt;        // pelvis rotates forward with advancing leg
-    p.pelvisRoll = -c * 0.055 * walkAmt;     // Trendelenburg hip drop on swing side
-    p.pelvisPitch = (-0.04 - runBoost * 0.08) * walkAmt;
+    // 1. Pelvis Center-of-Mass: double-frequency vertical bounce + lateral weight shift + pelvic list!
+    p.hipDY = (Math.cos(phase * 2.0 - 0.35) * 0.022 - 0.012 - runBoost * 0.014) * walkAmt;
+    p.hipDX = Math.cos(phase - 0.25) * 0.024 * walkAmt;
+    p.pelvisYaw   = Math.cos(phase) * 0.12 * walkAmt;
+    p.pelvisRoll  = Math.sin(phase) * 0.052 * walkAmt;
+    p.pelvisPitch = (-0.035 - runBoost * 0.07) * walkAmt;
 
-    // 2. Spine & Chest counter-rotation (natural human torque balance!)
-    p.spineYaw = -s * 0.09 * walkAmt;
-    p.chestYaw = -s * 0.14 * walkAmt;
-    p.spineRoll = c * 0.035 * walkAmt;
-    p.chestRoll = c * 0.03 * walkAmt;
-    p.spinePitch = (-0.03 - runBoost * 0.05) * walkAmt + breath * 0.015;
-    p.chestPitch = -0.02 * walkAmt + breath * 0.02;
+    // 2. Spine & Chest counter-rotation (cancels pelvic torque smoothly!)
+    p.spineYaw   = -Math.cos(phase) * 0.085 * walkAmt;
+    p.chestYaw   = -Math.cos(phase) * 0.135 * walkAmt;
+    p.spineRoll  = -Math.sin(phase) * 0.034 * walkAmt;
+    p.chestRoll  = -Math.sin(phase) * 0.028 * walkAmt;
+    p.spinePitch = (-0.028 - runBoost * 0.045) * walkAmt + breath * 0.014;
+    p.chestPitch = -0.018 * walkAmt + breath * 0.018;
 
-    // 3. Asymmetric biomechanical legs (straighter stance leg, smooth high knee clearance on swing!)
-    const lSwing = s;
-    const rSwing = -s;
-    p.lThighX = (lSwing * strideAmp + 0.06 * walkAmt);
-    p.rThighX = (rSwing * strideAmp + 0.06 * walkAmt);
+    // 3. Asymmetric legs (zero foot-sliding, crisp knee lift, realistic ankle roll!)
+    p.lThighX = leftLeg.thighX  * walkAmt;
+    p.rThighX = rightLeg.thighX * walkAmt;
+    p.lKneeX  = leftLeg.kneeX   * walkAmt;
+    p.rKneeX  = rightLeg.kneeX  * walkAmt;
+    p.lAnkleX = leftLeg.ankleX  * walkAmt;
+    p.rAnkleX = rightLeg.ankleX * walkAmt;
+    p.lThighZ = 0.02 * walkAmt;
+    p.rThighZ = 0.02 * walkAmt;
 
-    // Knee bends strongly during swing phase (when cos(phase) < 0 for L, > 0 for R) + gentle cushion on heel-strike!
-    const lSwingLift = Math.max(0, -c);
-    const rSwingLift = Math.max(0,  c);
-    const lHeelCush  = Math.max(0,  s) * 0.14;
-    const rHeelCush  = Math.max(0, -s) * 0.14;
-    p.lKneeX = -(lSwingLift * (0.78 + runBoost * 0.45) + lHeelCush + 0.06) * walkAmt;
-    p.rKneeX = -(rSwingLift * (0.78 + runBoost * 0.45) + rHeelCush + 0.06) * walkAmt;
-
-    // Ankle dorsiflexion on heel-strike & plantarflexion on toe-off!
-    p.lAnkleX = (s * 0.16 - lSwingLift * 0.14) * walkAmt;
-    p.rAnkleX = (-s * 0.16 - rSwingLift * 0.14) * walkAmt;
-
-    // 4. Opposing natural arm swing with phase-delayed elbow flex!
-    const armAmp = (0.44 + runBoost * 0.25) * walkAmt;
-    p.lArmFwd = 0.06 - s * armAmp;
-    p.rArmFwd = 0.06 + s * armAmp;
-    p.lArmDrop = baseDrop - 0.04 * walkAmt;
-    p.rArmDrop = baseDrop - 0.04 * walkAmt;
-    // Elbow bends more when swinging forward, relaxes slightly on backswing!
-    p.lElbowBend = 0.20 + (0.28 + Math.max(0, -s) * 0.36 + runBoost * 0.35) * walkAmt;
-    p.rElbowBend = 0.20 + (0.28 + Math.max(0,  s) * 0.36 + runBoost * 0.35) * walkAmt;
-    p.lWristBend = -s * 0.08 * walkAmt;
-    p.rWristBend =  s * 0.08 * walkAmt;
+    // 4. Opposing pendular arm swing with relaxed everyday elbow curve & physiological phase lag!
+    const armPhase = phase - 0.22;
+    const aC = Math.cos(armPhase);
+    const armAmp = (0.34 + runBoost * 0.28) * walkAmt;
+    p.lArmFwd = -0.02 - aC * armAmp;
+    p.rArmFwd = -0.02 + aC * armAmp;
+    p.lArmDrop = baseDrop - 0.03 * walkAmt;
+    p.rArmDrop = baseDrop - 0.03 * walkAmt;
+    p.lElbowBend = 0.14 + (0.09 + Math.max(0, -aC) * 0.24 + runBoost * 0.42) * walkAmt;
+    p.rElbowBend = 0.14 + (0.09 + Math.max(0,  aC) * 0.24 + runBoost * 0.42) * walkAmt;
+    p.lWristBend = -aC * 0.08 * walkAmt;
+    p.rWristBend =  aC * 0.08 * walkAmt;
+    p.lClavZ += -s * 0.022 * walkAmt;
+    p.rClavZ +=  s * 0.022 * walkAmt;
   }
 
-  // === ALIVE BREATHING & WEIGHT-SHIFT IDLE (Blends out smoothly as walkAmt -> 1) ===
+  // === LAYER 2: ALIVE BREATHING & WEIGHT-SHIFT IDLE ===
   const idleAmt = 1.0 - walkAmt;
-  if (idleAmt > 0.01) {
-    p.hipDX += slowSway * 0.018 * idleAmt;
-    p.pelvisRoll += slowSway * 0.032 * idleAmt;
-    p.spineRoll -= slowSway * 0.026 * idleAmt;
-    p.chestPitch += breath * 0.026 * idleAmt;
+  if (idleAmt > 0.005) {
+    p.hipDX += slowSway * 0.020 * idleAmt;
+    p.pelvisRoll += slowSway * 0.036 * idleAmt;
+    p.spineRoll -= slowSway * 0.030 * idleAmt;
+    p.chestPitch += breath * 0.028 * idleAmt;
     p.lClavZ += (0.02 - breath * 0.022) * idleAmt;
     p.rClavZ += (0.02 - breath * 0.022) * idleAmt;
-    p.lArmDrop += (breath * 0.025 + micro * 0.018) * idleAmt;
-    p.rArmDrop += (breath * 0.025 - micro * 0.018) * idleAmt;
+    p.lArmDrop += (breath * 0.024 + micro * 0.016) * idleAmt;
+    p.rArmDrop += (breath * 0.024 - micro * 0.016) * idleAmt;
     p.lElbowBend += (0.05 + micro * 0.04) * idleAmt;
     p.rElbowBend += (0.05 - micro * 0.04) * idleAmt;
-    // Slight relaxed stance knee softness
-    p.lKneeX -= Math.max(0, -slowSway) * 0.05 * idleAmt;
-    p.rKneeX -= Math.max(0,  slowSway) * 0.05 * idleAmt;
+    p.lKneeX -= Math.max(0, -slowSway) * 0.06 * idleAmt;
+    p.rKneeX -= Math.max(0,  slowSway) * 0.06 * idleAmt;
   }
 
-  // === EXPRESSIVE OVERLAYS (Carry, Greeting Wave, Interact Reach) ===
+  // === LAYER 3: GTA-STYLE PROCEDURAL ADAPTATION (Turn Banking, Inertia Pitch, Slope) ===
+  p.pelvisRoll += turnLean * 0.45;
+  p.spineRoll  += turnLean * 0.55;
+  p.chestRoll  += turnLean * 0.45;
+  p.spinePitch += pitchLean * 0.55;
+  p.chestPitch += pitchLean * 0.45;
+  p.chestYaw   += clamp(lookYaw, -0.7, 0.7) * 0.16;
+
+  // === LAYER 4: INDEPENDENT UPPER-BODY EXPRESSIVE OVERLAYS (Works seamlessly WHILE walking!) ===
   if (carrying) {
-    // Natural right-hand carrying hold in front of waist/hip!
+    const carryBob = Math.cos(phase * 2.0) * 0.04 * walkAmt;
     p.rClavZ = 0.04;
-    p.rArmDrop = 0.96;
-    p.rArmFwd = 0.44;
+    p.rArmDrop = 0.96 + carryBob;
+    p.rArmFwd = 0.46;
     p.rArmTwist = 0.25;
-    p.rElbowBend = 1.05;
+    p.rElbowBend = 1.05 + carryBob;
     p.rWristBend = 0.12;
   } else if (greeting) {
-    // Friendly expressive wave at player (upper arm lifted + rotated outward so forearm waves UPWARD, palm facing player!)
     const wave = Math.sin(t * 7.2);
-    p.rClavZ = -0.18;           // shoulder elevates naturally!
-    p.rArmDrop = -0.22;         // lifts upper arm slightly above horizontal
-    p.rArmFwd = 0.22;           // slightly forward toward player
-    p.rArmTwist = 1.38;         // rotates elbow hinge plane from -Z to +Y so forearm points UP!
+    p.rClavZ = -0.18;
+    p.rArmDrop = -0.22;
+    p.rArmFwd = 0.22;
+    p.rArmTwist = 1.38;
     p.rElbowBend = 1.32 + wave * 0.28;
     p.rWristBend = wave * 0.22;
-    p.chestRoll += -0.05;
-    p.headRoll += 0.08;
-    p.headPitch += 0.05 + Math.sin(t * 2.8) * 0.04;
+    p.chestRoll += -0.04;
+    p.headRoll += 0.07;
+    p.headPitch += 0.04 + Math.sin(t * 2.8) * 0.03;
   } else if (interacting) {
-    // Smooth forward reach toward table / radio / chest
     const reach = 0.5 + 0.5 * Math.sin(t * 3.2);
-    p.spinePitch -= 0.10;
-    p.chestPitch -= 0.08;
+    p.spinePitch -= 0.09;
+    p.chestPitch -= 0.07;
     p.rClavZ = -0.05;
     p.rArmDrop = 0.65 - reach * 0.18;
     p.rArmFwd = 0.72 + reach * 0.20;
     p.rElbowBend = 0.45 + reach * 0.22;
   }
 
-  // Natural head counter-stabilization + smooth gaze look-at
-  const glance = Math.sin(t * 0.62 + seed) * 0.12 * idleAmt;
-  p.headYaw = Math.max(-0.82, Math.min(0.82, lookYaw + glance - (p.chestYaw * 0.55)));
-  p.headPitch = Math.max(-0.34, Math.min(0.34, lookPitch + breath * 0.015));
+  // === LAYER 5: HEAD STABILIZATION + LOOK-INTO-TURN + GAZE LOOK-AT ===
+  const lookIntoTurn = clamp(-angVel * 0.14 * walkAmt, -0.35, 0.35);
+  const idleGlance = (Math.sin(t * 0.58 + seed) * 0.12 + Math.sin(t * 0.21 + seed * 3.1) * 0.09) * idleAmt;
+  p.headYaw = clamp(lookYaw + lookIntoTurn + idleGlance - (p.chestYaw * 0.55), -0.82, 0.82);
+  p.headPitch = clamp(lookPitch + breath * 0.015 - pitchLean * 0.35, -0.34, 0.34);
 
   return p;
+}
+
+/**
+ * Evaluates the same AAA asymmetric biomechanical walk + turn-lean + upper-body layering
+ * for the secondary procedural single-mesh NPCs (Mateus & Kito in character_mesh.js)!
+ */
+export function evaluateSimpleRigPose(loco, opts = {}) {
+  const sitting = Boolean(opts.sitting);
+  const lying = Boolean(opts.lying);
+  const holding = Boolean(opts.carrying);
+  const reaching = Boolean(opts.interacting);
+  const talking = Boolean(opts.greeting);
+  const t = loco.time;
+  const breath = Math.sin(t * 1.65 + loco.seed);
+
+  const pose = {
+    hipDY: 0, hipDZ: 0,
+    pelvisYaw: 0, pelvisPitch: 0,
+    spinePitch: breath * 0.016, spineYaw: 0,
+    chestPitch: 0, chestYaw: 0,
+    headPitch: clamp(loco.lookPitch, -0.30, 0.30),
+    headYaw: clamp(loco.lookYaw, -0.72, 0.72),
+    lUpperX: 0, lElbowX: 0.16, lSplayZ: 0,
+    rUpperX: 0, rElbowX: 0.16, rSplayZ: 0,
+    lThighX: 0, lKneeX: 0,
+    rThighX: 0, rKneeX: 0,
+  };
+
+  if (sitting) {
+    pose.hipDY = -0.35;
+    pose.hipDZ = 0.06;
+    pose.lThighX = 1.50; pose.lKneeX = -1.46;
+    pose.rThighX = 1.50; pose.rKneeX = -1.46;
+    pose.lUpperX = 0.42; pose.lElbowX = 0.74;
+    pose.rUpperX = holding ? 0.62 : 0.42;
+    pose.rElbowX = holding ? 0.86 : 0.74;
+    return pose;
+  }
+  if (lying) {
+    pose.lThighX = 0.04; pose.lKneeX = -0.06;
+    pose.rThighX = 0.02; pose.rKneeX = -0.04;
+    pose.lUpperX = 0.05; pose.lElbowX = 0.14;
+    pose.rUpperX = 0.05; pose.rElbowX = 0.14;
+    return pose;
+  }
+
+  const walkAmt = loco.gaitWeight;
+  const runBoost = clamp((loco.smoothSpeed - 1.45) / 1.35, 0, 0.45);
+  const slopeLift = Math.max(0, loco.smoothSlope);
+
+  if (walkAmt > 0.005) {
+    const twoPi = Math.PI * 2;
+    const uL = (((loco.walkPhase / twoPi) % 1) + 1) % 1;
+    const uR = (uL + 0.5) % 1;
+    const strideAmp = (0.48 + runBoost * 0.30) * walkAmt;
+    const L = evalBiomechanicalLeg(uL, strideAmp, runBoost, slopeLift);
+    const R = evalBiomechanicalLeg(uR, strideAmp, runBoost, slopeLift);
+
+    pose.hipDY = (Math.cos(loco.walkPhase * 2.0 - 0.35) * 0.022 + 0.012) * walkAmt;
+    pose.pelvisYaw = Math.cos(loco.walkPhase) * 0.10 * walkAmt;
+    pose.chestYaw  = -Math.cos(loco.walkPhase) * 0.14 * walkAmt;
+    pose.spinePitch += loco.pitchLean * 0.6;
+
+    pose.lThighX = L.thighX * walkAmt;
+    pose.rThighX = R.thighX * walkAmt;
+    pose.lKneeX  = L.kneeX  * walkAmt;
+    pose.rKneeX  = R.kneeX  * walkAmt;
+
+    const aC = Math.cos(loco.walkPhase - 0.22);
+    pose.lUpperX = -0.02 - aC * 0.34 * walkAmt;
+    pose.rUpperX = -0.02 + aC * 0.34 * walkAmt;
+    pose.lElbowX = 0.14 + (0.09 + Math.max(0, -aC) * 0.24 + runBoost * 0.38) * walkAmt;
+    pose.rElbowX = 0.14 + (0.09 + Math.max(0,  aC) * 0.24 + runBoost * 0.38) * walkAmt;
+  }
+
+  if (holding || reaching) {
+    pose.rUpperX = 0.58;
+    pose.rElbowX = 0.78;
+  } else if (talking) {
+    const wave = Math.sin(t * 6.4);
+    pose.rUpperX = 0.82 + wave * 0.18;
+    pose.rElbowX = 1.05 + wave * 0.22;
+    pose.rSplayZ = 0.28;
+  }
+  pose.headYaw = clamp(loco.lookYaw - loco.smoothAngVel * 0.14 * walkAmt - pose.chestYaw * 0.5, -0.75, 0.75);
+  return pose;
 }
 
 /**

@@ -64,6 +64,9 @@ struct NpcAgent {
     Vec3 position{0.0f, 0.0f, 0.0f};
     Vec3 velocity{0.0f, 0.0f, 0.0f};
     float yaw = 0.0f;
+    float angular_vel = 0.0f;      // rad/s turning rate (drives procedural banking/lean)
+    float accel_fwd = 0.0f;        // m/s^2 forward accel/decel (drives inertia pitch lean)
+    float ground_slope = 0.0f;     // local terrain slope dy/ds (drives ramp/stair gait)
     float radius = 0.32f;
     float walk_speed = 1.65f;
     float walk_phase = 0.0f;
@@ -84,6 +87,8 @@ struct NpcAgent {
 
     float state_timer = 0.0f;
     float social_cooldown = 0.0f;
+    float player_greet_cooldown = 0.0f; // Prevents stop-go-stop loops when player stands nearby!
+    float wave_timer = 0.0f;            // Upper-body friendly wave (works while walking too!)
     float reach_timer = 0.0f;           // Drives right-arm reach animation when interacting
     float radio_reaction_cd = 0.0f;
     uint32_t target_entity_id = 0;
