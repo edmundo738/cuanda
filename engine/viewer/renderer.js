@@ -1,7 +1,7 @@
-import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.6';
-import { SHADOW_VS, SHADOW_FS, MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.6';
-import { createRadioController } from '/js/audio.js?v=3.6';
-import { buildCharacterLibrary } from '/js/character_mesh.js?v=3.6';
+import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.7';
+import { SHADOW_VS, SHADOW_FS, MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.7';
+import { createRadioController } from '/js/audio.js?v=3.7';
+import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=3.7';
 
 (() => {
   'use strict';
@@ -181,7 +181,11 @@ import { buildCharacterLibrary } from '/js/character_mesh.js?v=3.6';
 
   const unitBoxVAO   = createUnitBoxVAO();
   const unitRampVAOs = [0, 1, 2, 3].map((d) => createUnitRampVAO(d));
-  const charLib      = buildCharacterLibrary(gl);
+  const charRigs = {
+    1: createSingleMeshCharacter('male_short'),
+    2: createSingleMeshCharacter('female_bob'),
+    3: createSingleMeshCharacter('male_cap'),
+  };
 
   // ---------- Texture Cache (C++20 baked BMPs + Real GLB Embedded PNGs [BUG-004]) ----------
   const textures = new Map();
@@ -909,189 +913,129 @@ import { buildCharacterLibrary } from '/js/character_mesh.js?v=3.6';
     drawVAO(unitBoxVAO, m, e.material, c, uvScale, uvMode, e.size, hl, true);
   }
 
-  function drawSculpt(vao, matrix, color, hl) {
-    drawVAO(vao, matrix, 'plaster', color, [1, 1], 0, [1, 1, 1], hl, false);
+  function ensureNpcSkinInstance(npc) {
+    if (!npc.meshInst) {
+      const rig = charRigs[npc.id] || charRigs[1];
+      npc.meshInst = createSkinnedCharacterInstance(gl, rig);
+    }
+    return npc.meshInst;
   }
 
-  function renderNpc(npc) {
-    const hl = (npc.id === player.focusNpcId) ? 1.0 : 0.0;
-    const isFemale = (npc.id === 2);
+  function updateNpcSkin(npc) {
+    const inst = ensureNpcSkinInstance(npc);
     const spd = Math.hypot(npc.vx || 0, npc.vz || 0);
     const speedNorm = Math.min(1, spd / 1.55);
     const wp = npc.walkPhase || 0;
     const ip = npc.idlePhase || 0;
-    const breath = Math.sin(ip) * 0.008;
+    const sitting = Boolean(npc.seated && !npc.lying);
+    const holding = Boolean(npc.heldEntityId);
+    const reaching = (npc.reachTimer || 0) > 0.05;
+    const talking = (npc.state === 'socializing' || npc.state === 'react_player');
+
+    const pose = {
+      hipDY: 0, hipDZ: 0,
+      pelvisYaw: 0, pelvisPitch: 0,
+      spinePitch: Math.sin(ip) * 0.015, spineYaw: 0,
+      chestPitch: 0, chestYaw: 0,
+      headPitch: talking ? Math.sin(ip * 1.8) * 0.07 : (sitting && holding ? -0.18 : 0),
+      headYaw: talking ? Math.sin(ip * 0.9) * 0.10 : 0,
+      lUpperX: 0, lElbowX: 0.14, lSplayZ: 0,
+      rUpperX: 0, rElbowX: 0.14, rSplayZ: 0,
+      lThighX: 0, lKneeX: 0,
+      rThighX: 0, rKneeX: 0,
+    };
+
+    if (sitting) {
+      pose.hipDY = -0.35;
+      pose.hipDZ = 0.06; // Back rests cleanly against chair backrest (+Z), knees forward (-Z)!
+      pose.lThighX = 1.50; pose.lKneeX = -1.46;
+      pose.rThighX = 1.50; pose.rKneeX = -1.46;
+      pose.lUpperX = 0.42; pose.lElbowX = 0.74;
+      pose.rUpperX = holding ? 0.62 : 0.42;
+      pose.rElbowX = holding ? 0.86 : 0.74;
+    } else if (npc.lying) {
+      pose.lThighX = 0.04; pose.lKneeX = -0.06;
+      pose.rThighX = 0.02; pose.rKneeX = -0.04;
+      pose.lUpperX = 0.05; pose.lElbowX = 0.14;
+      pose.rUpperX = 0.05; pose.rElbowX = 0.14;
+    } else {
+      const bob = Math.abs(Math.sin(wp)) * speedNorm * 0.028;
+      const twist = Math.sin(wp) * speedNorm * 0.08;
+      pose.hipDY = bob;
+      pose.pelvisYaw = twist;
+      pose.chestYaw = -twist * 1.4;
+
+      const lThigh = Math.sin(wp) * speedNorm * 0.52;
+      const rThigh = -lThigh;
+      // Knee bends ONLY backward during swing-through!
+      pose.lThighX = lThigh;
+      pose.rThighX = rThigh;
+      pose.lKneeX = -Math.max(0, Math.cos(wp)) * speedNorm * 0.62;
+      pose.rKneeX = -Math.max(0, -Math.cos(wp)) * speedNorm * 0.62;
+
+      const talkWave = talking ? (0.34 + Math.sin(ip * 2.2) * 0.24) : 0;
+      const lArmSwing = -Math.sin(wp) * speedNorm * 0.42;
+      const rArmSwing =  Math.sin(wp) * speedNorm * 0.42;
+      pose.lUpperX = talking ? talkWave * 0.55 : lArmSwing;
+      pose.lElbowX = 0.14 + Math.max(0, lArmSwing) * 0.42 + (talking ? 0.44 : 0);
+      pose.rUpperX = (holding || reaching) ? 0.58 : (talking ? talkWave : rArmSwing);
+      pose.rElbowX = (holding || reaching) ? 0.72 : (0.14 + Math.max(0, rArmSwing) * 0.42 + (talking ? 0.52 : 0));
+    }
+
+    inst.updatePose(pose);
+  }
+
+  function renderNpc(npc) {
+    const inst = ensureNpcSkinInstance(npc);
+    const hl = (npc.id === player.focusNpcId) ? 1.0 : 0.0;
+    const isFemale = (npc.id === 2);
 
     // Right-handed rotateY(-npc.yaw) aligns local -Z EXACTLY with forward (sin(yaw), 0, -cos(yaw))!
     let root = mat4.mul(mat4.translate(npc.x, npc.y, npc.z), mat4.rotateY(-npc.yaw));
 
     // Lying posture on Bed_01 (back on mattress y=0.50, face up, head on pillow at -Z, feet at +Z!)
     if (npc.lying) {
-      root = mat4.mul(root, mat4.translate(0, 0.62, 0.05));
+      root = mat4.mul(root, mat4.translate(0, 0.59, 0.04));
       root = mat4.mul(root, mat4.rotateY(Math.PI));
       root = mat4.mul(root, mat4.rotateX(Math.PI * 0.5));
-      root = mat4.mul(root, mat4.translate(0, -0.88, 0));
+      root = mat4.mul(root, mat4.translate(0, -0.92, 0));
     }
 
-    const sitting = Boolean(npc.seated && !npc.lying);
-    const bob = (sitting || npc.lying) ? 0 : Math.abs(Math.sin(wp)) * speedNorm * 0.032;
-    const hipY = sitting ? 0.54 : (0.88 + bob);
-    const hipZ = sitting ? 0.06 : 0.0; // Rests cleanly against chair backrest (+Z), zero clipping!
-    const hipTwist = (sitting || npc.lying) ? 0 : Math.sin(wp) * speedNorm * 0.08;
+    if (activePass === 'shadow') {
+      gl.uniformMatrix4fv(sLoc.model, false, root);
+      gl.bindVertexArray(inst.vao);
+      gl.drawElements(gl.TRIANGLES, inst.totalCount, inst.idxType, 0);
+      return;
+    }
 
-    const hipX = isFemale ? 0.094 : 0.098;
-    const pantsDark = [npc.pants[0] * 0.90, npc.pants[1] * 0.90, npc.pants[2] * 0.90];
-    const shoeCol = isFemale ? [0.22, 0.16, 0.15] : [0.15, 0.14, 0.14];
-    const beltCol = [0.18, 0.13, 0.10];
-    const collarCol = [npc.shirt[0] * 0.84, npc.shirt[1] * 0.84, npc.shirt[2] * 0.84];
-    const skinShade = [npc.skin[0] * 0.91, npc.skin[1] * 0.90, npc.skin[2] * 0.89];
-    const lipCol = [
-      Math.min(1, npc.skin[0] * 0.86 + 0.14),
-      npc.skin[1] * 0.64,
-      npc.skin[2] * 0.62
-    ];
-
-    const pelvisM = mat4.mul(root, mat4.mul(mat4.translate(0, hipY, hipZ), mat4.rotateY(hipTwist)));
-
-    // Sculpted Pelvis & Waistband
-    drawSculpt(isFemale ? charLib.pelvisFemale : charLib.pelvisMale, pelvisM, npc.pants, hl);
-    drawSculpt(isFemale ? charLib.beltFemale : charLib.beltMale, pelvisM, beltCol, hl);
-
-    // Helper: 2-segment sculpted anatomical leg (thigh -> knee cap -> calf/shin -> sculpted shoe)
-    // Remember: +rotateX swings downward limb FORWARD toward -Z (facing direction)!
-    const drawLeg = (sideX, thighAng, kneeBend, footPitch = 0) => {
-      const hipM = mat4.mul(pelvisM, mat4.mul(mat4.translate(sideX, 0, 0), mat4.rotateX(thighAng)));
-      drawSculpt(isFemale ? charLib.thighFemale : charLib.thighMale, hipM, npc.pants, hl);
-
-      const kneeM = mat4.mul(hipM, mat4.translate(0, -0.40, 0));
-      drawSculpt(charLib.joint, kneeM, pantsDark, hl);
-
-      const shinM = mat4.mul(kneeM, mat4.rotateX(kneeBend));
-      drawSculpt(isFemale ? charLib.shinFemale : charLib.shinMale, shinM, pantsDark, hl);
-
-      const ankleM = mat4.mul(shinM, mat4.mul(mat4.translate(0, -0.40, 0), mat4.rotateX(footPitch)));
-      drawSculpt(charLib.shoe, ankleM, shoeCol, hl);
+    const palette = {
+      [MAT.SKIN]:       npc.skin,
+      [MAT.SKIN_SHADE]: [npc.skin[0] * 0.90, npc.skin[1] * 0.88, npc.skin[2] * 0.86],
+      [MAT.SHIRT]:      npc.shirt,
+      [MAT.SHIRT_DARK]: [npc.shirt[0] * 0.82, npc.shirt[1] * 0.82, npc.shirt[2] * 0.82],
+      [MAT.PANTS]:      npc.pants,
+      [MAT.BELT]:       [0.18, 0.13, 0.10],
+      [MAT.SHOE]:       isFemale ? [0.22, 0.16, 0.15] : [0.15, 0.14, 0.14],
+      [MAT.HAIR]:       isFemale ? [0.22, 0.13, 0.10] : [0.12, 0.10, 0.09],
+      [MAT.SCLERA]:     [0.97, 0.96, 0.94],
+      [MAT.IRIS]:       [0.11, 0.07, 0.05],
+      [MAT.LASH]:       [0.08, 0.05, 0.04],
+      [MAT.LIPS]:       [Math.min(1, npc.skin[0] * 0.88 + 0.14), npc.skin[1] * 0.60, npc.skin[2] * 0.58],
+      [MAT.CAP]:        [0.18, 0.26, 0.42],
+      [MAT.CAP_BRIM]:   [0.13, 0.19, 0.32],
     };
 
-    if (sitting) {
-      // Properly seated: thighs forward (-Z toward table!), knees bent 90° down, shoes flat!
-      drawLeg(-hipX, 1.52, -1.48, -0.04);
-      drawLeg( hipX, 1.52, -1.48, -0.04);
-    } else if (npc.lying) {
-      drawLeg(-hipX, 0.05, -0.08, 0.18);
-      drawLeg( hipX, 0.03, -0.05, 0.18);
-    } else {
-      const lThigh = Math.sin(wp) * speedNorm * 0.54;
-      const rThigh = -lThigh;
-      // Knee ONLY bends backward during swing-through (natural human gait!)
-      const lKnee = -Math.max(0, Math.cos(wp)) * speedNorm * 0.62;
-      const rKnee = -Math.max(0, -Math.cos(wp)) * speedNorm * 0.62;
-      drawLeg(-hipX, lThigh, lKnee, -(lThigh + lKnee) * 0.35);
-      drawLeg( hipX, rThigh, rKnee, -(rThigh + rKnee) * 0.35);
-    }
-
-    // Counter-rotating upper torso + subtle breathing (lifelike weight transfer!)
-    const torsoBase = mat4.mul(
-      pelvisM,
-      mat4.mul(mat4.translate(0, breath, 0), mat4.rotateY(-hipTwist * 1.45))
-    );
-    drawSculpt(isFemale ? charLib.torsoFemale : charLib.torsoMale, torsoBase, npc.shirt, hl);
-    drawSculpt(charLib.collar, torsoBase, collarCol, hl);
-
-    // Helper: 2-segment sculpted arm (sleeve cap + upper arm -> elbow joint -> tapered forearm -> sculpted hand)
-    const shX = isFemale ? 0.152 : 0.190;
-    const shY = isFemale ? 0.448 : 0.452;
-    const upperLen = isFemale ? 0.270 : 0.280;
-    const foreLen  = isFemale ? 0.250 : 0.260;
-
-    const drawArm = (isRight, upperAng, elbowAng, splayZ) => {
-      const sideX = isRight ? shX : -shX;
-      let shM = mat4.mul(torsoBase, mat4.translate(sideX, shY, 0));
-      shM = mat4.mul(shM, mat4.rotateZ(isRight ? splayZ : -splayZ));
-      shM = mat4.mul(shM, mat4.rotateX(upperAng));
-
-      drawSculpt(isFemale ? charLib.sleeveFemale : charLib.sleeveMale, shM, npc.shirt, hl);
-      drawSculpt(isFemale ? charLib.upperArmSkinF : charLib.upperArmSkinM, shM, npc.skin, hl);
-
-      const elPos = mat4.mul(shM, mat4.translate(0, -upperLen, 0));
-      drawSculpt(charLib.joint, mat4.mul(elPos, mat4.scale(isFemale ? 0.72 : 0.84, isFemale ? 0.72 : 0.84, isFemale ? 0.72 : 0.84)), npc.skin, hl);
-
-      const elM = mat4.mul(elPos, mat4.rotateX(elbowAng));
-      drawSculpt(isFemale ? charLib.forearmF : charLib.forearmM, elM, npc.skin, hl);
-
-      const wristM = mat4.mul(elM, mat4.translate(0, -foreLen, 0));
-      drawSculpt(isRight ? charLib.handRight : charLib.handLeft, wristM, npc.skin, hl);
-    };
-
-    const holding = Boolean(npc.heldEntityId);
-    const reaching = (npc.reachTimer || 0) > 0.05;
-    const talking = (npc.state === 'socializing' || npc.state === 'react_player');
-    const talkWave = talking ? (0.34 + Math.sin(ip * 2.2) * 0.24) : 0;
-
-    if (sitting) {
-      drawArm(false, 0.42, 0.78, 0.06);
-      drawArm(true,  holding ? 0.62 : 0.42, holding ? 0.88 : 0.78, 0.06);
-    } else if (npc.lying) {
-      drawArm(false, 0.06, 0.14, 0.12);
-      drawArm(true,  0.06, 0.14, 0.12);
-    } else {
-      const lArmSwing = -Math.sin(wp) * speedNorm * 0.44;
-      const rArmSwing =  Math.sin(wp) * speedNorm * 0.44;
-      const splay = 0.12; // Natural relaxed A-pose arm angle (like the reference sheet!)
-      const lUpper = talking ? talkWave * 0.58 : lArmSwing;
-      const lElbow = 0.18 + Math.max(0, lArmSwing) * 0.42 + (talking ? 0.46 : 0);
-      const rUpper = (holding || reaching) ? 0.56 : (talking ? talkWave : rArmSwing);
-      const rElbow = (holding || reaching) ? 0.74 : (0.18 + Math.max(0, rArmSwing) * 0.42 + (talking ? 0.54 : 0));
-      drawArm(false, lUpper, lElbow, splay);
-      drawArm(true,  rUpper, rElbow, (holding || reaching) ? 0.04 : splay);
-    }
-
-    // Graceful tapered Neck + Sculpted Low-Poly Head + Crisp Stylized Face + Layered Hair!
-    drawSculpt(isFemale ? charLib.neckFemale : charLib.neckMale, mat4.mul(torsoBase, mat4.translate(0, 0.515, 0)), skinShade, hl);
-
-    const headPitch = talking ? Math.sin(ip * 1.8) * 0.07 : (sitting && holding ? -0.20 : 0);
-    const headYaw   = talking ? Math.sin(ip * 0.9) * 0.10 : 0;
-    let headM = mat4.mul(torsoBase, mat4.translate(0, 0.605, 0));
-    headM = mat4.mul(headM, mat4.rotateY(headYaw));
-    headM = mat4.mul(headM, mat4.rotateX(headPitch));
-
-    // Sculpted Head & Ears & Nose
-    drawSculpt(isFemale ? charLib.headFemale : charLib.headMale, headM, npc.skin, hl);
-    drawSculpt(charLib.nose, mat4.mul(headM, mat4.translate(0, 0.074, -0.098)), skinShade, hl);
-    drawSculpt(charLib.ear,  mat4.mul(headM, mat4.translate(isFemale ? -0.090 : -0.095, 0.088, 0.004)), skinShade, hl);
-    drawSculpt(charLib.ear,  mat4.mul(headM, mat4.translate(isFemale ?  0.090 :  0.095, 0.088, 0.004)), skinShade, hl);
-
-    // Expressive Stylized Eyes (white sclera + deep iris + angled eyebrows + sculpted lips)
-    const eyeX = isFemale ? 0.036 : 0.039;
-    const eyeY = isFemale ? 0.114 : 0.120;
-    const eyeZ = isFemale ? -0.102 : -0.106;
-    const eyeScale = isFemale ? 1.05 : 0.90;
-    const sclCol = [0.97, 0.96, 0.94];
-    const irisCol = [0.11, 0.07, 0.05];
-    const hairCol = isFemale ? [0.24, 0.15, 0.11] : [0.12, 0.10, 0.09];
-
-    for (const s of [-1, 1]) {
-      const eM = mat4.mul(headM, mat4.mul(mat4.translate(s * eyeX, eyeY, eyeZ), mat4.scale(eyeScale, eyeScale, 1)));
-      drawSculpt(charLib.eyeSclera, eM, sclCol, hl);
-      drawSculpt(charLib.eyeIris, mat4.mul(eM, mat4.translate(0, 0, -0.005)), irisCol, hl);
-      drawSculpt(charLib.eyeLash, mat4.mul(eM, mat4.translate(0, 0, -0.004)), [0.09, 0.06, 0.05], hl);
-      const bM = mat4.mul(headM, mat4.mul(mat4.translate(s * eyeX, eyeY + 0.023, eyeZ - 0.004), mat4.rotateZ(s * -0.08)));
-      drawSculpt(charLib.brow, bM, hairCol, hl);
-    }
-    drawSculpt(charLib.lips, mat4.mul(headM, mat4.translate(0, 0.048, eyeZ + 0.010)), lipCol, hl);
-
-    // Distinct Sculpted Faceted Hairstyles / Security Cap!
-    if (npc.id === 3) {
-      // Kito: sculpted short hair back + rounded security cap with curved front visor
-      drawSculpt(charLib.hairShort, headM, hairCol, hl);
-      drawSculpt(charLib.capCrown,  headM, [0.18, 0.26, 0.42], hl);
-      drawSculpt(charLib.capBrim,   headM, [0.13, 0.19, 0.32], hl);
-    } else if (isFemale) {
-      // Ana: stylized layered faceted bob haircut matching reference sheet!
-      drawSculpt(charLib.hairBob, headM, hairCol, hl);
-    } else {
-      // Mateus: sculpted low-poly short cropped fade
-      drawSculpt(charLib.hairShort, headM, hairCol, hl);
+    const idxBytes = (inst.idxType === gl.UNSIGNED_INT) ? 4 : 2;
+    gl.uniformMatrix4fv(mLoc.model, false, root);
+    gl.uniform2f(mLoc.uvScale, 1.0, 1.0);
+    gl.uniform1i(mLoc.uvMode, 0);
+    gl.uniform3f(mLoc.boxSize, 1.0, 1.0, 1.0);
+    gl.uniform1f(mLoc.highlight, hl);
+    gl.uniform1i(mLoc.useTex, 0);
+    gl.bindVertexArray(inst.vao);
+    for (const g of inst.groups) {
+      gl.uniform3fv(mLoc.tint, palette[g.mat] || npc.skin);
+      gl.drawElements(gl.TRIANGLES, g.count, inst.idxType, g.offset * idxBytes);
     }
   }
 
@@ -1242,6 +1186,7 @@ import { buildCharacterLibrary } from '/js/character_mesh.js?v=3.6';
       physAcc -= FIXED_DT;
     }
     stepNpcs(dt);
+    for (const n of npcs) updateNpcSkin(n);
     syncBackend(dt, sprint);
 
     const lightView = mat4.lookAt([15, 25, 13], [0, 0, -2], [0, 1, 0]);
