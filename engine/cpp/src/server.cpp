@@ -377,9 +377,18 @@ std::string EngineServer::build_scene_json_locked() const {
            << ",\"name\":\"" << json_escape(a.name) << "\""
            << ",\"role\":\"" << json_escape(a.role) << "\""
            << ",\"pos\":[" << a.position.x << "," << a.position.y << "," << a.position.z << "]"
+           << ",\"vel\":[" << a.velocity.x << "," << a.velocity.y << "," << a.velocity.z << "]"
            << ",\"yaw\":" << a.yaw
            << ",\"walk_speed\":" << a.walk_speed
-           << ",\"shirt\":[" << a.shirt_color.x << "," << a.shirt_color.y << "," << a.shirt_color.z << "]"
+           << ",\"route\":[";
+        {
+            size_t emitted = 0;
+            for (size_t k = a.path_index; k < a.path.size() && emitted < 12; ++k, ++emitted) {
+                if (emitted > 0) ss << ",";
+                ss << "[" << a.path[k].x << "," << a.path[k].z << "]";
+            }
+        }
+        ss << "],\"shirt\":[" << a.shirt_color.x << "," << a.shirt_color.y << "," << a.shirt_color.z << "]"
            << ",\"pants\":[" << a.pants_color.x << "," << a.pants_color.y << "," << a.pants_color.z << "]"
            << ",\"skin\":[" << a.skin_color.x << "," << a.skin_color.y << "," << a.skin_color.z << "]"
            << ",\"speech\":\"" << json_escape(a.speech_line) << "\"}";
@@ -451,7 +460,15 @@ std::string EngineServer::build_state_json_locked() const {
            << ",\"ground_slope\":" << a.ground_slope
            << ",\"walk_speed\":" << a.walk_speed
            << ",\"wave_timer\":" << a.wave_timer
-           << ",\"state\":" << static_cast<int>(a.state)
+           << ",\"route\":[";
+        {
+            size_t emitted = 0;
+            for (size_t k = a.path_index; k < a.path.size() && emitted < 12; ++k, ++emitted) {
+                if (emitted > 0) ss << ",";
+                ss << "[" << a.path[k].x << "," << a.path[k].z << "]";
+            }
+        }
+        ss << "],\"state\":" << static_cast<int>(a.state)
            << ",\"state_name\":\"" << npc_state_str(a.state) << "\""
            << ",\"mood\":\"" << json_escape(a.mood) << "\""
            << ",\"task_label\":\"" << json_escape(a.task_label) << "\""

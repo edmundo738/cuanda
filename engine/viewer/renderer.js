@@ -1,8 +1,8 @@
-import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.9';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.9';
-import { createRadioController } from '/js/audio.js?v=3.9';
-import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=3.9';
-import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=3.9';
+import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=4.0';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=4.0';
+import { createRadioController } from '/js/audio.js?v=4.0';
+import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
+import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
 import {
   createZeroPose,
   createLocomotionController,
@@ -11,7 +11,12 @@ import {
   evaluateSimpleRigPose,
   blendPose,
   computeRigSkinMatrices,
-} from '/js/character_animator.js?v=3.9';
+} from '/js/character_animator.js?v=4.0';
+import {
+  ingestNpcServerSnapshot,
+  stepNpcsLocalPhysics,
+  stepNpcsProceduralAnimation,
+} from '/js/npc_locomotion.js?v=4.0';
 
 (() => {
   'use strict';
@@ -696,72 +701,10 @@ import {
     }
   }
 
-  // ---------- Authoritative C++20 NPC & World-Object Mirror (AAA Dead-Reckoning + Continuous Locomotion!) ----------
+  // ---------- Authoritative C++20 Brain + 120Hz Continuous Client Locomotion (Zero Latency Stutter!) ----------
   let npcs = [];
   function applyAuthoritativeNpcs(srvNpcs) {
-    if (!Array.isArray(srvNpcs)) return;
-    const now = performance.now();
-    if (npcs.length !== srvNpcs.length) {
-      npcs = srvNpcs.map((n, idx) => {
-        const vel = Array.isArray(n.vel) ? n.vel : [0, 0, 0];
-        return {
-          id: n.id, actor_id: n.actor_id || '', name: n.name, role: n.role,
-          x: n.pos[0], y: n.pos[1], z: n.pos[2],
-          srvX: n.pos[0], srvY: n.pos[1], srvZ: n.pos[2],
-          srvVx: vel[0] || 0, srvVy: vel[1] || 0, srvVz: vel[2] || 0,
-          srvYaw: n.yaw || 0,
-          srvAngVel: n.angular_vel || 0,
-          srvAccelFwd: n.accel_fwd || 0,
-          srvSlope: n.ground_slope || 0,
-          srvStamp: now,
-          vx: vel[0] || 0, vz: vel[2] || 0,
-          yaw: n.yaw || 0,
-          shirt: n.shirt, pants: n.pants, skin: n.skin,
-          speech: n.speech || '', state: (n.state_name || 'IDLE').toLowerCase(),
-          mood: n.mood || 'Contente', taskLabel: n.task_label || '',
-          heldEntityId: n.held_entity_id || '',
-          reachTimer: n.reach_timer || 0,
-          waveTimer: n.wave_timer || 0,
-          walkPhase: n.walk_phase || 0, seated: Boolean(n.seated), lying: Boolean(n.lying),
-          needs: n.needs || { energy: 85, social: 65, curiosity: 55, comfort: 72 },
-          loco: createLocomotionController(idx * 1.9 + 0.5),
-        };
-      });
-      return;
-    }
-    for (let i = 0; i < srvNpcs.length; i++) {
-      const s = srvNpcs[i], n = npcs[i];
-      const vel = Array.isArray(s.vel) ? s.vel : [0, 0, 0];
-      const wasPosture = (n.seated || n.lying);
-      const isPosture = (Boolean(s.seated) || Boolean(s.lying));
-      n.srvX = s.pos[0]; n.srvY = s.pos[1]; n.srvZ = s.pos[2];
-      n.srvVx = isPosture ? 0 : (vel[0] || 0);
-      n.srvVy = isPosture ? 0 : (vel[1] || 0);
-      n.srvVz = isPosture ? 0 : (vel[2] || 0);
-      n.srvYaw = s.yaw || 0;
-      n.srvAngVel = isPosture ? 0 : (s.angular_vel || 0);
-      n.srvAccelFwd = isPosture ? 0 : (s.accel_fwd || 0);
-      n.srvSlope = isPosture ? 0 : (s.ground_slope || 0);
-      n.srvStamp = now;
-
-      // Snap cleanly on large teleport / sit-down / stand-up transition > 1.8m
-      const jumpD = Math.hypot(n.srvX - n.x, n.srvZ - n.z);
-      if (jumpD > 1.8 || (wasPosture !== isPosture && jumpD > 0.85)) {
-        n.x = n.srvX; n.y = n.srvY; n.z = n.srvZ;
-        n.vx = n.srvVx; n.vz = n.srvVz;
-      }
-
-      n.seated = Boolean(s.seated);
-      n.lying = Boolean(s.lying);
-      n.state = (s.state_name || 'IDLE').toLowerCase();
-      n.mood = s.mood || n.mood;
-      n.taskLabel = s.task_label || '';
-      n.heldEntityId = s.held_entity_id || '';
-      n.reachTimer = s.reach_timer || 0;
-      n.waveTimer = s.wave_timer || 0;
-      n.speech = s.speech || '';
-      n.needs = s.needs || n.needs;
-    }
+    npcs = ingestNpcServerSnapshot(npcs, srvNpcs, createLocomotionController);
   }
 
   // Sync live world object states (Radio ON/OFF, Chest/Door open, and carried Nsambo props!)
@@ -776,7 +719,6 @@ import {
         }
         ent.state_open = wo.state_open;
       }
-      // Smoothly move collected/carried Nsambo props into NPC hands and back to tables!
       if (wo.pos && ent.tag === 'nsambo_prop') {
         ent.targetPos = wo.pos;
         ent.targetRotY = wo.rotation_y || 0;
@@ -785,90 +727,37 @@ import {
     }
   }
 
-  function stepNpcs(dt) {
-    // Continuous Dead-Reckoning + Critically-Damped Tracking toward C++20 60Hz kinematics!
-    // Eliminates ALL HTTP-interval stop-and-go stutter between /api/sync snapshots!
-    const now = performance.now();
-    const posFollow = 1 - Math.exp(-11.5 * dt);
-    const yFollow   = 1 - Math.exp(-14.0 * dt);
-    const yawFollow = 1 - Math.exp(-10.5 * dt);
-
-    for (const n of npcs) {
-      if (!n.loco) n.loco = createLocomotionController(n.id * 1.9);
-      const leadT = (n.seated || n.lying) ? 0 : Math.min(0.24, Math.max(0, (now - (n.srvStamp || now)) / 1000));
-      const predX = n.srvX + n.srvVx * leadT;
-      const predY = n.srvY + n.srvVy * leadT;
-      const predZ = n.srvZ + n.srvVz * leadT;
-      const predYaw = n.srvYaw + n.srvAngVel * Math.min(leadT, 0.14);
-
-      const ox = n.x, oz = n.z;
-      n.x += (predX - n.x) * posFollow;
-      n.y += (predY - n.y) * yFollow;
-      n.z += (predZ - n.z) * posFollow;
-
-      let df = predYaw - n.yaw;
-      while (df > Math.PI) df -= 2 * Math.PI;
-      while (df < -Math.PI) df += 2 * Math.PI;
-      n.yaw += df * yawFollow;
-
-      const visVx = (n.x - ox) / Math.max(0.001, dt);
-      const visVz = (n.z - oz) / Math.max(0.001, dt);
-      n.vx = visVx;
-      n.vz = visVz;
-
-      // Blend server authoritative speed with smoothed visual motion so walk speed NEVER drops to 0 between packets!
-      const srvSpd = Math.hypot(n.srvVx || 0, n.srvVz || 0);
-      const visSpd = Math.hypot(visVx, visVz);
-      const animSpeed = (n.seated || n.lying)
-        ? 0
-        : (srvSpd > 0.08 ? (0.68 * srvSpd + 0.32 * visSpd) : Math.min(visSpd, 0.35));
-
-      // Compute natural gaze look-at toward player when within 6m & mostly in front
-      const dxP = player.x - n.x;
-      const dzP = player.z - n.z;
-      const distP = Math.hypot(dxP, dzP);
-      let lookYaw = 0, lookPitch = 0;
-      if (distP > 0.25 && distP < 6.0 && !n.lying) {
-        const worldAngleToPlayer = Math.atan2(dxP, -dzP);
-        let relYaw = worldAngleToPlayer - n.yaw;
-        while (relYaw > Math.PI) relYaw -= Math.PI * 2;
-        while (relYaw < -Math.PI) relYaw += Math.PI * 2;
-        if (Math.abs(relYaw) < 1.35) {
-          lookYaw = Math.max(-0.72, Math.min(0.72, -relYaw * 0.78));
-          const dyEye = (player.y + player.eyeSmoothY) - (n.y + 1.34);
-          lookPitch = Math.max(-0.32, Math.min(0.32, Math.atan2(dyEye, distP) * 0.65));
+  function stepCarriedProps(dt) {
+    // Attach carried Nsambo props directly to the NPC's smooth 120Hz local hand position!
+    if (!sceneData) return;
+    const propAlpha = 1 - Math.exp(-18.0 * dt);
+    for (const e of sceneData.entities) {
+      if (e.carrier_actor_id) {
+        const carrier = npcs.find((n) => n.actor_id === e.carrier_actor_id);
+        if (carrier) {
+          const sinY = Math.sin(carrier.yaw), cosY = Math.cos(carrier.yaw);
+          const fwdX = sinY, fwdZ = -cosY;
+          const rgtX = cosY, rgtZ = sinY;
+          const handY = carrier.seated ? 0.72 : (0.94 + Math.cos((carrier.walkPhase || 0) * 2) * 0.015);
+          const tx = carrier.x + rgtX * 0.28 + fwdX * 0.34;
+          const ty = carrier.y + handY;
+          const tz = carrier.z + rgtZ * 0.28 + fwdZ * 0.34;
+          e.pos[0] += (tx - e.pos[0]) * propAlpha;
+          e.pos[1] += (ty - e.pos[1]) * propAlpha;
+          e.pos[2] += (tz - e.pos[2]) * propAlpha;
+          e.rotation_y = -carrier.yaw;
+          continue;
         }
       }
-
-      stepLocomotionController(n.loco, {
-        speed: animSpeed,
-        angularVel: n.srvAngVel || 0,
-        accelFwd: n.srvAccelFwd || 0,
-        groundSlope: n.srvSlope || 0,
-        sitting: n.seated && !n.lying,
-        lying: n.lying,
-        lookYaw,
-        lookPitch,
-      }, dt);
-
-      n.walkPhase = n.loco.walkPhase;
-      n.idlePhase = n.loco.time;
-    }
-
-    // Smooth interpolation for carried Nsambo props so they glide cleanly in NPC hands!
-    if (sceneData) {
-      const propAlpha = 1 - Math.exp(-18.0 * dt);
-      for (const e of sceneData.entities) {
-        if (e.targetPos) {
-          e.pos[0] += (e.targetPos[0] - e.pos[0]) * propAlpha;
-          e.pos[1] += (e.targetPos[1] - e.pos[1]) * propAlpha;
-          e.pos[2] += (e.targetPos[2] - e.pos[2]) * propAlpha;
-          if (e.targetRotY !== undefined) {
-            let dr = e.targetRotY - (e.rotation_y || 0);
-            while (dr > Math.PI) dr -= 2 * Math.PI;
-            while (dr < -Math.PI) dr += 2 * Math.PI;
-            e.rotation_y = (e.rotation_y || 0) + dr * propAlpha;
-          }
+      if (e.targetPos) {
+        e.pos[0] += (e.targetPos[0] - e.pos[0]) * propAlpha;
+        e.pos[1] += (e.targetPos[1] - e.pos[1]) * propAlpha;
+        e.pos[2] += (e.targetPos[2] - e.pos[2]) * propAlpha;
+        if (e.targetRotY !== undefined) {
+          let dr = e.targetRotY - (e.rotation_y || 0);
+          while (dr > Math.PI) dr -= 2 * Math.PI;
+          while (dr < -Math.PI) dr += 2 * Math.PI;
+          e.rotation_y = (e.rotation_y || 0) + dr * propAlpha;
         }
       }
     }
@@ -1318,7 +1207,7 @@ import {
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   }
 
-  let lastT = performance.now(), physAcc = 0, fpsFrames = 0, fpsTimer = 0, fpsVal = 60;
+  let lastT = performance.now(), physAcc = 0, fpsFrames = 0, fpsTimer = 0, fpsVal = 60, hudAccum = 0.15;
   const FIXED_DT = 1 / 120;
 
   function frame(now) {
@@ -1336,10 +1225,12 @@ import {
     physAcc += dt;
     while (physAcc >= FIXED_DT) {
       stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract);
+      stepNpcsLocalPhysics(npcs, FIXED_DT, sceneData, player);
       queuedJump = false; queuedInteract = false;
       physAcc -= FIXED_DT;
     }
-    stepNpcs(dt);
+    stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
+    stepCarriedProps(dt);
     for (const n of npcs) updateNpcSkin(n, dt);
     syncBackend(dt, sprint);
 
@@ -1392,37 +1283,41 @@ import {
       for (const n of npcs) renderNpc(n);
     }
 
-    // HUD
+    // HUD (throttled to ~10 Hz to prevent 60 FPS DOM innerHTML layout/GC micro-stutters!)
     fpsFrames++; fpsTimer += dt;
     if (fpsTimer >= 0.35) { fpsVal = Math.round(fpsFrames / fpsTimer); fpsFrames = 0; fpsTimer = 0; }
-    const posturePt = player.posture === 'sitting' ? 'Sentado'
-                    : player.posture === 'lying' ? 'Deitado (a descansar)'
-                    : player.posture === 'mantling' ? 'A escalar'
-                    : (player.grounded ? 'Em pé (no chão)' : 'No ar');
-    document.getElementById('telemetry').textContent =
-      `Pos: (${player.x.toFixed(2)}, ${player.y.toFixed(2)}, ${player.z.toFixed(2)}) m | ${posturePt}`;
-    document.getElementById('perf-line').textContent =
-      `FPS: ${fpsVal} | Física 120Hz | PSX Modernizado: ${psxMode ? 'ON' : 'OFF'} | Rádio: ${radio.isPlaying() ? 'ON' : 'OFF'}`;
+    hudAccum += dt;
+    if (hudAccum >= 0.10) {
+      hudAccum = 0;
+      const posturePt = player.posture === 'sitting' ? 'Sentado'
+                      : player.posture === 'lying' ? 'Deitado (a descansar)'
+                      : player.posture === 'mantling' ? 'A escalar'
+                      : (player.grounded ? 'Em pé (no chão)' : 'No ar');
+      document.getElementById('telemetry').textContent =
+        `Pos: (${player.x.toFixed(2)}, ${player.y.toFixed(2)}, ${player.z.toFixed(2)}) m | ${posturePt}`;
+      document.getElementById('perf-line').textContent =
+        `FPS: ${fpsVal} | Física 120Hz (Player+NPCs) | PSX: ${psxMode ? 'ON' : 'OFF'} | Rádio: ${radio.isPlaying() ? 'ON' : 'OFF'}`;
 
-    const prompt = document.getElementById('interact-prompt');
-    if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }
-    else prompt.style.display = 'none';
-    document.getElementById('event-banner').textContent = player.lastEvent;
+      const prompt = document.getElementById('interact-prompt');
+      if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }
+      else prompt.style.display = 'none';
+      document.getElementById('event-banner').textContent = player.lastEvent;
 
-    const npcEl = document.getElementById('npc-list');
-    npcEl.innerHTML = npcs.map((n) => {
-      const heldTag = n.heldEntityId ? ` [🖐 ${n.heldEntityId.replace('nsambo_', '')}]` : '';
-      const task = n.taskLabel || (n.lying ? 'A dormir' : n.seated ? 'Sentado' : 'A caminhar');
-      return `<div class="npc-row"><span class="npc-tag">${n.name}</span> [${n.mood}]${heldTag} · ${task}<br/><span style="color:#9fc0d8;">"${n.speech}"</span></div>`;
-    }).join('');
+      const npcEl = document.getElementById('npc-list');
+      npcEl.innerHTML = npcs.map((n) => {
+        const heldTag = n.heldEntityId ? ` [🖐 ${n.heldEntityId.replace('nsambo_', '')}]` : '';
+        const task = n.taskLabel || (n.lying ? 'A dormir' : n.seated ? 'Sentado' : 'A caminhar');
+        return `<div class="npc-row"><span class="npc-tag">${n.name}</span> [${n.mood}]${heldTag} · ${task}<br/><span style="color:#9fc0d8;">"${n.speech}"</span></div>`;
+      }).join('');
 
-    if (serverState && serverState.gameplay) {
-      const g = serverState.gameplay;
-      document.getElementById('kz-val').textContent = `${Number(g.kwanza).toLocaleString('pt-PT')} Kz`;
-      document.getElementById('sec-val').textContent = `(${serverState.sector.x}, ${serverState.sector.z})`;
-      document.getElementById('bar-energy').style.width = `${Math.max(0, Math.min(100, g.energy))}%`;
-      document.getElementById('bar-hunger').style.width = `${Math.max(0, Math.min(100, g.hunger))}%`;
-      document.getElementById('bar-hydro').style.width  = `${Math.max(0, Math.min(100, g.hydration))}%`;
+      if (serverState && serverState.gameplay) {
+        const g = serverState.gameplay;
+        document.getElementById('kz-val').textContent = `${Number(g.kwanza).toLocaleString('pt-PT')} Kz`;
+        document.getElementById('sec-val').textContent = `(${serverState.sector.x}, ${serverState.sector.z})`;
+        document.getElementById('bar-energy').style.width = `${Math.max(0, Math.min(100, g.energy))}%`;
+        document.getElementById('bar-hunger').style.width = `${Math.max(0, Math.min(100, g.hunger))}%`;
+        document.getElementById('bar-hydro').style.width  = `${Math.max(0, Math.min(100, g.hydration))}%`;
+      }
     }
 
     requestAnimationFrame(frame);

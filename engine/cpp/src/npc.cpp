@@ -1215,15 +1215,20 @@ void NpcSystem::step(
         resolve_solid_collisions(npc, scene);
         resolve_ground_elevation(npc, scene, dt);
 
-        // Compute true post-collision velocity & ground slope (ZERO running-in-place against walls!)
-        const float actual_vx = (npc.position.x - old_pos.x) / std::max(0.001f, dt);
+        // Compute true post-collision velocity & ground slope (clamped so depenetration NEVER spikes velocity!)
+        float actual_vx = (npc.position.x - old_pos.x) / std::max(0.001f, dt);
         const float actual_vy = (npc.position.y - old_pos.y) / std::max(0.001f, dt);
-        const float actual_vz = (npc.position.z - old_pos.z) / std::max(0.001f, dt);
+        float actual_vz = (npc.position.z - old_pos.z) / std::max(0.001f, dt);
+        float hspd = std::hypot(actual_vx, actual_vz);
+        const float max_phys_spd = npc.walk_speed * 1.25f;
+        if (hspd > max_phys_spd) {
+            actual_vx *= max_phys_spd / hspd;
+            actual_vz *= max_phys_spd / hspd;
+            hspd = max_phys_spd;
+        }
         npc.velocity.x = actual_vx;
         npc.velocity.y = actual_vy;
         npc.velocity.z = actual_vz;
-
-        const float hspd = std::hypot(actual_vx, actual_vz);
         const float inst_accel = clampf((hspd - prev_spd) / std::max(0.001f, dt), -4.0f, 4.0f);
         npc.accel_fwd += (inst_accel - npc.accel_fwd) * std::min(1.0f, dt * 8.0f);
 
