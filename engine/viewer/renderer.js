@@ -1,3 +1,7 @@
+import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=3.4';
+import { SHADOW_VS, SHADOW_FS, MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=3.4';
+import { createRadioController } from '/js/audio.js?v=3.4';
+
 (() => {
   'use strict';
 
@@ -41,222 +45,10 @@
                    gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
   const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
 
-  // ---------- Matrix Math ----------
-  const mat4 = {
-    identity() {
-      const m = new Float32Array(16);
-      m[0] = m[5] = m[10] = m[15] = 1;
-      return m;
-    },
-    mul(a, b) {
-      const out = new Float32Array(16);
-      for (let c = 0; c < 4; c++) {
-        for (let r = 0; r < 4; r++) {
-          out[c * 4 + r] =
-            a[0 * 4 + r] * b[c * 4 + 0] +
-            a[1 * 4 + r] * b[c * 4 + 1] +
-            a[2 * 4 + r] * b[c * 4 + 2] +
-            a[3 * 4 + r] * b[c * 4 + 3];
-        }
-      }
-      return out;
-    },
-    perspective(fovRad, aspect, near, far) {
-      const f = 1.0 / Math.tan(fovRad * 0.5);
-      const m = new Float32Array(16);
-      m[0] = f / aspect; m[5] = f;
-      m[10] = (far + near) / (near - far);
-      m[11] = -1;
-      m[14] = (2 * far * near) / (near - far);
-      return m;
-    },
-    ortho(l, r, b, t, n, f) {
-      const m = new Float32Array(16);
-      m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
-      m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b); m[14] = -(f + n) / (f - n);
-      m[15] = 1;
-      return m;
-    },
-    lookAt(eye, target, up) {
-      let fx = target[0] - eye[0], fy = target[1] - eye[1], fz = target[2] - eye[2];
-      let fl = Math.hypot(fx, fy, fz) || 1; fx /= fl; fy /= fl; fz /= fl;
-      let sx = fy * up[2] - fz * up[1], sy = fz * up[0] - fx * up[2], sz = fx * up[1] - fy * up[0];
-      let sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
-      const ux = sy * fz - sz * fy, uy = sz * fx - sx * fz, uz = sx * fy - sy * fx;
-      const m = mat4.identity();
-      m[0] = sx; m[4] = sy; m[8]  = sz;
-      m[1] = ux; m[5] = uy; m[9]  = uz;
-      m[2] = -fx; m[6] = -fy; m[10] = -fz;
-      m[12] = -(sx * eye[0] + sy * eye[1] + sz * eye[2]);
-      m[13] = -(ux * eye[0] + uy * eye[1] + uz * eye[2]);
-      m[14] =  (fx * eye[0] + fy * eye[1] + fz * eye[2]);
-      return m;
-    },
-    translate(x, y, z) {
-      const m = mat4.identity(); m[12] = x; m[13] = y; m[14] = z; return m;
-    },
-    scale(x, y, z) {
-      const m = mat4.identity(); m[0] = x; m[5] = y; m[10] = z; return m;
-    },
-    rotateY(rad) {
-      const m = mat4.identity(), c = Math.cos(rad), s = Math.sin(rad);
-      m[0] = c; m[2] = -s; m[8] = s; m[10] = c; return m;
-    },
-    rotateX(rad) {
-      const m = mat4.identity(), c = Math.cos(rad), s = Math.sin(rad);
-      m[5] = c; m[6] = s; m[9] = -s; m[10] = c; return m;
-    }
-  };
-
-  function compileShader(type, src) {
-    const sh = gl.createShader(type);
-    gl.shaderSource(sh, src);
-    gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
-    return sh;
-  }
-  function linkProgram(vs, fs) {
-    const p = gl.createProgram();
-    gl.attachShader(p, compileShader(gl.VERTEX_SHADER, vs));
-    gl.attachShader(p, compileShader(gl.FRAGMENT_SHADER, fs));
-    gl.linkProgram(p);
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-    return p;
-  }
-
-  // ---------- Shaders: Shadow + Coherent Modernized-PSX (Object-Local UVs, NO giant-quad warp!) ----------
-  const SHADOW_VS = `#version 300 es
-  layout(location=0) in vec3 a_pos;
-  uniform mat4 u_light_vp;
-  uniform mat4 u_model;
-  void main() { gl_Position = u_light_vp * u_model * vec4(a_pos, 1.0); }`;
-  const SHADOW_FS = `#version 300 es
-  precision mediump float;
-  void main() {}`;
-
-  const MAIN_VS = `#version 300 es
-  layout(location=0) in vec3 a_pos;
-  layout(location=1) in vec3 a_norm;
-  layout(location=2) in vec2 a_uv;
-  uniform mat4 u_vp;
-  uniform mat4 u_model;
-  uniform mat4 u_light_vp;
-  uniform vec2 u_uv_scale;
-  uniform int u_uv_mode; // 0 = aligned box-local metric UV, 1 = native mesh UV, 2 = road centered UV
-  uniform vec3 u_box_size;
-  out vec3 v_world_pos;
-  out vec3 v_world_norm;
-  out vec2 v_uv;
-  out vec4 v_light_pos;
-  void main() {
-    vec4 wp = u_model * vec4(a_pos, 1.0);
-    v_world_pos = wp.xyz;
-    v_world_norm = normalize(mat3(u_model) * a_norm);
-    v_light_pos = u_light_vp * wp;
-    if (u_uv_mode == 1) {
-      v_uv = a_uv * u_uv_scale;
-    } else if (u_uv_mode == 2) {
-      // Road centered local UV: yellow dashed centerline stays 100% aligned!
-      vec3 lp = a_pos * u_box_size;
-      v_uv = vec2(lp.x * 0.25, a_pos.z + 0.5);
-    } else {
-      // Object-local face-aligned metric UV (zero brick misalign, zero door texture swimming!)
-      vec3 an = abs(a_norm);
-      vec3 lp = a_pos * u_box_size;
-      if (an.y > 0.65) {
-        v_uv = vec2(lp.x, lp.z) * u_uv_scale;
-      } else if (an.x > 0.65) {
-        v_uv = vec2(lp.z, lp.y) * u_uv_scale;
-      } else {
-        v_uv = vec2(lp.x, lp.y) * u_uv_scale;
-      }
-    }
-    gl_Position = u_vp * wp;
-  }`;
-
-  const MAIN_FS = `#version 300 es
-  precision highp float;
-  precision highp int;
-  precision highp sampler2D;
-  precision highp sampler2DShadow;
-
-  in vec3 v_world_pos;
-  in vec3 v_world_norm;
-  in vec2 v_uv;
-  in vec4 v_light_pos;
-
-  uniform vec3 u_tint;
-  uniform vec3 u_cam_pos;
-  uniform float u_highlight;
-  uniform int u_psx_mode;
-  uniform int u_use_tex;
-  uniform int u_has_shadow;
-  uniform sampler2D u_tex;
-  uniform sampler2DShadow u_shadow_map;
-
-  out vec4 outColor;
-
-  float bayer2(float x, float y) {
-    return mod(2.0 * x + 3.0 * y, 4.0);
-  }
-  float bayer4x4(vec2 fragCoord) {
-    vec2 p = floor(mod(fragCoord, 4.0));
-    float b = 4.0 * bayer2(mod(p.x, 2.0), mod(p.y, 2.0))
-            + bayer2(floor(p.x * 0.5), floor(p.y * 0.5));
-    return (b + 0.5) / 16.0 - 0.5;
-  }
-
-  float calcShadow(vec4 lp, vec3 n, vec3 ldir) {
-    if (u_has_shadow == 0) return 1.0;
-    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
-    if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
-    float bias = max(0.0018 * (1.0 - dot(n, ldir)), 0.0005);
-    float sum = 0.0;
-    vec2 ts = vec2(1.0 / 2048.0);
-    for (int x = -1; x <= 1; x++) {
-      for (int y = -1; y <= 1; y++) {
-        sum += texture(u_shadow_map, vec3(p.xy + vec2(float(x), float(y)) * ts, p.z - bias));
-      }
-    }
-    return sum / 9.0;
-  }
-
-  void main() {
-    vec3 n = normalize(v_world_norm);
-    vec3 sunDir = normalize(vec3(0.46, 0.78, 0.42));
-    vec3 texCol = (u_use_tex == 1) ? texture(u_tex, v_uv).rgb : vec3(1.0);
-    vec3 albedo = texCol * u_tint;
-
-    float ndl = max(dot(n, sunDir), 0.0);
-    float shadow = calcShadow(v_light_pos, n, sunDir);
-    vec3 hemi = mix(vec3(0.32, 0.27, 0.23), vec3(0.56, 0.64, 0.76), n.y * 0.5 + 0.5);
-    float ao = mix(0.84, 1.0, clamp(v_world_pos.y * 1.4, 0.0, 1.0));
-    vec3 sunCol = vec3(1.04, 0.94, 0.80) * ndl * mix(0.24, 1.0, shadow);
-    vec3 lit = albedo * (hemi * 0.58 * ao + sunCol * 0.84);
-
-    if (u_highlight > 0.01) {
-      lit = mix(lit, vec3(1.0, 0.88, 0.52), u_highlight * 0.34);
-    }
-
-    float dist = length(u_cam_pos - v_world_pos);
-    float fog = clamp((dist - 22.0) / 52.0, 0.0, 1.0);
-    vec3 skyFog = vec3(0.68, 0.79, 0.91);
-    vec3 col = mix(lit, skyFog, fog * 0.80);
-
-    // Coherent Modernized-PSX: ordered 4x4 Bayer dithering + warm 32-level color depth
-    if (u_psx_mode == 1) {
-      float d = bayer4x4(gl_FragCoord.xy) / 32.0;
-      col = floor(clamp(col + d, 0.0, 1.0) * 31.0 + 0.5) / 31.0;
-    }
-
-    col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.15));
-    outColor = vec4(col, 1.0);
-  }`;
-
   let shadowProg, mainProg;
   try {
-    shadowProg = linkProgram(SHADOW_VS, SHADOW_FS);
-    mainProg   = linkProgram(MAIN_VS, MAIN_FS);
+    shadowProg = linkProgram(gl, SHADOW_VS, SHADOW_FS);
+    mainProg   = linkProgram(gl, MAIN_VS, MAIN_FS);
   } catch (err) {
     showFatalError(err.message || String(err));
     return;
@@ -434,66 +226,8 @@
     return tex;
   }
 
-  // ---------- Web Audio API: Subtle Warm Lo-Fi Semba/Kizomba Radio Synth ----------
-  let audioCtx = null, radioGain = null, radioInterval = null, radioPlaying = false;
-  function setRadioAudio(on) {
-    radioPlaying = on;
-    if (!on) {
-      if (radioInterval) { clearInterval(radioInterval); radioInterval = null; }
-      if (radioGain && audioCtx) radioGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.12);
-      return;
-    }
-    try {
-      if (!audioCtx) {
-        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        radioGain = audioCtx.createGain();
-        radioGain.gain.value = 0.0001;
-        const filter = audioCtx.createBiquadFilter();
-        filter.type = 'bandpass'; filter.frequency.value = 1050; filter.Q.value = 1.1;
-        radioGain.connect(filter); filter.connect(audioCtx.destination);
-      }
-      if (audioCtx.state === 'suspended') audioCtx.resume();
-      const chords = [
-        [220.0, 261.63, 329.63], // Am
-        [174.61, 220.0, 261.63], // F
-        [196.0, 246.94, 293.66], // G
-        [164.81, 196.0, 246.94], // Em
-      ];
-      let step = 0;
-      if (radioInterval) clearInterval(radioInterval);
-      const playBeat = () => {
-        if (!radioPlaying || !audioCtx) return;
-        const now = audioCtx.currentTime;
-        const ch = chords[Math.floor(step / 4) % chords.length];
-        const beat = step % 4;
-        // Soft warm rhodes-like chord pulse
-        if (beat === 0 || beat === 2) {
-          ch.forEach((freq) => {
-            const osc = audioCtx.createOscillator();
-            const g = audioCtx.createGain();
-            osc.type = 'triangle';
-            osc.frequency.setValueAtTime(freq, now);
-            g.gain.setValueAtTime(0.05, now);
-            g.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
-            osc.connect(g); g.connect(radioGain);
-            osc.start(now); osc.stop(now + 0.58);
-          });
-        }
-        // Soft bass note
-        const bOsc = audioCtx.createOscillator();
-        const bG = audioCtx.createGain();
-        bOsc.type = 'sine';
-        bOsc.frequency.setValueAtTime(ch[0] * 0.5, now);
-        bG.gain.setValueAtTime(beat === 0 ? 0.11 : 0.06, now);
-        bG.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
-        bOsc.connect(bG); bG.connect(radioGain);
-        bOsc.start(now); bOsc.stop(now + 0.38);
-        step++;
-      };
-      playBeat();
-      radioInterval = setInterval(playBeat, 440);
-    } catch (_) {}
-  }
+  const radio = createRadioController();
+  const setRadioAudio = (on) => radio.setPlaying(on);
 
   // ---------- Scene & Fixed v0.3 Physics State ----------
   let sceneData = null;
@@ -520,15 +254,7 @@
     lastEvent: 'Cúanda Engine v0.3 pronta.'
   };
 
-  // BUG-003 FIX: AABB accounts for rotation_y (matches C++20 Entity::world_aabb() exactly)
-  function entityAABB(e) {
-    const hx = e.size[0] * 0.5, hz = e.size[2] * 0.5;
-    const rot = e.rotation_y || 0;
-    const c = Math.abs(Math.cos(rot)), s = Math.abs(Math.sin(rot));
-    const rx = hx * c + hz * s;
-    const rz = hx * s + hz * c;
-    return [e.pos[0] - rx, e.pos[1], e.pos[2] - rz, e.pos[0] + rx, e.pos[1] + e.size[1], e.pos[2] + rz];
-  }
+  // entityAABB, rampHeightAt, rayAABB imported from /js/math.js
   function isBlocking(e) {
     if (!e.solid) return false;
     if (e.kind === 2 && e.state_open) return false; // open Door
@@ -547,15 +273,7 @@
     }
     return null;
   }
-  function rampHeightAt(e, wx, wz) {
-    const b = entityAABB(e);
-    let t = 0;
-    if (e.ramp_dir === 0) t = (b[5] - wz) / Math.max(0.001, e.size[2]);
-    else if (e.ramp_dir === 1) t = (wz - b[2]) / Math.max(0.001, e.size[2]);
-    else if (e.ramp_dir === 2) t = (wx - b[0]) / Math.max(0.001, e.size[0]);
-    else t = (b[3] - wx) / Math.max(0.001, e.size[0]);
-    return b[1] + Math.max(0, Math.min(1, t)) * e.size[1];
-  }
+
 
   function depenetrateHorizontal() {
     if (!sceneData) return;
@@ -658,21 +376,6 @@
     player.posture = 'mantling';
     player.lastEvent = `A escalar obstáculo: ${wall.name}`;
     return true;
-  }
-
-  function rayAABB(ox, oy, oz, dx, dy, dz, b) {
-    let tmin = -Infinity, tmax = Infinity;
-    const o = [ox, oy, oz], d = [dx, dy, dz];
-    for (let i = 0; i < 3; i++) {
-      if (Math.abs(d[i]) < 1e-6) { if (o[i] < b[i] || o[i] > b[i + 3]) return -1; }
-      else {
-        let t1 = (b[i] - o[i]) / d[i], t2 = (b[i + 3] - o[i]) / d[i];
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        tmin = Math.max(tmin, t1); tmax = Math.min(tmax, t2);
-        if (tmin > tmax) return -1;
-      }
-    }
-    return tmax < 0 ? -1 : Math.max(tmin, 0);
   }
 
   function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed) {
@@ -929,13 +632,9 @@
     }
 
     // Spatial volume attenuation for radio
-    if (radioPlaying && radioGain && audioCtx && sceneData) {
+    if (radio.isPlaying() && sceneData) {
       const rad = sceneData.entities.find((e) => e.kind === 9);
-      if (rad) {
-        const d = Math.hypot(player.x - rad.pos[0], player.z - rad.pos[2]);
-        const vol = Math.max(0.015, Math.min(0.45, 1.35 / (1.0 + d * d * 0.18)));
-        radioGain.gain.setTargetAtTime(vol, audioCtx.currentTime, 0.12);
-      }
+      if (rad) radio.updateSpatialVolume(player.x, player.z, rad.pos[0], rad.pos[2]);
     }
   }
 
@@ -1384,7 +1083,7 @@
     document.getElementById('telemetry').textContent =
       `Pos: (${player.x.toFixed(2)}, ${player.y.toFixed(2)}, ${player.z.toFixed(2)}) m | ${posturePt}`;
     document.getElementById('perf-line').textContent =
-      `FPS: ${fpsVal} | Física 120Hz | PSX Modernizado: ${psxMode ? 'ON' : 'OFF'} | Rádio: ${radioPlaying ? 'ON' : 'OFF'}`;
+      `FPS: ${fpsVal} | Física 120Hz | PSX Modernizado: ${psxMode ? 'ON' : 'OFF'} | Rádio: ${radio.isPlaying() ? 'ON' : 'OFF'}`;
 
     const prompt = document.getElementById('interact-prompt');
     if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }

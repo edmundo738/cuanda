@@ -1,6 +1,7 @@
 #include "cuanda/server.hpp"
 #include "cuanda/auditor.hpp"
 #include "cuanda/cuanda_ffi.h"
+#include "cuanda/persistence.hpp"
 #include "cuanda/rasterizer.hpp"
 #include "cuanda/texture_baker.hpp"
 
@@ -583,6 +584,9 @@ void EngineServer::handle_client(int client_fd) {
         if (cl_raw < 0 || static_cast<size_t>(cl_raw) > kMaxPayloadBytes) {
             send_text(client_fd, 413, "Payload Too Large", "application/json",
                       "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":65536}", config_.cors_origin);
+            ::shutdown(client_fd, SHUT_WR);
+            // Briefly drain inbound buffer so closing socket does not emit TCP RST before client reads 413
+            while (::recv(client_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
             return;
         }
         size_t cl = static_cast<size_t>(cl_raw);
@@ -757,6 +761,37 @@ void EngineServer::handle_client(int client_fd) {
             payload = handle_action_json_locked(body);
         }
         send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    // Persistent World State Snapshot Save/Load (Architectural Principle #3)
+    if (method == "GET" && path == "/api/sim/save") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = WorldPersistence::serialize_json(
+                scene_, player_, npcs_, kwanza_balance_, energy_, hunger_, hydration_);
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/sim/load") {
+        std::string payload;
+        bool ok = false;
+        std::string err;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            ok = WorldPersistence::deserialize_json(
+                body, scene_, player_, npcs_, kwanza_balance_, energy_, hunger_, hydration_, err);
+            if (ok) {
+                bus_.emit("WORLD_STATE_LOADED", sim_time_, "engine", scene_.name, "{}");
+                payload = "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
+            } else {
+                payload = "{\"ok\":false,\"code\":\"INVALID_SAVE\",\"message\":\"" + json_escape(err) + "\"}";
+            }
+        }
+        send_text(client_fd, ok ? 200 : 400, ok ? "OK" : "Bad Request", "application/json", payload, config_.cors_origin);
         return;
     }
 
