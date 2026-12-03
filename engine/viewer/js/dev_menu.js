@@ -36,6 +36,7 @@ export function initDeveloperMenu(api) {
       <button data-tab="world" class="dev-tab">World</button>
       <button data-tab="npcs" class="dev-tab">NPCs</button>
       <button data-tab="diag" class="dev-tab">Diag</button>
+      <button data-tab="cors" class="dev-tab">CORS</button>
     </div>
     <div id="dev-body" style="padding:10px;overflow-y:auto;flex:1;line-height:1.5;"></div>
   `;
@@ -397,13 +398,114 @@ export function initDeveloperMenu(api) {
       body.querySelector('#dm-d-routes').onchange = (e) => { api.diagFlags.showRoutes = e.target.checked; };
       body.querySelector('#dm-d-feet').onchange = (e) => { api.diagFlags.showFootContacts = e.target.checked; };
       body.querySelector('#dm-d-cols').onchange = (e) => { api.diagFlags.showColliders = e.target.checked; };
+    } else if (activeTab === 'cors') {
+      const cors = api.cors;
+      const clk = api.worldClock;
+      const cSnap = clk ? clk.snapshot() : null;
+      const pSum = cors ? cors.perf.getSummary() : null;
+      const recBadge = cors && cors.recording
+        ? (cors.storageStatus === 'degraded' ? '<span style="color:#ff9d5c;">DEGRADED</span>' : '<span style="color:#7ae9b1;">● REC ACTIVE</span>')
+        : '<span style="color:#ff8b8b;">STOPPED</span>';
+
+      body.innerHTML = `
+        <div class="dev-sec">
+          <div class="dev-sec-title">Observability / Session Inspector (CORS)</div>
+          <div class="kv"><span>Recording State:</span><span>${recBadge}</span></div>
+          <div class="kv"><span>Session ID:</span><span style="font-size:10px;">${cors ? cors.sessionId : 'UNKNOWN'}</span></div>
+          <div class="kv"><span>Storage State:</span><span>${cors ? cors.storageStatus : 'UNKNOWN'} ${cors && cors.storageErrorCount ? `(err:${cors.storageErrorCount})` : ''}</span></div>
+          <div class="kv"><span>Workspace Path:</span><span style="font-size:9.5px;">${cors && cors.workspaceDir ? cors.workspaceDir : 'sessions/' + (cors ? cors.sessionId : '')}</span></div>
+          <div style="margin-top:5px;">
+            <label>Level:
+              <select id="dm-cors-lvl" style="width:auto;display:inline-block;margin-left:4px;">
+                ${['off','events','telemetry','full'].map((lv) => `<option value="${lv}" ${cors&&cors.level===lv?'selected':''}>${lv}</option>`).join('')}
+              </select>
+            </label>
+            <button class="dev-btn accent" id="dm-cors-rep">📝 Report [0]</button>
+          </div>
+        </div>
+        <div class="dev-sec">
+          <div class="dev-sec-title">World Clock &amp; Day/Night (3 Time References)</div>
+          <div class="kv"><span>Game Time:</span><span>Day ${cSnap?cSnap.game_day:'?'} · ${cSnap?cSnap.game_time:'?'} (${cSnap?cSnap.day_phase:'?'})</span></div>
+          <div class="kv"><span>Simulation Time:</span><span>${cSnap?cSnap.timestamp_simulation.toFixed(2):'0'}s · tick #${cSnap?cSnap.simulation_tick:0}</span></div>
+          <div class="kv"><span>Real Session Time:</span><span>${cSnap?cSnap.real_session_seconds.toFixed(1):'0'}s ${cSnap&&cSnap.paused?'(SIM PAUSED)':''}</span></div>
+          <div style="margin-top:4px;">
+            <label>Time Scale: <strong id="dm-ts-v">${clk ? clk.timeScale.toFixed(0) : 60}x</strong></label>
+            <input type="range" id="dm-ts-rng" min="0" max="600" step="10" value="${clk ? clk.timeScale : 60}" />
+          </div>
+          <div style="margin-top:4px;">
+            <button class="dev-btn" id="dm-t-dawn">🌅 06:15</button>
+            <button class="dev-btn" id="dm-t-day">☀ 12:00</button>
+            <button class="dev-btn" id="dm-t-dusk">🌇 18:15</button>
+            <button class="dev-btn" id="dm-t-night">🌙 22:30</button>
+          </div>
+        </div>
+        <div class="dev-sec">
+          <div class="dev-sec-title">Session Counters &amp; Performance</div>
+          <div class="kv"><span>Events / Ring Buffer:</span><span>${cors?cors.totalEvents:0} total (${cors?cors.ringEvents.length:0} buffered)</span></div>
+          <div class="kv"><span>Incidents / Reports / Captures:</span><span>${cors?cors.totalIncidents:0} / ${cors?cors.totalReports:0} / ${cors?cors.totalCaptures:0}</span></div>
+          <div class="kv"><span>FPS · Frame (P95 / P99):</span><span>${pSum?pSum.fps:0} · ${pSum?pSum.frameMs.toFixed(2):0}ms (${pSum?pSum.p95Ms.toFixed(1):0}/${pSum?pSum.p99Ms.toFixed(1):0})</span></div>
+          <div class="kv"><span>CORS Cost (col/ser/cap):</span><span>${pSum?`${pSum.collectMs.toFixed(3)}/${pSum.serializeMs.toFixed(3)}/${pSum.captureMs.toFixed(3)}ms`:'UNKNOWN'}</span></div>
+          <div class="kv"><span>Rate · Size · Mem:</span><span>${pSum?pSum.eventsPerSec:0} ev/s · ${pSum?(pSum.bytesPerMin/1024).toFixed(1):0} KB/m · ${pSum&&pSum.memMb!=null?pSum.memMb+'MB':'UNKNOWN'}</span></div>
+        </div>
+        <div class="dev-sec">
+          <div class="dev-sec-title">Export &amp; Recorded Sessions</div>
+          <button class="dev-btn accent" id="dm-cors-exp-json">⬇ Export Session JSON</button>
+          <button class="dev-btn" id="dm-cors-exp-log">⬇ Export Narration .log</button>
+          <button class="dev-btn" id="dm-cors-list">↻ List Past Sessions</button>
+          <div id="dm-cors-sessions-box" style="margin-top:6px;max-height:110px;overflow-y:auto;font-size:10px;color:#b8cfe5;"></div>
+        </div>
+      `;
+
+      body.querySelector('#dm-cors-lvl').onchange = (e) => { if (cors) cors.setLevel(e.target.value); };
+      body.querySelector('#dm-cors-rep').onclick = () => { if (api.openUserReport) api.openUserReport(); };
+      body.querySelector('#dm-ts-rng').oninput = (e) => {
+        if (clk) clk.setTimeScale(+e.target.value);
+        body.querySelector('#dm-ts-v').textContent = `${(+e.target.value).toFixed(0)}x`;
+      };
+      body.querySelector('#dm-t-dawn').onclick = () => { if (clk) clk.setGameTime(clk.day, 6, 15, 0); renderTab(); };
+      body.querySelector('#dm-t-day').onclick = () => { if (clk) clk.setGameTime(clk.day, 12, 0, 0); renderTab(); };
+      body.querySelector('#dm-t-dusk').onclick = () => { if (clk) clk.setGameTime(clk.day, 18, 15, 0); renderTab(); };
+      body.querySelector('#dm-t-night').onclick = () => { if (clk) clk.setGameTime(clk.day, 22, 30, 0); renderTab(); };
+
+      const triggerDownload = (filename, text, mime) => {
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = filename; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+
+      body.querySelector('#dm-cors-exp-json').onclick = async () => {
+        if (!cors) return;
+        await cors.flush();
+        const data = await cors.exportSession(cors.sessionId);
+        if (data) triggerDownload(`${cors.sessionId}.json`, JSON.stringify(data, null, 2), 'application/json');
+      };
+      body.querySelector('#dm-cors-exp-log').onclick = async () => {
+        if (!cors) return;
+        await cors.flush();
+        const r = await fetch(`/api/cors/session/${encodeURIComponent(cors.sessionId)}/file/narration.log`);
+        if (r.ok) triggerDownload(`${cors.sessionId}_narration.log`, await r.text(), 'text/plain');
+      };
+      body.querySelector('#dm-cors-list').onclick = async () => {
+        const box = body.querySelector('#dm-cors-sessions-box');
+        if (!cors || !box) return;
+        box.textContent = 'A consultar sessões persistidas...';
+        const res = await cors.listSessions();
+        if (!res || !res.sessions) { box.textContent = 'Falha ao consultar sessões.'; return; }
+        box.innerHTML = res.sessions.slice(0, 10).map((s) =>
+          `<div style="padding:2px 0;border-bottom:1px solid rgba(255,255,255,0.07);">` +
+          `<strong>${s.session_id}</strong> · ${(s.bytes/1024).toFixed(1)} KB · inc:${s.incident_count} · ${s.metadata&&s.metadata.status?s.metadata.status:'?'}` +
+          `</div>`
+        ).join('') || 'Nenhuma sessão encontrada.';
+      };
     }
   }
 
-  // Refresh Diag tab telemetry cleanly at 4Hz while open (no DOM thrashing)
+  // Refresh Diag & CORS tab telemetry cleanly at 2-4Hz while open (no DOM thrashing)
   setInterval(() => {
-    if (isOpen && activeTab === 'diag') renderTab();
-  }, 250);
+    if (isOpen && (activeTab === 'diag' || activeTab === 'cors')) renderTab();
+  }, 500);
 
   return {
     toggle: () => setOpen(!isOpen),

@@ -19,6 +19,7 @@ set(CUANDA_CORE_SOURCES
     src/ecs.cpp
     src/spatial_hash.cpp
     src/persistence.cpp
+    src/observability.cpp
     src/event_bus.cpp
     src/smart_object.cpp
     src/interaction.cpp

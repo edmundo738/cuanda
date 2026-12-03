@@ -4,6 +4,7 @@
 #include "cuanda/event_bus.hpp"
 #include "cuanda/interaction.hpp"
 #include "cuanda/npc.hpp"
+#include "cuanda/observability.hpp"
 #include "cuanda/physics.hpp"
 #include "cuanda/rhi.hpp"
 #include "cuanda/smart_object.hpp"
@@ -39,6 +40,7 @@ private:
     EventBus bus_;
     PhysicsWorld physics_;
     NpcSystem npcs_;
+    ObservabilityStore obs_store_;
     PlayerState player_;
 
     mutable std::mutex sim_mtx_;

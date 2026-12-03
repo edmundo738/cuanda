@@ -80,11 +80,74 @@ std::string extract_json_string(const std::string& body, const std::string& key,
     if (pos == std::string::npos) return fallback;
     pos = body.find(':', pos + pat.size());
     if (pos == std::string::npos) return fallback;
-    pos = body.find('"', pos + 1);
+    ++pos;
+    while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\r' || body[pos] == '\n')) ++pos;
+    if (pos >= body.size() || body[pos] != '"') return fallback;
+    ++pos;
+    std::string out;
+    while (pos < body.size()) {
+        char c = body[pos++];
+        if (c == '"') return out;
+        if (c == '\\' && pos < body.size()) {
+            char e = body[pos++];
+            switch (e) {
+                case '"': out.push_back('"'); break;
+                case '\\': out.push_back('\\'); break;
+                case '/': out.push_back('/'); break;
+                case 'n': out.push_back('\n'); break;
+                case 'r': out.push_back('\r'); break;
+                case 't': out.push_back('\t'); break;
+                default: out.push_back(e); break;
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return fallback;
+}
+
+std::string extract_json_raw_object(const std::string& body, const std::string& key, const std::string& fallback = "") {
+    std::string pat = "\"" + key + "\"";
+    size_t pos = body.find(pat);
     if (pos == std::string::npos) return fallback;
-    size_t end = body.find('"', pos + 1);
-    if (end == std::string::npos) return fallback;
-    return body.substr(pos + 1, end - pos - 1);
+    pos = body.find(':', pos + pat.size());
+    if (pos == std::string::npos) return fallback;
+    ++pos;
+    while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t' || body[pos] == '\r' || body[pos] == '\n')) ++pos;
+    if (pos >= body.size() || (body[pos] != '{' && body[pos] != '[')) return fallback;
+    const char open_ch = body[pos];
+    const char close_ch = (open_ch == '{') ? '}' : ']';
+    int depth = 0;
+    bool in_str = false;
+    size_t start = pos;
+    while (pos < body.size()) {
+        char c = body[pos++];
+        if (in_str) {
+            if (c == '\\' && pos < body.size()) { ++pos; continue; }
+            if (c == '"') in_str = false;
+            continue;
+        }
+        if (c == '"') { in_str = true; continue; }
+        if (c == open_ch) ++depth;
+        else if (c == close_ch) {
+            --depth;
+            if (depth == 0) return body.substr(start, pos - start);
+        }
+    }
+    return fallback;
+}
+
+std::string query_param(const std::string& query, const std::string& key) {
+    std::string pat = key + "=";
+    size_t pos = 0;
+    while (pos < query.size()) {
+        size_t amp = query.find('&', pos);
+        std::string part = (amp == std::string::npos) ? query.substr(pos) : query.substr(pos, amp - pos);
+        if (part.rfind(pat, 0) == 0) return part.substr(pat.size());
+        if (amp == std::string::npos) break;
+        pos = amp + 1;
+    }
+    return "";
 }
 
 bool is_safe_js_filename(const std::string& name) {
@@ -178,7 +241,8 @@ void send_text(int fd, int st, const std::string& st_txt, const std::string& ct,
 
 EngineServer::EngineServer(const EngineRuntimeConfig& config)
     : config_(config),
-      scene_(WorldScene::build_phase0_test_grounds(config.repo_root)) {
+      scene_(WorldScene::build_phase0_test_grounds(config.repo_root)),
+      obs_store_(config.repo_root + "/sessions") {
     CuandaGameplayState g = cuanda_rust_gameplay_init();
     kwanza_balance_ = g.kwanza_balance;
     energy_ = g.needs.energy;
@@ -693,8 +757,11 @@ void EngineServer::handle_client(int client_fd) {
     line_ss >> method >> raw_path;
 
     const bool is_studio_upload = (raw_path.rfind("/api/studio/", 0) == 0);
-    const size_t max_body_limit = is_studio_upload ? (24u * 1024u * 1024u) : kMaxPayloadBytes;
-    if (is_studio_upload) {
+    const bool is_cors_upload = (raw_path.rfind("/api/cors/", 0) == 0);
+    const size_t max_body_limit = is_studio_upload ? (24u * 1024u * 1024u)
+                                : is_cors_upload   ? (4u * 1024u * 1024u)
+                                                   : kMaxPayloadBytes;
+    if (is_studio_upload || is_cors_upload) {
         timeval tv_long{15, 0};
         ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv_long, sizeof(tv_long));
     }
@@ -1094,6 +1161,133 @@ void EngineServer::handle_client(int client_fd) {
         }
         send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
         return;
+    }
+
+    // Cúanda Observability & Replay System (CORS) — Persistent Session Storage & Query API (/api/cors/*)
+    if (method == "POST" && path == "/api/cors/session/start") {
+        std::string sid = extract_json_string(body, "session_id");
+        std::string meta = extract_json_raw_object(body, "metadata", "{}");
+        std::string err;
+        if (obs_store_.start_session(sid, meta, err)) {
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"session_id\":\"" + json_escape(sid) +
+                      "\",\"workspace_dir\":\"" + json_escape(obs_store_.sessions_root() + "/" + sid) + "\"}",
+                      config_.cors_origin);
+        } else {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "POST" && path == "/api/cors/session/end") {
+        std::string sid = extract_json_string(body, "session_id");
+        std::string meta = extract_json_raw_object(body, "metadata", "{}");
+        std::string err;
+        if (obs_store_.end_session(sid, meta, err)) {
+            send_text(client_fd, 200, "OK", "application/json", "{\"ok\":true}", config_.cors_origin);
+        } else {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "POST" && path == "/api/cors/session/events") {
+        std::string sid = extract_json_string(body, "session_id");
+        std::string jsonl = extract_json_string(body, "jsonl");
+        std::string narr = extract_json_string(body, "narration");
+        std::string perf = extract_json_string(body, "perf_csv");
+        std::string err;
+        if (obs_store_.append_batch(sid, jsonl, narr, perf, err)) {
+            send_text(client_fd, 200, "OK", "application/json", "{\"ok\":true}", config_.cors_origin);
+        } else {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "POST" && path == "/api/cors/session/report") {
+        std::string sid = extract_json_string(body, "session_id");
+        std::string report_obj = extract_json_raw_object(body, "report", "{}");
+        std::string ev_line = extract_json_string(body, "event_jsonl");
+        std::string narr = extract_json_string(body, "narration");
+        std::string shot_name = extract_json_string(body, "screenshot_name");
+        std::string shot_b64 = extract_json_string(body, "screenshot_b64");
+        std::string snap_name = extract_json_string(body, "snapshot_name");
+        std::string snap_json = extract_json_raw_object(body, "state_snapshot_data", "");
+        if (snap_json.empty()) snap_json = extract_json_raw_object(body, "snapshot", "");
+        std::string err;
+        if (obs_store_.save_user_report(sid, report_obj, ev_line, narr, shot_name, shot_b64, snap_name, snap_json, err)) {
+            send_text(client_fd, 200, "OK", "application/json", "{\"ok\":true}", config_.cors_origin);
+        } else {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "POST" && path == "/api/cors/session/incident") {
+        std::string sid = extract_json_string(body, "session_id");
+        std::string iid = extract_json_string(body, "incident_id");
+        std::string inc_json = extract_json_raw_object(body, "incident", "{}");
+        std::string snap_json = extract_json_raw_object(body, "state_snapshot_data", "");
+        if (snap_json.empty()) snap_json = extract_json_raw_object(body, "snapshot", "");
+        std::string before_b64 = extract_json_string(body, "screenshot_before_b64");
+        std::string after_b64 = extract_json_string(body, "screenshot_after_b64");
+        std::string narr = extract_json_string(body, "narration");
+        std::string err;
+        if (obs_store_.save_incident(sid, iid, inc_json, snap_json, before_b64, after_b64, narr, err)) {
+            send_text(client_fd, 200, "OK", "application/json", "{\"ok\":true}", config_.cors_origin);
+        } else {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"error\":\"" + json_escape(err) + "\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path == "/api/cors/sessions") {
+        send_text(client_fd, 200, "OK", "application/json", obs_store_.list_sessions_json(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path.rfind("/api/cors/session/", 0) == 0) {
+        std::string rest = path.substr(std::strlen("/api/cors/session/"));
+        size_t slash = rest.find('/');
+        if (slash != std::string::npos) {
+            std::string sid = rest.substr(0, slash);
+            std::string action = rest.substr(slash + 1);
+            if (action == "query") {
+                std::string fs_s = query_param(query, "from_sim");
+                std::string ts_s = query_param(query, "to_sim");
+                double from_sim = -1.0, to_sim = -1.0;
+                try { if (!fs_s.empty()) from_sim = std::stod(fs_s); } catch (...) {}
+                try { if (!ts_s.empty()) to_sim = std::stod(ts_s); } catch (...) {}
+                std::string ent = query_param(query, "entity");
+                std::string sub = query_param(query, "subsystem");
+                send_text(client_fd, 200, "OK", "application/json",
+                          obs_store_.query_events_json(sid, from_sim, to_sim, ent, sub), config_.cors_origin);
+                return;
+            }
+            if (action == "export") {
+                send_text(client_fd, 200, "OK", "application/json",
+                          obs_store_.export_session_json(sid), config_.cors_origin);
+                return;
+            }
+            if (action.rfind("file/", 0) == 0) {
+                std::string rel = action.substr(5);
+                std::vector<uint8_t> bytes;
+                std::string mime;
+                if (obs_store_.read_session_file(sid, rel, bytes, mime)) {
+                    send_http(client_fd, 200, "OK", mime, bytes.data(), bytes.size(), config_.cors_origin);
+                } else {
+                    send_text(client_fd, 404, "Not Found", "application/json",
+                              "{\"ok\":false,\"code\":\"FILE_NOT_FOUND\"}", config_.cors_origin);
+                }
+                return;
+            }
+        }
     }
 
     // Engine AI / Developer Diagnostics API (/api/eai/*)

@@ -45,7 +45,10 @@ import {
   triggerFacilityNpcHit,
   stepFacilityNpcs,
 } from '/js/facility_npcs.js?v=5.2';
-import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
+import { initDeveloperMenu } from '/js/dev_menu.js?v=5.3';
+import { WorldClock } from '/js/world_clock.js?v=5.3';
+import { CuandaObservability } from '/js/observability.js?v=5.3';
+import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
 
 (() => {
   'use strict';
@@ -1547,8 +1550,108 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
       player.pitch = player.camPitch;
     }
   });
+  // Cúanda Observability & Replay System (CORS) + World Clock + Key [0] User Report
+  const worldClock = new WorldClock({ startDay: 1, startHour: 10, startMinute: 0, timeScale: 60.0 });
+  const shotCanvas = document.createElement('canvas');
+  shotCanvas.width = 640;
+  shotCanvas.height = 360;
+  const shotCtx = shotCanvas.getContext('2d');
+  let pendingReportOpen = false;
+
+  function captureLightweightPng() {
+    try {
+      if (!canvas.width || !canvas.height || !shotCtx) return null;
+      shotCtx.drawImage(canvas, 0, 0, shotCanvas.width, shotCanvas.height);
+      return shotCanvas.toDataURL('image/png');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function buildWorldStateSnapshot() {
+    return {
+      clock: worldClock.snapshot(),
+      player: {
+        x: Number(player.x.toFixed(3)), y: Number(player.y.toFixed(3)), z: Number(player.z.toFixed(3)),
+        yaw: Number(player.yaw.toFixed(3)), posture: player.posture, camMode: player.camMode,
+        clip: player.activeClip || 'UNKNOWN',
+      },
+      facility_npcs: facilityNpcs.map((n) => ({
+        id: n.id, name: n.name, skin: n.skin,
+        x: Number(n.x.toFixed(3)), y: Number((n.y || 0).toFixed(3)), z: Number(n.z.toFixed(3)),
+        speed: Number((n.localSpeed || 0).toFixed(3)), state: n.state,
+        blocked: Boolean(n.blocked), replans: n.replanCount || 0, clip: n.activeClip || 'UNKNOWN',
+      })),
+      world_npcs: npcs.map((n) => ({
+        id: n.id, name: n.name,
+        x: Number(n.x.toFixed(3)), y: Number((n.y || 0).toFixed(3)), z: Number(n.z.toFixed(3)),
+        speed: Number((n.cmdSpeed || 0).toFixed(3)), blocked: Boolean(n.blocked),
+      })),
+      dynamic_props: dynamicProps.map((pr) => ({
+        id: pr.id, name: pr.name, shape: pr.shape,
+        x: Number(pr.x.toFixed(3)), y: Number(pr.y.toFixed(3)), z: Number(pr.z.toFixed(3)),
+      })),
+    };
+  }
+
+  const cors = new CuandaObservability({
+    clock: worldClock,
+    buildId: 'cuanda-v0.4-cors',
+    gitCommit: 'arena-branch',
+    level: 'full',
+    captureFrameFn: captureLightweightPng,
+    buildSnapshotFn: buildWorldStateSnapshot,
+  });
+
+  // Record unhandled runtime errors automatically into CORS + Incident capture
+  window.addEventListener('error', (ev) => {
+    const eObj = cors.recordEvent({
+      event_type: 'ENGINE_ERROR',
+      severity: 'error',
+      entity_id: 'engine',
+      subsystem: 'runtime',
+      event_data: { message: ev.message || 'unknown_error', source: ev.filename || 'UNKNOWN', line: ev.lineno || 0 },
+    });
+    cors.triggerIncident('ENGINE_ERROR', 'engine', 'runtime', null, ev.message || 'Unhandled JS error', eObj, { immediate: true });
+  });
+  window.addEventListener('unhandledrejection', (ev) => {
+    const msg = ev.reason ? String(ev.reason) : 'unhandled_promise_rejection';
+    cors.recordEvent({
+      event_type: 'ENGINE_ERROR',
+      severity: 'error',
+      entity_id: 'engine',
+      subsystem: 'runtime',
+      event_data: { message: msg },
+    });
+  });
+
+  const userReportUI = initUserReportUI({
+    clock: worldClock,
+    cors,
+    captureScreenshot: captureLightweightPng,
+    buildSnapshot: buildWorldStateSnapshot,
+    onPauseChanged: (paused) => {
+      if (paused) keys.clear();
+      player.lastEvent = paused
+        ? 'Simulação PAUSADA para Relato [Tecla 0] (Relógio real continua ativo).'
+        : 'Simulação RETOMADA após painel de relato.';
+    },
+    onReportSaved: (res) => {
+      player.lastEvent = res && res.ok
+        ? `Relato ${res.report.report_id} guardado em sessions/${cors.sessionId}/!`
+        : 'Relato guardado em memória (storage degraded).';
+    },
+  });
+
   window.addEventListener('keydown', (e) => {
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || userReportUI.isOpen()) return;
     const code = e.code;
+    if (code === 'Digit0' || code === 'Numpad0') {
+      e.preventDefault();
+      pendingReportOpen = true; // Opens immediately after current WebGL2 render pass so screenshot is crisp!
+      return;
+    }
     if (code === 'F2') { e.preventDefault(); if (devMenu) devMenu.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
@@ -1601,6 +1704,9 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
   // Initialize Developer Menu [F2]
   const devMenu = initDeveloperMenu({
     player,
+    worldClock,
+    cors,
+    openUserReport: () => { pendingReportOpen = true; },
     getSceneData: () => sceneData,
     getAnaPack: () => anaAnimPack,
     getGalleryDolls: () => galleryDolls,
@@ -1635,6 +1741,14 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
       };
       dynamicProps.push(pr);
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
+      cors.recordEvent({
+        event_type: 'WORLD_OBJECT_CHANGED',
+        severity: 'info',
+        entity_id: pr.name,
+        subsystem: 'world',
+        position: [pr.x, pr.y, pr.z],
+        event_data: { object_name: pr.name, operation: 'spawn_dynamic_prop', shape: pr.shape },
+      });
       player.lastEvent = `Spawned ${pr.name} in front of Ana (NavGrid updated!).`;
       return id;
     },
@@ -1642,7 +1756,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
       if (!sceneData) return;
       const sf = Math.sin(player.camYaw), cf = -Math.cos(player.camYaw);
       const id = nextDevSpawnId++;
-      sceneData.entities.push({
+      const bar = {
         id,
         entity_id: `dev_barrier_${id}`,
         name: `Dev_Barrier_${id - 5999}`,
@@ -1655,8 +1769,17 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
         solid: true,
         toggleable: true,
         disabled: false,
-      });
+      };
+      sceneData.entities.push(bar);
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
+      cors.recordEvent({
+        event_type: 'WORLD_OBJECT_CHANGED',
+        severity: 'info',
+        entity_id: bar.name,
+        subsystem: 'world',
+        position: bar.pos,
+        event_data: { object_name: bar.name, operation: 'spawn_static_barrier' },
+      });
       player.lastEvent = 'Spawned temporary barrier wall & rebuilt A* NavGrid!';
     },
     rebuildNavGrid: () => {
@@ -1666,6 +1789,8 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
 
   const btnDev = document.getElementById('btn-dev');
   if (btnDev) btnDev.addEventListener('click', () => devMenu.toggle());
+  const btnReport = document.getElementById('btn-report');
+  if (btnReport) btnReport.addEventListener('click', () => { pendingReportOpen = true; });
   const btnCam = document.getElementById('btn-cam');
   if (btnCam) btnCam.addEventListener('click', () => {
     const m = setCameraMode(player);
@@ -1750,6 +1875,18 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
       });
     }
     if (serverState && serverState.world_objects) applyWorldObjects(serverState.world_objects);
+    // Start automatic CORS session recording as soon as Preview boots!
+    cors.startSession();
+    window.addEventListener('pagehide', () => {
+      if (cors.recording) {
+        try {
+          navigator.sendBeacon('/api/cors/session/end', new Blob(
+            [JSON.stringify({ session_id: cors.sessionId, metadata: cors.buildMetadata('closed') })],
+            { type: 'application/json' }
+          ));
+        } catch (_) {}
+      }
+    });
     requestAnimationFrame(frame);
   }
 
@@ -1794,55 +1931,71 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
   function frame(now) {
     const tCpuStart = performance.now();
     resize();
-    const dt = Math.min(0.05, (now - lastT) / 1000);
+    const rawFrameMs = Math.max(0.1, now - lastT);
+    const dt = Math.min(0.05, rawFrameMs / 1000);
     lastT = now;
-    simTime += dt;
+
+    const simPaused = worldClock.paused;
+    let ticksThisFrame = 0;
 
     let fIn = 0, rIn = 0, upIn = 0;
-    if (keys.has('KeyW') || keys.has('ArrowUp')) fIn += 1;
-    if (keys.has('KeyS') || keys.has('ArrowDown')) fIn -= 1;
-    if (keys.has('KeyD') || keys.has('ArrowRight')) rIn += 1;
-    if (keys.has('KeyA') || keys.has('ArrowLeft')) rIn -= 1;
-    if (keys.has('Space')) upIn += 1;
-    if (keys.has('KeyC') || keys.has('ControlLeft')) upIn -= 1;
     const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
-    player.sprinting = sprint && keys.has('AltLeft');
-
-    if (player.camMode === 'free_cam') {
-      stepFreeCamera(player, dt, fIn, rIn, upIn, sprint);
-      queuedJump = false; queuedInteract = false;
-    }
-
-    physAcc += dt;
-    while (physAcc >= FIXED_DT) {
-      if (player.camMode !== 'free_cam') {
-        stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract);
-      }
-      stepNpcsLocalPhysics(npcs, FIXED_DT, sceneData, player);
-      queuedJump = false; queuedInteract = false;
-      physAcc -= FIXED_DT;
-    }
-
     const anaRigModel = riggedNpcModels[2] || null;
-    updatePlayerAnaAnimation(player, anaAnimPack, anaRigModel, sceneData, dt, handleMeleeHitCheck);
-    stepDynamicProps(dynamicProps, dt, sceneData, player, player.handWorldPos);
-    stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
-    stepCarriedProps(dt);
-    for (const n of npcs) updateNpcSkin(n, dt);
-    stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime, {
-      dynamicProps,
-      worldNpcs: npcs,
-    });
 
-    const cam = updatePlayerCamera(player, sceneData, dt);
+    if (!simPaused) {
+      simTime += dt;
+      if (keys.has('KeyW') || keys.has('ArrowUp')) fIn += 1;
+      if (keys.has('KeyS') || keys.has('ArrowDown')) fIn -= 1;
+      if (keys.has('KeyD') || keys.has('ArrowRight')) rIn += 1;
+      if (keys.has('KeyA') || keys.has('ArrowLeft')) rIn -= 1;
+      if (keys.has('Space')) upIn += 1;
+      if (keys.has('KeyC') || keys.has('ControlLeft')) upIn -= 1;
+      player.sprinting = sprint && keys.has('AltLeft');
+
+      if (player.camMode === 'free_cam') {
+        stepFreeCamera(player, dt, fIn, rIn, upIn, sprint);
+        queuedJump = false; queuedInteract = false;
+      }
+
+      physAcc += dt;
+      while (physAcc >= FIXED_DT) {
+        if (player.camMode !== 'free_cam') {
+          stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract);
+        }
+        stepNpcsLocalPhysics(npcs, FIXED_DT, sceneData, player);
+        queuedJump = false; queuedInteract = false;
+        physAcc -= FIXED_DT;
+        ticksThisFrame++;
+      }
+
+      updatePlayerAnaAnimation(player, anaAnimPack, anaRigModel, sceneData, dt, handleMeleeHitCheck);
+      stepDynamicProps(dynamicProps, dt, sceneData, player, player.handWorldPos);
+      stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
+      stepCarriedProps(dt);
+      for (const n of npcs) updateNpcSkin(n, dt);
+      stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime, {
+        dynamicProps,
+        worldNpcs: npcs,
+      });
+
+      stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, curEyePos, dt);
+      syncBackend(dt, sprint);
+    }
+
+    // Advance World Clock (Game Time & Simulation Time STOP when paused; Real Session Time ALWAYS advances!)
+    worldClock.step(dt, ticksThisFrame);
+
+    const cam = updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
     curEyePos = cam.eye;
-    stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, cam.eye, dt);
-    syncBackend(dt, sprint);
 
-    // Shadow Map dynamically follows camera/player focus so BOTH Test Grounds & Facility (+90m) stay crisp!
+    // Basic Day/Night Cycle sky & sun offset from WorldClock
+    const dayNight = worldClock.getDayNightState();
     const shX = player.camMode === 'free_cam' ? cam.eye[0] : player.x;
     const shZ = player.camMode === 'free_cam' ? cam.eye[2] : player.z;
-    const lightView = mat4.lookAt([shX + 18, 32, shZ + 16], [shX, 0, shZ], [0, 1, 0]);
+    const lightView = mat4.lookAt(
+      [shX + dayNight.sunOffset[0], dayNight.sunOffset[1], shZ + dayNight.sunOffset[2]],
+      [shX, 0, shZ], [0, 1, 0]
+    );
     const lightProj = mat4.ortho(-34, 34, -34, 34, 1, 90);
     curLightVP = mat4.mul(lightProj, lightView);
 
@@ -1870,7 +2023,7 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
 
     // Pass 2: Main Coherent Modernized-PSX Forward Render
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.68, 0.79, 0.91, 1.0);
+    gl.clearColor(dayNight.skyColor[0], dayNight.skyColor[1], dayNight.skyColor[2], 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
@@ -1902,6 +2055,14 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
     }
 
     lastCpuMs = performance.now() - tCpuStart;
+    cors.perf.recordFrame(rawFrameMs, lastCpuMs);
+
+    // Observe frame & capture crisp WebGL2 evidence right after render pass (before swap!)
+    cors.observeFrame(dt, { player, facilityNpcs, worldNpcs: npcs, dynamicProps });
+    if (pendingReportOpen) {
+      pendingReportOpen = false;
+      userReportUI.open();
+    }
 
     // HUD (throttled to ~10 Hz to prevent 60 FPS DOM innerHTML layout/GC micro-stutters!)
     fpsFrames++; fpsTimer += dt;
@@ -1915,10 +2076,11 @@ import { initDeveloperMenu } from '/js/dev_menu.js?v=5.2';
                       : player.blocking ? 'A Bloquear'
                       : (player.grounded ? 'Em pé' : 'No ar');
       const camPt = player.camMode === 'third_person' ? '3ª Pessoa' : (player.camMode === 'first_person' ? '1ª Pessoa' : 'Câmara Livre');
+      const cSnap = worldClock.snapshot();
       document.getElementById('telemetry').textContent =
-        `Ana: (${player.x.toFixed(1)}, ${player.y.toFixed(2)}, ${player.z.toFixed(1)}) m | ${posturePt} | ${camPt}`;
+        `Ana: (${player.x.toFixed(1)}, ${player.y.toFixed(2)}, ${player.z.toFixed(1)}) m | ${posturePt} | ${camPt} | Dia ${cSnap.game_day} ${cSnap.game_time}`;
       document.getElementById('perf-line').textContent =
-        `FPS: ${fpsVal} (${lastCpuMs.toFixed(1)}ms) | Clip: ${player.activeClip} | Galeria: ${galleryDolls.length} | PSX: ${psxMode ? 'ON' : 'OFF'}`;
+        `FPS: ${fpsVal} (${lastCpuMs.toFixed(1)}ms) | Clip: ${player.activeClip} | CORS: ${cors.recording ? '●REC' : 'OFF'} (${cors.totalEvents} ev) | PSX: ${psxMode ? 'ON' : 'OFF'}`;
 
       const prompt = document.getElementById('interact-prompt');
       if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }

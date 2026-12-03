@@ -38,6 +38,9 @@ assets/animation_library/nolimitnexus/*.glb
 assets/animation_library/quaternius/*.gltf
 assets/animation_library/quaternius/*.bin
 assets/animation_library/retargeted/*.json
+
+# Runtime CORS observability session recordings (persisted in workspace /sessions/ for AI & Preview inspection, excluded from Git)
+sessions/
 .venv/
 __pycache__/
 *.pyc
