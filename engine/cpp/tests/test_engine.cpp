@@ -238,7 +238,12 @@ int main() {
 
         std::vector<Vec3> path;
         bool routed = npcs.nav_grid().find_path({-5.6f, 0.0f, 9.0f}, {-5.6f, 0.0f, 4.0f}, path);
-        check(routed && path.size() >= 4, "NavGrid2D A* encontra rota alternativa à volta de Table_01");
+        bool detoured = false;
+        for (const auto& wp : path) {
+            if (std::fabs(wp.x - (-5.6f)) > 1.0f) detoured = true;
+        }
+        check(routed && path.size() >= 2 && detoured,
+              "NavGrid2D A* com path-smoothing encontra rota limpa à volta de Table_01");
 
         PlayerState dummy{};
         dummy.position = {12.0f, 0.0f, 12.0f};
@@ -490,6 +495,103 @@ int main() {
         check(ok && kz2 == 31500 && std::fabs(p2.position.x - 3.5f) < 0.01f &&
               chest2 != nullptr && chest2->state_open && std::fabs(n2.agents()[0].needs.energy - 42.5f) < 0.1f,
               "WorldPersistence serializa e restaura estado persistente (jogador, Kwanzas, objetos, necessidades NPC)");
+    }
+
+    // 25. Living NPC stair elevation — walking over Stair_Step_1..5 stays cleanly on top of steps
+    {
+        WorldScene s = WorldScene::build_phase0_test_grounds(".");
+        NpcSystem npcs;
+        npcs.init_test_grounds_npcs(s);
+        // Find Stair_Step_3 (middle stair step) and place an NPC walking directly on it
+        const Entity* step3 = nullptr;
+        for (const auto& e : s.entities) {
+            if (e.tag == "stairs" && e.size.y > 0.45f && e.size.y < 0.70f) { step3 = &e; break; }
+        }
+        check(step3 != nullptr, "Cena de teste possui degraus de escada (tag='stairs')");
+        if (step3) {
+            auto& a = npcs.agents_mut()[0];
+            a.position = {step3->position.x, 0.0f, step3->position.z};
+            a.seated = false;
+            a.lying = false;
+            npcs.step(s, {15.0f, 0.0f, 15.0f}, 1.0f / 60.0f);
+            float expected_top = step3->position.y + step3->size.y;
+            check(std::fabs(a.position.y - expected_top) < 0.05f,
+                  "NpcSystem resolve elevação sobre escadas ('stairs') sem afundar nos degraus");
+        }
+    }
+
+    // 26. Living NPC multi-step collect -> carry -> use -> return object ecosystem
+    {
+        WorldScene s = WorldScene::build_phase0_test_grounds(".");
+        EventBus bus;
+        SmartObjectRegistry slots;
+        for (const auto& e : s.entities) {
+            if (e.interactable && !e.entity_id.empty()) slots.register_object(e.entity_id);
+        }
+        NpcSystem npcs;
+        npcs.init_test_grounds_npcs(s);
+
+        bool saw_pickup = false;
+        bool saw_carried_prop_move = false;
+        bool saw_world_state_change = false;
+        bool saw_return_home = false;
+
+        Entity* cassette = s.find_by_entity_id("nsambo_cassette");
+        Vec3 cassette_home = cassette ? cassette->home_position : Vec3{};
+
+        // Simulate 45 seconds of real 30Hz ticks (1350 ticks) so NPCs pick up, carry, use, and return items!
+        for (int t = 0; t < 1350; ++t) {
+            npcs.step(s, {14.0f, 0.0f, 14.0f}, 1.0f / 30.0f, &slots, &bus, static_cast<double>(t) / 30.0);
+            for (const auto& a : npcs.agents()) {
+                if (!a.held_entity_id.empty()) {
+                    saw_pickup = true;
+                    if (const Entity* held = s.find_by_entity_id(a.held_entity_id)) {
+                        if (held->carrier_actor_id == a.actor_id &&
+                            (held->position - held->home_position).length() > 0.25f) {
+                            saw_carried_prop_move = true;
+                        }
+                    }
+                }
+            }
+            if (const Entity* radio = s.find_by_entity_id("radio_01")) {
+                if (radio->state_open) saw_world_state_change = true;
+            }
+            if (const Entity* chest = s.find_by_entity_id("chest_01")) {
+                if (chest->state_open) saw_world_state_change = true;
+            }
+            if (const Entity* door = s.find_by_entity_id("test_door_01")) {
+                if (door->state_open) saw_world_state_change = true;
+            }
+            if (saw_pickup && cassette && cassette->carrier_actor_id.empty() &&
+                (cassette->position - cassette_home).length() < 0.05f) {
+                saw_return_home = true;
+            }
+        }
+        check(saw_pickup && saw_carried_prop_move,
+              "NPCs recolhem e carregam objetos Nsambo reais na mão pelo mundo 3D");
+        check(saw_world_state_change,
+              "NPCs interligam objetos do mundo (ex.: Cassete -> Rádio ON ou Chave -> Baú/Porta)");
+        check(saw_return_home,
+              "NPCs devolvem objetos ao local original (home_position) após concluir a tarefa");
+    }
+
+    // 27. World sensing: turning Radio_01 ON raises nearby NPC comfort & positive mood
+    {
+        WorldScene s = WorldScene::build_phase0_test_grounds(".");
+        NpcSystem npcs;
+        npcs.init_test_grounds_npcs(s);
+        Entity* radio = s.find_by_entity_id("radio_01");
+        if (radio) {
+            radio->state_open = true;
+            auto& a = npcs.agents_mut()[0];
+            a.position = {radio->position.x + 1.0f, 0.0f, radio->position.z + 1.5f};
+            a.needs.comfort = 50.0f;
+            a.needs.energy = 85.0f;
+            float before = a.needs.comfort;
+            for (int t = 0; t < 60; ++t) npcs.step(s, {14.0f, 0.0f, 14.0f}, 1.0f / 30.0f);
+            check(a.needs.comfort > before + 2.0f && a.mood == "Animado",
+                  "World sensing: NPCs próximos ao Rádio ligado sentem a música (+conforto, humor 'Animado')");
+        }
     }
 
     // 13. Software rasterizer 4-view sheet

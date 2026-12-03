@@ -412,7 +412,12 @@ std::string EngineServer::build_state_json_locked() const {
            << ",\"yaw\":" << a.yaw
            << ",\"state\":" << static_cast<int>(a.state)
            << ",\"state_name\":\"" << npc_state_str(a.state) << "\""
+           << ",\"mood\":\"" << json_escape(a.mood) << "\""
+           << ",\"task_label\":\"" << json_escape(a.task_label) << "\""
+           << ",\"held_entity_id\":\"" << json_escape(a.held_entity_id) << "\""
            << ",\"seated\":" << (a.seated ? "true" : "false")
+           << ",\"lying\":" << (a.lying ? "true" : "false")
+           << ",\"reach_timer\":" << a.reach_timer
            << ",\"reason\":\"" << json_escape(a.last_decision_reason) << "\""
            << ",\"target_entity_id\":" << a.target_entity_id
            << ",\"reserved_object_id\":\"" << json_escape(a.reserved_object_id) << "\""
@@ -421,7 +426,8 @@ std::string EngineServer::build_state_json_locked() const {
            << ",\"stuck_recoveries\":" << a.stuck_recoveries
            << ",\"needs\":{\"energy\":" << a.needs.energy
            << ",\"social\":" << a.needs.social
-           << ",\"curiosity\":" << a.needs.curiosity << "}"
+           << ",\"curiosity\":" << a.needs.curiosity
+           << ",\"comfort\":" << a.needs.comfort << "}"
            << ",\"shirt\":[" << a.shirt_color.x << "," << a.shirt_color.y << "," << a.shirt_color.z << "]"
            << ",\"pants\":[" << a.pants_color.x << "," << a.pants_color.y << "," << a.pants_color.z << "]"
            << ",\"skin\":[" << a.skin_color.x << "," << a.skin_color.y << "," << a.skin_color.z << "]}";
@@ -435,7 +441,10 @@ std::string EngineServer::build_state_json_locked() const {
         const auto* sl = slots_.get_slot(e.entity_id);
         ss << "{\"id\":" << e.id
            << ",\"entity_id\":\"" << json_escape(e.entity_id) << "\""
+           << ",\"pos\":[" << e.position.x << "," << e.position.y << "," << e.position.z << "]"
+           << ",\"rotation_y\":" << e.rotation_y
            << ",\"state_open\":" << (e.state_open ? "true" : "false")
+           << ",\"carrier_actor_id\":\"" << json_escape(e.carrier_actor_id) << "\""
            << ",\"slot_status\":\"" << (sl ? slot_state_str(sl->state) : "NONE") << "\""
            << ",\"occupied_by\":\"" << json_escape(sl ? sl->owner_actor_id : "") << "\"}";
     }
@@ -546,6 +555,16 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
     if (type == "release_slot") {
         slots_.release_all_for_actor("player_001");
         return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "toggle_object") {
+        std::string eid = extract_json_string(body, "entity_id", "");
+        if (Entity* ent = scene_.find_by_entity_id(eid)) {
+            ent->state_open = extract_json_bool(body, "open", !ent->state_open);
+            bus_.emit("PLAYER_TOGGLED_OBJECT", sim_time_, "player_001", ent->entity_id,
+                      ent->state_open ? "{\"open\":true}" : "{\"open\":false}");
+            return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
+        }
+        return "{\"ok\":false,\"code\":\"OBJECT_NOT_FOUND\",\"message\":\"Entity not found\"}";
     }
     return "{\"ok\":false,\"code\":\"UNKNOWN_ACTION\",\"message\":\"Unknown action type: " + json_escape(type) + "\"}";
 }

@@ -1,0 +1,183 @@
+#pragma once
+
+#include "cuanda/ecs.hpp"
+#include "cuanda/event_bus.hpp"
+#include "cuanda/math.hpp"
+#include "cuanda/smart_object.hpp"
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace cuanda {
+
+enum class NpcState : uint8_t {
+    Idle = 0,
+    Walking = 1,
+    UsingObject = 2,
+    Socializing = 3,
+    ReactPlayer = 4,
+};
+
+enum class NpcTaskKind : uint8_t {
+    Patrol = 0,
+    SitChair = 1,
+    RestBed = 2,
+    UseRadioWithCassette = 3,
+    UseKeyOnTarget = 4,
+    ReadNoteOnChair = 5,
+    PatrolWithFlashlight = 6,
+    OperateRadio = 7,
+    InspectChest = 8,
+};
+
+enum class NpcTaskPhase : uint8_t {
+    None = 0,
+    GoToPickup = 1,
+    GoToDestination = 2,
+    PerformAction = 3,
+    ReturnItem = 4,
+};
+
+struct NpcNeeds {
+    float energy = 85.0f;    // 0 (exhausted) .. 100 (rested)
+    float social = 65.0f;    // 0 (lonely)    .. 100 (fulfilled)
+    float curiosity = 55.0f; // 0 (bored)     .. 100 (engaged)
+    float comfort = 72.0f;   // 0 (stressed)  .. 100 (relaxed; boosted by music/rest)
+};
+
+struct NpcPersonality {
+    float friendliness = 0.75f;
+    float sociability = 0.70f;
+    float patience = 0.65f;
+    float curiosity_bias = 0.70f;
+};
+
+struct NpcAgent {
+    uint32_t id = 0;
+    std::string actor_id; // stable ID e.g. "npc_mateus"
+    std::string name;
+    std::string role;
+    Vec3 shirt_color{0.78f, 0.44f, 0.24f};
+    Vec3 pants_color{0.18f, 0.22f, 0.28f};
+    Vec3 skin_color{0.44f, 0.28f, 0.18f};
+
+    Vec3 position{0.0f, 0.0f, 0.0f};
+    Vec3 velocity{0.0f, 0.0f, 0.0f};
+    float yaw = 0.0f;
+    float radius = 0.32f;
+    float walk_speed = 1.65f;
+    float walk_phase = 0.0f;
+
+    NpcState state = NpcState::Idle;
+    NpcNeeds needs;
+    NpcPersonality personality;
+    std::string mood = "Contente";
+
+    // Multi-step interconnected world task state
+    NpcTaskKind task_kind = NpcTaskKind::Patrol;
+    NpcTaskPhase task_phase = NpcTaskPhase::None;
+    std::string task_label = "A explorar o pátio";
+    std::string pickup_entity_id;       // Prop to collect (e.g. "nsambo_cassette")
+    std::string held_entity_id;         // Currently carried in right hand
+    std::string dest_entity_id;         // Destination world object (e.g. "radio_01", "chair_01")
+    std::string last_visited_object_id; // Memory to avoid repeating same object back-to-back
+
+    float state_timer = 0.0f;
+    float social_cooldown = 0.0f;
+    float reach_timer = 0.0f;           // Drives right-arm reach animation when interacting
+    float radio_reaction_cd = 0.0f;
+    uint32_t target_entity_id = 0;
+    std::string reserved_object_id;
+    uint32_t social_partner_id = 0;
+    bool seated = false;
+    bool lying = false;
+
+    // Stuck detection & recovery (BUG-006)
+    Vec3 stuck_anchor{0.0f, 0.0f, 0.0f};
+    float stuck_timer = 0.0f;
+    uint32_t stuck_recoveries = 0;
+
+    std::string speech_line;
+    std::string last_decision_reason;
+
+    std::vector<Vec3> path;
+    size_t path_index = 0;
+    uint32_t decision_counter = 0;
+};
+
+// 2D Navigation Grid + A* Pathfinder + Line-of-Sight Smoothing (0.5m cells covering Test Grounds)
+class NavGrid2D {
+public:
+    static constexpr float kMinX = -19.5f;
+    static constexpr float kMinZ = -19.5f;
+    static constexpr float kCellSize = 0.5f;
+    static constexpr int kCols = 78;
+    static constexpr int kRows = 78;
+
+    void rebuild_from_scene(const WorldScene& scene, float agent_radius = 0.36f);
+    bool is_walkable(int gx, int gz) const;
+    bool world_to_cell(float wx, float wz, int& out_gx, int& out_gz) const;
+    Vec3 cell_to_world(int gx, int gz) const;
+    bool has_line_of_sight(const Vec3& a, const Vec3& b) const;
+
+    bool find_path(const Vec3& start, const Vec3& goal, std::vector<Vec3>& out_waypoints) const;
+
+private:
+    std::vector<uint8_t> blocked_;
+};
+
+// Authoritative C++20 Living NPC System (decoupled from physics.hpp!)
+// Features: Utility AI + World Senses + Real Item Collect/Carry/Use/Return Chains +
+// Atomic SmartObject reservations + Smooth Pathing + Stair/Ramp Elevation + Pairwise Separation
+class NpcSystem {
+public:
+    void init_test_grounds_npcs(const WorldScene& scene, SmartObjectRegistry* slots = nullptr);
+    void step(
+        WorldScene& scene,
+        const Vec3& player_pos,
+        float dt,
+        SmartObjectRegistry* slots = nullptr,
+        EventBus* bus = nullptr,
+        double sim_time = 0.0
+    );
+
+    const std::vector<NpcAgent>& agents() const { return agents_; }
+    std::vector<NpcAgent>& agents_mut() { return agents_; }
+    const NavGrid2D& nav_grid() const { return nav_; }
+
+    bool talk_to_npc(
+        uint32_t npc_id,
+        const Vec3& player_pos,
+        std::string& out_reply,
+        EventBus* bus = nullptr,
+        double sim_time = 0.0
+    );
+
+private:
+    NavGrid2D nav_;
+    std::vector<NpcAgent> agents_;
+
+    Vec3 compute_approach_point(const Entity& target, const Vec3& from_pos) const;
+    Vec3 compute_hand_position(const NpcAgent& npc) const;
+    void sync_held_item_position(const NpcAgent& npc, WorldScene& scene) const;
+    void return_held_item_home(NpcAgent& npc, WorldScene& scene, EventBus* bus, double sim_time);
+    void update_mood(NpcAgent& npc, const WorldScene& scene) const;
+    void choose_next_goal(
+        NpcAgent& npc,
+        WorldScene& scene,
+        SmartObjectRegistry* slots,
+        EventBus* bus,
+        double sim_time
+    );
+    void on_arrived_at_waypoint(
+        NpcAgent& npc,
+        WorldScene& scene,
+        SmartObjectRegistry* slots,
+        EventBus* bus,
+        double sim_time
+    );
+    void resolve_solid_collisions(NpcAgent& npc, const WorldScene& scene);
+    void resolve_ground_elevation(NpcAgent& npc, const WorldScene& scene, float dt);
+};
+
+} // namespace cuanda

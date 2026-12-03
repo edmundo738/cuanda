@@ -578,6 +578,10 @@ import { createRadioController } from '/js/audio.js?v=3.4';
         if (bestEnt.kind === 2) {
           bestEnt.state_open = !bestEnt.state_open;
           player.lastEvent = `${bestEnt.name} ${bestEnt.state_open ? 'aberta' : 'fechada'}.`;
+          fetch('/api/sim/action', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
+          }).catch(() => {});
         } else if (bestEnt.kind === 6) {
           const wo = (serverState && serverState.world_objects || []).find((o) => o.entity_id === bestEnt.entity_id);
           if (wo && wo.slot_status === 'OCCUPIED' && wo.occupied_by && wo.occupied_by !== 'player_001') {
@@ -617,12 +621,20 @@ import { createRadioController } from '/js/audio.js?v=3.4';
           } else {
             player.lastEvent = bestEnt.state_open ? 'Baú aberto.' : 'Baú fechado.';
           }
+          fetch('/api/sim/action', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
+          }).catch(() => {});
         } else if (bestEnt.kind === 9) {
           bestEnt.state_open = !bestEnt.state_open;
           setRadioAudio(bestEnt.state_open);
           player.lastEvent = bestEnt.state_open
             ? 'Rádio Cúanda FM 98.4 ligado (áudio espacial ativo)!'
             : 'Rádio desligado.';
+          fetch('/api/sim/action', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type: 'toggle_object', entity_id: bestEnt.entity_id || '', open: bestEnt.state_open })
+          }).catch(() => {});
         } else {
           player.lastEvent = bestEnt.interact_text || `Examinou ${bestEnt.name}.`;
         }
@@ -638,20 +650,22 @@ import { createRadioController } from '/js/audio.js?v=3.4';
     }
   }
 
-  // ---------- Authoritative C++20 NPC Mirror (BUG-001 FIX: zero duplicated JS A*/AI!) ----------
+  // ---------- Authoritative C++20 NPC & World-Object Mirror (BUG-001 FIX: zero duplicated JS A*/AI!) ----------
   let npcs = [];
   function applyAuthoritativeNpcs(srvNpcs) {
     if (!Array.isArray(srvNpcs)) return;
     if (npcs.length !== srvNpcs.length) {
       npcs = srvNpcs.map((n) => ({
-        id: n.id, name: n.name, role: n.role,
+        id: n.id, actor_id: n.actor_id || '', name: n.name, role: n.role,
         x: n.pos[0], y: n.pos[1], z: n.pos[2],
         tx: n.pos[0], ty: n.pos[1], tz: n.pos[2],
         vx: 0, vz: 0, yaw: n.yaw || 0, tyaw: n.yaw || 0,
         shirt: n.shirt, pants: n.pants, skin: n.skin,
         speech: n.speech || '', state: (n.state_name || 'IDLE').toLowerCase(),
-        walkPhase: n.walk_phase || 0, seated: Boolean(n.seated),
-        needs: n.needs || { energy: 85, social: 65, curiosity: 55 }
+        mood: n.mood || 'Contente', taskLabel: n.task_label || '',
+        heldEntityId: n.held_entity_id || '', reachTimer: n.reach_timer || 0,
+        walkPhase: n.walk_phase || 0, seated: Boolean(n.seated), lying: Boolean(n.lying),
+        needs: n.needs || { energy: 85, social: 65, curiosity: 55, comfort: 72 }
       }));
       return;
     }
@@ -660,9 +674,35 @@ import { createRadioController } from '/js/audio.js?v=3.4';
       n.tx = s.pos[0]; n.ty = s.pos[1]; n.tz = s.pos[2];
       n.tyaw = s.yaw || 0;
       n.seated = Boolean(s.seated);
+      n.lying = Boolean(s.lying);
       n.state = (s.state_name || 'IDLE').toLowerCase();
+      n.mood = s.mood || n.mood;
+      n.taskLabel = s.task_label || '';
+      n.heldEntityId = s.held_entity_id || '';
+      n.reachTimer = s.reach_timer || 0;
       n.speech = s.speech || '';
       n.needs = s.needs || n.needs;
+    }
+  }
+
+  // Sync live world object states (Radio ON/OFF, Chest/Door open, and carried Nsambo props!)
+  function applyWorldObjects(worldObjs) {
+    if (!sceneData || !Array.isArray(worldObjs)) return;
+    for (const wo of worldObjs) {
+      const ent = sceneData.entities.find((e) => e.id === wo.id);
+      if (!ent) continue;
+      if (ent.kind === 2 || ent.kind === 8 || ent.kind === 9) {
+        if (ent.kind === 9 && ent.state_open !== wo.state_open) {
+          setRadioAudio(wo.state_open);
+        }
+        ent.state_open = wo.state_open;
+      }
+      // Smoothly move collected/carried Nsambo props into NPC hands and back to tables!
+      if (wo.pos && ent.tag === 'nsambo_prop') {
+        ent.targetPos = wo.pos;
+        ent.targetRotY = wo.rotation_y || 0;
+        ent.carrier_actor_id = wo.carrier_actor_id || '';
+      }
     }
   }
 
@@ -681,8 +721,29 @@ import { createRadioController } from '/js/audio.js?v=3.4';
       n.vx = (n.x - ox) / Math.max(0.001, dt);
       n.vz = (n.z - oz) / Math.max(0.001, dt);
       const spd = Math.hypot(n.vx, n.vz);
-      if (!n.seated && spd > 0.08) {
-        n.walkPhase = (n.walkPhase || 0) + dt * spd * 4.2;
+      if (!n.seated && !n.lying && spd > 0.08) {
+        n.walkPhase = (n.walkPhase || 0) + dt * spd * 3.8;
+      } else if (n.seated || n.lying) {
+        n.walkPhase = 0;
+      }
+      n.idlePhase = (n.idlePhase || 0) + dt * 2.4;
+    }
+
+    // Smooth interpolation for carried Nsambo props so they glide cleanly in NPC hands!
+    if (sceneData) {
+      const propAlpha = Math.min(1, dt * 18.0);
+      for (const e of sceneData.entities) {
+        if (e.targetPos) {
+          e.pos[0] += (e.targetPos[0] - e.pos[0]) * propAlpha;
+          e.pos[1] += (e.targetPos[1] - e.pos[1]) * propAlpha;
+          e.pos[2] += (e.targetPos[2] - e.pos[2]) * propAlpha;
+          if (e.targetRotY !== undefined) {
+            let dr = e.targetRotY - (e.rotation_y || 0);
+            while (dr > Math.PI) dr -= 2 * Math.PI;
+            while (dr < -Math.PI) dr += 2 * Math.PI;
+            e.rotation_y = (e.rotation_y || 0) + dr * propAlpha;
+          }
+        }
       }
     }
   }
@@ -849,33 +910,116 @@ import { createRadioController } from '/js/audio.js?v=3.4';
   function renderNpc(npc) {
     const hl = (npc.id === player.focusNpcId) ? 1.0 : 0.0;
     const spd = Math.hypot(npc.vx || 0, npc.vz || 0);
-    const swing = npc.seated ? 0 : Math.sin(npc.walkPhase || 0) * Math.min(1, spd / 1.4) * 0.55;
-    const bob = npc.seated ? 0 : Math.abs(Math.sin(npc.walkPhase || 0)) * Math.min(1, spd / 1.4) * 0.04;
-    const hipY = npc.seated ? 0.52 : (0.78 + bob);
+    const speedNorm = Math.min(1, spd / 1.55);
+    const wp = npc.walkPhase || 0;
+    const ip = npc.idlePhase || 0;
+    const breath = Math.sin(ip) * 0.012;
 
-    const root = mat4.mul(mat4.translate(npc.x, npc.y, npc.z), mat4.rotateY(npc.yaw));
+    // Right-handed rotateY(-npc.yaw) aligns local -Z EXACTLY with forward (sin(yaw), 0, -cos(yaw))!
+    let root = mat4.mul(mat4.translate(npc.x, npc.y, npc.z), mat4.rotateY(-npc.yaw));
 
-    // Legs (articulated hip rotation when walking or seated!)
-    const lLegM = mat4.mul(root, mat4.mul(mat4.translate(-0.11, hipY, 0), mat4.rotateX(npc.seated ? -1.42 : swing)));
-    drawPart(lLegM, 0, -0.76, 0, 0.16, 0.76, 0.17, 'fabric', npc.pants, hl, false);
-    const rLegM = mat4.mul(root, mat4.mul(mat4.translate( 0.11, hipY, 0), mat4.rotateX(npc.seated ? -1.42 : -swing)));
-    drawPart(rLegM, 0, -0.76, 0, 0.16, 0.76, 0.17, 'fabric', npc.pants, hl, false);
+    // Lying posture on Bed_01 (back on mattress y=0.50, face up, head on pillow at -Z, feet at +Z!)
+    if (npc.lying) {
+      root = mat4.mul(root, mat4.translate(0, 0.62, 0.05));
+      root = mat4.mul(root, mat4.rotateY(Math.PI));
+      root = mat4.mul(root, mat4.rotateX(Math.PI * 0.5));
+      root = mat4.mul(root, mat4.translate(0, -0.82, 0));
+    }
 
-    // Torso
-    drawPart(root, 0, hipY, 0, 0.42, 0.58, 0.24, 'fabric', npc.shirt, hl, false);
+    const sitting = Boolean(npc.seated && !npc.lying);
+    const bob = (sitting || npc.lying) ? 0 : Math.abs(Math.sin(wp)) * speedNorm * 0.035;
+    const hipY = sitting ? 0.54 : (0.80 + bob);
+    const hipZ = sitting ? 0.06 : 0.0; // Rests back cleanly against chair backrest (+Z), never clips!
 
-    // Arms (opposite swing to legs)
-    const lArmM = mat4.mul(root, mat4.mul(mat4.translate(-0.28, hipY + 0.52, 0), mat4.rotateX(npc.seated ? -0.55 : -swing * 0.85)));
-    drawPart(lArmM, 0, -0.52, 0, 0.13, 0.54, 0.14, 'fabric', npc.shirt, hl, false);
-    drawPart(lArmM, 0, -0.60, 0, 0.11, 0.10, 0.11, 'plaster', npc.skin, hl, false);
+    // Helper: 2-segment articulated leg (thigh -> knee -> shin -> shoe)
+    // Remember: +rotateX swings downward limb FORWARD toward -Z (facing direction)!
+    const drawLeg = (sideX, thighAng, kneeBend) => {
+      const hipM = mat4.mul(root, mat4.mul(mat4.translate(sideX, hipY, hipZ), mat4.rotateX(thighAng)));
+      // Upper thigh
+      drawPart(hipM, 0, -0.38, 0, 0.15, 0.38, 0.16, 'fabric', npc.pants, hl, false);
+      // Lower shin (knee bends backward with negative angle relative to thigh)
+      const kneeM = mat4.mul(hipM, mat4.mul(mat4.translate(0, -0.38, 0), mat4.rotateX(kneeBend)));
+      drawPart(kneeM, 0, -0.36, 0, 0.13, 0.36, 0.14, 'fabric', [npc.pants[0]*0.92, npc.pants[1]*0.92, npc.pants[2]*0.92], hl, false);
+      // Shoe extending slightly forward (-Z) resting cleanly at y=0
+      drawPart(kneeM, 0, -0.42, -0.04, 0.14, 0.08, 0.22, 'metal_dark', [0.16, 0.14, 0.13], hl, false);
+    };
 
-    const rArmM = mat4.mul(root, mat4.mul(mat4.translate( 0.28, hipY + 0.52, 0), mat4.rotateX(npc.seated ? -0.55 : swing * 0.85)));
-    drawPart(rArmM, 0, -0.52, 0, 0.13, 0.54, 0.14, 'fabric', npc.shirt, hl, false);
-    drawPart(rArmM, 0, -0.60, 0, 0.11, 0.10, 0.11, 'plaster', npc.skin, hl, false);
+    if (sitting) {
+      // Properly seated: thighs forward (-Z toward table!), knees bent 90° down, feet on floor!
+      drawLeg(-0.10, 1.52, -1.48);
+      drawLeg( 0.10, 1.52, -1.48);
+    } else if (npc.lying) {
+      drawLeg(-0.10, 0.06, -0.08);
+      drawLeg( 0.10, 0.04, -0.06);
+    } else {
+      const lThigh = Math.sin(wp) * speedNorm * 0.56;
+      const rThigh = -lThigh;
+      // Knee ONLY bends backward during leg lift-through (natural human gait!)
+      const lKnee = -Math.max(0, Math.cos(wp)) * speedNorm * 0.62;
+      const rKnee = -Math.max(0, -Math.cos(wp)) * speedNorm * 0.62;
+      drawLeg(-0.10, lThigh, lKnee);
+      drawLeg( 0.10, rThigh, rKnee);
+    }
 
-    // Head + dark hair cap
-    drawPart(root, 0, hipY + 0.60, 0, 0.26, 0.27, 0.26, 'plaster', npc.skin, hl, false);
-    drawPart(root, 0, hipY + 0.82, 0.01, 0.27, 0.08, 0.27, 'metal_dark', [0.14, 0.12, 0.11], hl, false);
+    // Torso (waist belt + shirt + collar) with subtle breathing & gentle torso lean
+    const torsoBase = mat4.mul(root, mat4.translate(0, hipY + breath, hipZ));
+    drawPart(torsoBase, 0, 0.00, 0, 0.38, 0.07, 0.22, 'metal_dark', [0.15, 0.12, 0.10], hl, false); // Belt
+    drawPart(torsoBase, 0, 0.07, 0, 0.40, 0.49, 0.22, 'fabric', npc.shirt, hl, false);             // Torso
+    drawPart(torsoBase, 0, 0.55, 0, 0.20, 0.04, 0.18, 'fabric', [npc.shirt[0]*0.82, npc.shirt[1]*0.82, npc.shirt[2]*0.82], hl, false); // Collar
+
+    // Helper: 2-segment articulated arm (upper arm -> elbow -> forearm -> hand)
+    const drawArm = (sideX, upperAng, elbowAng) => {
+      const shM = mat4.mul(torsoBase, mat4.mul(mat4.translate(sideX, 0.52, 0), mat4.rotateX(upperAng)));
+      drawPart(shM, 0, -0.26, 0, 0.12, 0.27, 0.12, 'fabric', npc.shirt, hl, false);
+      const elM = mat4.mul(shM, mat4.mul(mat4.translate(0, -0.26, 0), mat4.rotateX(elbowAng)));
+      drawPart(elM, 0, -0.24, 0, 0.10, 0.24, 0.10, 'plaster', npc.skin, hl, false);
+      drawPart(elM, 0, -0.30, -0.01, 0.09, 0.08, 0.10, 'plaster', npc.skin, hl, false);
+    };
+
+    const holding = Boolean(npc.heldEntityId);
+    const reaching = (npc.reachTimer || 0) > 0.05;
+    const talking = (npc.state === 'socializing' || npc.state === 'react_player');
+    const talkWave = talking ? (0.35 + Math.sin(ip * 2.2) * 0.25) : 0;
+
+    if (sitting) {
+      drawArm(-0.26, 0.45, 0.72);
+      drawArm( 0.26, holding ? 0.65 : 0.45, holding ? 0.85 : 0.72);
+    } else if (npc.lying) {
+      drawArm(-0.26, 0.08, 0.15);
+      drawArm( 0.26, 0.08, 0.15);
+    } else {
+      const lArmSwing = -Math.sin(wp) * speedNorm * 0.45;
+      const rArmSwing =  Math.sin(wp) * speedNorm * 0.45;
+      const lUpper = talking ? talkWave * 0.6 : lArmSwing;
+      const lElbow = 0.22 + Math.max(0, lArmSwing) * 0.45 + (talking ? 0.45 : 0);
+      const rUpper = (holding || reaching) ? 0.58 : (talking ? talkWave : rArmSwing);
+      const rElbow = (holding || reaching) ? 0.72 : (0.22 + Math.max(0, rArmSwing) * 0.45 + (talking ? 0.55 : 0));
+      drawArm(-0.26, lUpper, lElbow);
+      drawArm( 0.26, rUpper, rElbow);
+    }
+
+    // Neck + Head + Facial features on -Z front face + Distinct Hairstyles per NPC!
+    drawPart(torsoBase, 0, 0.56, 0, 0.11, 0.08, 0.11, 'plaster', [npc.skin[0]*0.92, npc.skin[1]*0.92, npc.skin[2]*0.92], hl, false);
+    const headPitch = talking ? Math.sin(ip * 1.8) * 0.08 : (sitting && holding ? -0.22 : 0);
+    const headM = mat4.mul(torsoBase, mat4.mul(mat4.translate(0, 0.63, 0), mat4.rotateX(headPitch)));
+    drawPart(headM, 0, 0, 0, 0.24, 0.26, 0.24, 'plaster', npc.skin, hl, false);
+    // Eyes, eyebrows & nose on -Z (front face!)
+    drawPart(headM, -0.055, 0.13, -0.122, 0.032, 0.028, 0.012, 'metal_dark', [0.09, 0.08, 0.08], hl, false);
+    drawPart(headM,  0.055, 0.13, -0.122, 0.032, 0.028, 0.012, 'metal_dark', [0.09, 0.08, 0.08], hl, false);
+    drawPart(headM,  0.000, 0.08, -0.125, 0.030, 0.042, 0.022, 'plaster', [npc.skin[0]*0.86, npc.skin[1]*0.86, npc.skin[2]*0.86], hl, false);
+    // Hair / Cap (distinct silhouette for Mateus, Ana, Kito)
+    if (npc.id === 3) {
+      // Kito: dark security cap with brim facing -Z!
+      drawPart(headM, 0, 0.21, 0.00, 0.26, 0.08, 0.26, 'fabric', [0.16, 0.22, 0.34], hl, false);
+      drawPart(headM, 0, 0.20, -0.15, 0.24, 0.025, 0.10, 'fabric', [0.12, 0.16, 0.26], hl, false);
+    } else if (npc.id === 2) {
+      // Ana: fuller hairstyle + top bun
+      drawPart(headM, 0, 0.21, 0.01, 0.26, 0.08, 0.26, 'metal_dark', [0.11, 0.09, 0.08], hl, false);
+      drawPart(headM, 0, 0.27, 0.06, 0.14, 0.09, 0.14, 'metal_dark', [0.11, 0.09, 0.08], hl, false);
+    } else {
+      // Mateus: neat short fade
+      drawPart(headM, 0, 0.22, 0.01, 0.25, 0.07, 0.25, 'metal_dark', [0.12, 0.10, 0.09], hl, false);
+    }
   }
 
   // ---------- Input ----------
@@ -969,6 +1113,7 @@ import { createRadioController } from '/js/audio.js?v=3.4';
     const st = await fetch('/api/state');
     serverState = await st.json();
     if (serverState && serverState.npcs) applyAuthoritativeNpcs(serverState.npcs);
+    if (serverState && serverState.world_objects) applyWorldObjects(serverState.world_objects);
     requestAnimationFrame(frame);
   }
 
@@ -990,6 +1135,7 @@ import { createRadioController } from '/js/audio.js?v=3.4';
       .then((d) => {
         serverState = d;
         if (d && d.npcs) applyAuthoritativeNpcs(d.npcs);
+        if (d && d.world_objects) applyWorldObjects(d.world_objects);
       })
       .catch(() => {})
       .finally(() => { syncInFlight = false; });
@@ -1092,12 +1238,9 @@ import { createRadioController } from '/js/audio.js?v=3.4';
 
     const npcEl = document.getElementById('npc-list');
     npcEl.innerHTML = npcs.map((n) => {
-      const st = n.seated ? 'Sentado'
-               : n.state === 'socializing' ? 'A conversar'
-               : n.state === 'react_player' ? 'A cumprimentar'
-               : n.state === 'using_object' ? 'A usar objeto'
-               : 'A caminhar (A*)';
-      return `<div class="npc-row"><span class="npc-tag">${n.name}</span> (${st}): ${n.speech}</div>`;
+      const heldTag = n.heldEntityId ? ` [🖐 ${n.heldEntityId.replace('nsambo_', '')}]` : '';
+      const task = n.taskLabel || (n.lying ? 'A dormir' : n.seated ? 'Sentado' : 'A caminhar');
+      return `<div class="npc-row"><span class="npc-tag">${n.name}</span> [${n.mood}]${heldTag} · ${task}<br/><span style="color:#9fc0d8;">"${n.speech}"</span></div>`;
     }).join('');
 
     if (serverState && serverState.gameplay) {
