@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="pt">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Cúanda 3D Studio — Inspetor, Editor & Marcação para AI</title>
+  <style>
+    :root {
+      --bg: #11161d; --panel: #18202a; --panel2: #1f2937; --border: #2d3b4d;
+      --text: #e6edf5; --muted: #8ea0b5; --accent: #38bdf8; --ok: #4ade80; --danger: #ff3b5c;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+    html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+    body.drag-over::after {
+      content: '📂 Larga aqui o teu modelo .GLB ou .OBJ para abrir e enviar ao Workspace!';
+      position: fixed; inset: 12px; z-index: 999; display: grid; place-items: center;
+      background: rgba(17, 24, 39, 0.90); border: 3px dashed var(--accent); border-radius: 14px;
+      font-size: 20px; font-weight: 700; color: #fff; pointer-events: none;
+    }
+
+    .app { display: grid; grid-template-columns: 270px 1fr 310px; grid-template-rows: 48px 1fr 32px; height: 100vh; }
+
+    /* TOP BAR */
+    .topbar {
+      grid-column: 1 / -1; background: #141b24; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 8px; padding: 0 12px; overflow-x: auto;
+    }
+    .brand { font-weight: 800; font-size: 14px; letter-spacing: 0.4px; color: #f8fafc; white-space: nowrap; }
+    .brand span { color: #facc15; }
+    .sep { width: 1px; height: 22px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+    .btn {
+      background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+      padding: 5px 9px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer;
+      white-space: nowrap; transition: 0.12s;
+    }
+    .btn:hover { background: #2b384a; border-color: #4b617d; }
+    .btn.active { background: #0ea5e9; border-color: #38bdf8; color: #08131d; }
+    .btn.primary { background: #22c55e; border-color: #4ade80; color: #052e16; font-weight: 800; }
+    .btn.primary:hover { background: #4ade80; }
+    .btn.danger { background: #451521; border-color: #9f1239; color: #fda4af; }
+    .btn.danger:hover { background: #881337; color: #fff; }
+    .btn.link { text-decoration: none; display: inline-flex; align-items: center; gap: 4px; }
+
+    /* SIDE PANELS */
+    .panel {
+      background: var(--panel); border-right: 1px solid var(--border);
+      padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+    }
+    .panel.right { border-right: none; border-left: 1px solid var(--border); }
+    .card {
+      background: #141b24; border: 1px solid var(--border); border-radius: 8px; padding: 9px;
+      display: flex; flex-direction: column; gap: 7px;
+    }
+    .card h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: var(--muted); }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; }
+
+    select, input[type="text"], input[type="number"], textarea {
+      width: 100%; background: #0f141b; border: 1px solid var(--border); color: var(--text);
+      border-radius: 6px; padding: 6px 8px; font-size: 12px;
+    }
+    .upload-box {
+      display: flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px; border: 1.5px dashed #3b82f6; border-radius: 7px; background: #132135;
+      color: #93c5fd; font-size: 12px; font-weight: 700; cursor: pointer; text-align: center;
+    }
+    .upload-box:hover { background: #1a2e4a; }
+
+    .action-btn {
+      display: flex; align-items: center; gap: 7px; padding: 6px 8px; border-radius: 6px;
+      background: #1b2430; border: 1px solid var(--border); color: var(--text); font-size: 12px;
+      font-weight: 600; cursor: pointer; text-align: left;
+    }
+    .action-btn .dot { width: 11px; height: 11px; border-radius: 50%; flex-shrink: 0; }
+    .action-btn.active { border-color: #fff; background: #273549; box-shadow: 0 0 0 1px rgba(255,255,255,0.25) inset; }
+
+    .slider-row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); }
+    input[type="range"] { width: 100%; accent-color: var(--accent); }
+
+    /* VIEWPORT */
+    .viewport { position: relative; background: #252a32; overflow: hidden; }
+    #glCanvas, #overlayCanvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #overlayCanvas { pointer-events: none; }
+    .vp-hud {
+      position: absolute; top: 10px; left: 10px; display: flex; flex-wrap: wrap; gap: 6px;
+      background: rgba(15, 21, 29, 0.84); border: 1px solid var(--border); border-radius: 8px;
+      padding: 6px 10px; font-size: 11px; color: var(--muted); pointer-events: none;
+    }
+    .vp-hud b { color: var(--text); }
+    .vp-help {
+      position: absolute; bottom: 10px; left: 10px; background: rgba(15, 21, 29, 0.78);
+      border: 1px solid var(--border); border-radius: 7px; padding: 5px 9px;
+      font-size: 11px; color: var(--muted); pointer-events: none;
+    }
+
+    /* MARKS LIST */
+    .marks-list { display: flex; flex-direction: column; gap: 6px; max-height: 36vh; overflow-y: auto; }
+    .empty-marks { font-size: 12px; color: var(--muted); line-height: 1.45; padding: 8px 4px; }
+    .mark-card {
+      background: #1a2330; border: 1px solid var(--border); border-radius: 7px; padding: 7px;
+      display: flex; flex-direction: column; gap: 5px; cursor: pointer;
+    }
+    .mark-card.active { border-color: #f8fafc; background: #222f40; }
+    .mark-head { display: flex; align-items: center; gap: 6px; }
+    .mark-badge {
+      font-size: 10px; font-weight: 800; color: #09101a; padding: 2px 6px; border-radius: 4px; flex-shrink: 0;
+    }
+    .mark-meta { font-size: 10px; color: var(--muted); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mark-btns { display: flex; gap: 3px; }
+    .mini-btn {
+      background: #10161e; border: 1px solid var(--border); color: var(--text);
+      border-radius: 4px; padding: 2px 5px; font-size: 11px; cursor: pointer;
+    }
+    .mini-btn.danger:hover { background: #881337; }
+    .mark-note { font-size: 11px !important; padding: 4px 6px !important; }
+
+    /* STATUS BAR */
+    .statusbar {
+      grid-column: 1 / -1; background: #0e1319; border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; padding: 0 12px; font-size: 12px;
+    }
+    #statusToast[data-tone="ok"] { color: var(--ok); }
+    #statusToast[data-tone="err"] { color: var(--danger); }
+    #statusToast[data-tone="info"] { color: var(--accent); }
+    .tx-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+    .tx-grid label { font-size: 10px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+  </style>
+</head>
+<body>
+<div class="app">
+  <!-- TOP BAR -->
+  <header class="topbar">
+    <div class="brand">CÚANDA <span>3D STUDIO</span></div>
+    <div class="sep"></div>
+    <button class="btn" id="camFront">Frente</button>
+    <button class="btn" id="camSideR">Lado D</button>
+    <button class="btn" id="camBack">Costas</button>
+    <button class="btn" id="camSideL">Lado E</button>
+    <button class="btn" id="camTop">Topo</button>
+    <button class="btn" id="cam34">3/4</button>
+    <button class="btn" id="camFit">Centrar</button>
+    <div class="sep"></div>
+    <button class="btn active" id="modeClay">Argila</button>
+    <button class="btn" id="modeColor">Cor / Textura</button>
+    <button class="btn" id="modeNorm">Normais</button>
+    <button class="btn" id="btnWire">Wireframe (W)</button>
+    <button class="btn active" id="btnGrid">Grelha</button>
+    <div style="flex:1"></div>
+    <button class="btn" id="btnReloadModel" title="Recarregar ficheiro editado pelo agente no disco">🔄 Recarregar</button>
+    <a class="btn link" href="/">← Mundo 3D</a>
+  </header>
+
+  <!-- LEFT PANEL: MODEL + MARKING TOOLS + LIVE SURGERY -->
+  <aside class="panel">
+    <div class="card">
+      <h3>1. Modelo 3D (.GLB / .OBJ)</h3>
+      <label class="upload-box">
+        📂 Carregar ou Arrastar .GLB / .OBJ
+        <input id="fileInput" type="file" accept=".glb,.obj" hidden />
+      </label>
+      <select id="modelPicker">
+        <option value="builtin:female">🧍 Base Cúanda — Female Clay</option>
+        <option value="builtin:male">🧍 Base Cúanda — Male Clay</option>
+      </select>
+      <div class="grid2">
+        <button class="btn" id="btnSaveWorkspace" title="Guardar em assets/studio_models/">💾 Guardar Disk</button>
+        <button class="btn" id="btnDownloadGLB">⬇️ Baixar .GLB</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>2. Ferramenta de Marcação</h3>
+      <div class="grid2">
+        <button class="btn active" data-tool="sphere">⭕ Círculo 3D (2)</button>
+        <button class="btn" data-tool="paint">🖌️ Pintar Cor (3)</button>
+        <button class="btn" data-tool="pin">🎯 Mirar / Pin (4)</button>
+        <button class="btn" data-tool="island">🏝️ Peça Solta (5)</button>
+        <button class="btn" data-tool="orbit" style="grid-column:1/-1">🔄 Apenas Orbitar Câmara (1)</button>
+      </div>
+      <div class="slider-row">
+        <span>Raio do Círculo / Pincel ([ / ])</span>
+        <b id="radiusVal">0.11 m</b>
+      </div>
+      <input id="radiusSlider" type="range" min="0.015" max="0.60" step="0.005" value="0.11" />
+    </div>
+
+    <div class="card">
+      <h3>3. Cor / Ordem para o Agente</h3>
+      <button class="action-btn active" data-action="delete"><span class="dot" style="background:#ff3b5c"></span>Apagar esta parte</button>
+      <button class="action-btn" data-action="smooth"><span class="dot" style="background:#38bdf8"></span>Suavizar / Alisar</button>
+      <button class="action-btn" data-action="transform"><span class="dot" style="background:#facc15"></span>Mover / Escalar / Forma</button>
+      <button class="action-btn" data-action="mirror"><span class="dot" style="background:#c084fc"></span>Espelhar Simetria (L↔R)</button>
+      <button class="action-btn" data-action="refine"><span class="dot" style="background:#4ade80"></span>Refinar / Esculpir</button>
+    </div>
+
+    <div class="card">
+      <h3>4. Edição Direta em Tempo Real</h3>
+      <div class="grid2">
+        <button class="btn danger" id="btnDeleteSel">🗑️ Apagar Sel.</button>
+        <button class="btn" id="btnSmoothSel">✨ Suavizar Sel.</button>
+      </div>
+      <div class="tx-grid">
+        <label>dX<input id="txX" type="number" step="0.02" value="0" /></label>
+        <label>dY<input id="txY" type="number" step="0.02" value="0" /></label>
+        <label>dZ<input id="txZ" type="number" step="0.02" value="0" /></label>
+        <label>Esc.<input id="txScale" type="number" step="0.05" value="1.00" /></label>
+      </div>
+      <button class="btn" id="btnApplyXform">📐 Aplicar Transformação</button>
+      <div class="grid3">
+        <button class="btn" id="btnGroundNorm" title="Centraliza, assenta pés em Y=0 e escala para 1.70m">🧲 Chão 1.7m</button>
+        <button class="btn" id="btnRotX">↻ X 90°</button>
+        <button class="btn" id="btnRotY">↻ Y 90°</button>
+      </div>
+      <button class="btn" id="btnUndo">↩️ Desfazer (Ctrl+Z)</button>
+    </div>
+  </aside>
+
+  <!-- CENTER 3D VIEWPORT -->
+  <main class="viewport">
+    <canvas id="glCanvas"></canvas>
+    <canvas id="overlayCanvas"></canvas>
+    <div class="vp-hud">
+      <span>Modelo: <b id="statModel">-</b></span> ·
+      <span>Vértices: <b id="statVerts">0</b></span> ·
+      <span>Tris: <b id="statTris">0</b></span> ·
+      <span>Tam.: <b id="statDims">-</b></span> ·
+      <span>Chão Y: <b id="statGround">0</b></span> ·
+      <span>Arestas: <b id="statOpen">-</b></span>
+    </div>
+    <div class="vp-help">
+      <b>Botão Esq.</b>: Marcar / Pintar (ou Orbitar no vazio) · <b>Alt+Esq.</b>: Orbitar · <b>Botão Dir.</b>: Mover (Pan) · <b>Scroll</b>: Zoom · <b>Shift+Scroll</b>: Raio
+    </div>
+  </main>
+
+  <!-- RIGHT PANEL: ANNOTATIONS LIST & AI BRIDGE -->
+  <aside class="panel right">
+    <div class="card" style="flex:1">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <h3>Marcações Ativas (<span id="marksCount">0</span>)</h3>
+        <button class="mini-btn" id="btnClearMarks">Limpar</button>
+      </div>
+      <div id="marksList" class="marks-list"></div>
+    </div>
+
+    <div class="card">
+      <h3>Enviar ao Agente AI (Tempo Real)</h3>
+      <button class="btn primary" id="btnSendToAgent" style="padding:10px;font-size:13px">
+        🚀 Enviar Marcações + Print ao Agente
+      </button>
+      <div style="font-size:11px;color:var(--muted);line-height:1.4">
+        Guarda automaticamente o <b>.GLB</b>, o <b>annotations.json</b> (coordenadas 3D + vértices exatos) e o <b>print anotado</b> no workspace e copia o comando abaixo!
+      </div>
+      <textarea id="agentPromptOut" rows="5" readonly placeholder="Clica no botão verde acima para gerar o resumo e enviar as coordenadas 3D exatas para o agente..."></textarea>
+    </div>
+  </aside>
+
+  <!-- STATUS BAR -->
+  <footer class="statusbar">
+    <span id="statusToast" data-tone="info">A iniciar Cúanda 3D Studio...</span>
+    <span style="color:var(--muted)">Workspace Sync: <b>assets/studio_models/</b></span>
+  </footer>
+</div>
+
+<script type="module">
+  import { initStudio } from './js/studio_app.js?v=1.0';
+  initStudio();
+</script>
+</body>
+</html>

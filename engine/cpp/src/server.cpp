@@ -15,6 +15,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -95,6 +96,40 @@ bool is_safe_js_filename(const std::string& name) {
         if (!ok) return false;
     }
     return true;
+}
+
+bool is_safe_model_filename(const std::string& name) {
+    if (name.size() < 5 || name.size() > 96) return false;
+    std::string low = name;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    bool ext_ok = (low.size() > 4 && (low.substr(low.size() - 4) == ".glb" || low.substr(low.size() - 4) == ".obj")) ||
+                  (low.size() > 5 && low.substr(low.size() - 5) == ".gltf");
+    if (!ext_ok) return false;
+    for (char c : name) {
+        bool ok = std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-' || c == '.';
+        if (!ok) return false;
+    }
+    if (name.find("..") != std::string::npos) return false;
+    return true;
+}
+
+bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    std::streamsize sz = f.tellg();
+    if (sz < 0) return false;
+    out.resize(static_cast<size_t>(sz));
+    f.seekg(0, std::ios::beg);
+    return f.read(reinterpret_cast<char*>(out.data()), sz).good() || sz == 0;
+}
+
+bool write_file_bytes(const std::string& path, const void* data, size_t len) {
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return false;
+    f.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(len));
+    return f.good();
 }
 
 void send_all(int fd, const void* data, size_t len) {
@@ -596,34 +631,42 @@ void EngineServer::handle_client(int client_fd) {
     std::string head = (hdr_end != std::string::npos) ? req.substr(0, hdr_end) : req;
     std::string body = (hdr_end != std::string::npos) ? req.substr(hdr_end + 4) : "";
 
+    std::istringstream line_ss(head);
+    std::string method, raw_path;
+    line_ss >> method >> raw_path;
+
+    const bool is_studio_upload = (raw_path.rfind("/api/studio/", 0) == 0);
+    const size_t max_body_limit = is_studio_upload ? (24u * 1024u * 1024u) : kMaxPayloadBytes;
+    if (is_studio_upload) {
+        timeval tv_long{15, 0};
+        ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv_long, sizeof(tv_long));
+    }
+
     size_t cl_pos = head.find("Content-Length:");
     if (cl_pos == std::string::npos) cl_pos = head.find("content-length:");
     if (cl_pos != std::string::npos) {
         long cl_raw = std::atol(head.c_str() + cl_pos + 15);
-        if (cl_raw < 0 || static_cast<size_t>(cl_raw) > kMaxPayloadBytes) {
+        if (cl_raw < 0 || static_cast<size_t>(cl_raw) > max_body_limit) {
             send_text(client_fd, 413, "Payload Too Large", "application/json",
-                      "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":65536}", config_.cors_origin);
+                      "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":" + std::to_string(max_body_limit) + "}", config_.cors_origin);
             ::shutdown(client_fd, SHUT_WR);
             // Briefly drain inbound buffer so closing socket does not emit TCP RST before client reads 413
             while (::recv(client_fd, buf, sizeof(buf), MSG_DONTWAIT) > 0) {}
             return;
         }
         size_t cl = static_cast<size_t>(cl_raw);
+        if (cl > body.size()) body.reserve(cl);
         while (body.size() < cl) {
             ssize_t m = ::recv(client_fd, buf, sizeof(buf), 0);
             if (m <= 0) break;
             body.append(buf, static_cast<size_t>(m));
-            if (body.size() > kMaxPayloadBytes) {
+            if (body.size() > max_body_limit) {
                 send_text(client_fd, 413, "Payload Too Large", "application/json",
-                          "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":65536}", config_.cors_origin);
+                          "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":" + std::to_string(max_body_limit) + "}", config_.cors_origin);
                 return;
             }
         }
     }
-
-    std::istringstream line_ss(head);
-    std::string method, raw_path;
-    line_ss >> method >> raw_path;
 
     if (method != "GET" && method != "POST" && method != "OPTIONS") {
         send_text(client_fd, 405, "Method Not Allowed", "application/json",
@@ -657,6 +700,123 @@ void EngineServer::handle_client(int client_fd) {
             send_text(client_fd, 200, "OK", "text/html; charset=utf-8", html, config_.cors_origin);
         } else {
             send_text(client_fd, 500, "Internal Server Error", "text/plain", "viewer/index.html not found", config_.cors_origin);
+        }
+        return;
+    }
+
+    // Interactive 3D Model Studio & AI-Refinement Editor (/studio or /studio.html)
+    if (method == "GET" && (path == "/studio" || path == "/studio.html")) {
+        std::string html;
+        if (read_file_str(config_.repo_root + "/engine/viewer/studio.html", html)) {
+            send_text(client_fd, 200, "OK", "text/html; charset=utf-8", html, config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "text/plain", "viewer/studio.html not found", config_.cors_origin);
+        }
+        return;
+    }
+
+    // Studio API: list workspace GLB/OBJ models, upload/serve models, save annotations & snapshots for AI agent!
+    if (method == "GET" && path == "/api/studio/list") {
+        namespace fs = std::filesystem;
+        std::ostringstream ss;
+        ss << "{\"ok\":true,\"models\":[";
+        bool first = true;
+        auto scan_dir = [&](const std::string& dir, const std::string& source) {
+            std::error_code ec;
+            if (!fs::exists(dir, ec)) return;
+            for (const auto& entry : fs::directory_iterator(dir, ec)) {
+                if (!entry.is_regular_file()) continue;
+                std::string fn = entry.path().filename().string();
+                if (!is_safe_model_filename(fn)) continue;
+                if (!first) ss << ",";
+                first = false;
+                ss << "{\"name\":\"" << json_escape(fn) << "\",\"source\":\"" << source
+                   << "\",\"size\":" << entry.file_size(ec) << "}";
+            }
+        };
+        scan_dir(config_.repo_root + "/assets/studio_models", "studio");
+        scan_dir(config_.repo_root + "/assets/props/nsambo", "nsambo");
+        ss << "]}";
+        send_text(client_fd, 200, "OK", "application/json", ss.str(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/studio/upload") {
+        std::string name;
+        if (size_t np = query.find("name="); np != std::string::npos) {
+            name = query.substr(np + 5);
+            if (size_t amp = name.find('&'); amp != std::string::npos) name = name.substr(0, amp);
+        }
+        if (!is_safe_model_filename(name)) {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"code\":\"INVALID_MODEL_NAME\",\"hint\":\"Use alphanumeric .glb/.obj filename\"}", config_.cors_origin);
+            return;
+        }
+        const std::string out_path = config_.repo_root + "/assets/studio_models/" + name;
+        if (write_file_bytes(out_path, body.data(), body.size())) {
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"name\":\"" + json_escape(name) + "\",\"path\":\"assets/studio_models/" +
+                      json_escape(name) + "\",\"bytes\":" + std::to_string(body.size()) + "}",
+                      config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "application/json",
+                      "{\"ok\":false,\"code\":\"WRITE_FAILED\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path.rfind("/api/studio/model/", 0) == 0) {
+        std::string fn = path.substr(18);
+        if (!is_safe_model_filename(fn)) {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"code\":\"INVALID_MODEL_NAME\"}", config_.cors_origin);
+            return;
+        }
+        std::vector<uint8_t> bytes;
+        bool found = read_file_bytes(config_.repo_root + "/assets/studio_models/" + fn, bytes) ||
+                     read_file_bytes(config_.repo_root + "/assets/props/nsambo/" + fn, bytes);
+        if (found) {
+            std::string mime = (fn.size() > 4 && fn.substr(fn.size() - 4) == ".obj") ? "text/plain; charset=utf-8" : "model/gltf-binary";
+            send_http(client_fd, 200, "OK", mime, bytes.data(), bytes.size(), config_.cors_origin, "no-store");
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json",
+                      "{\"ok\":false,\"code\":\"MODEL_NOT_FOUND\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path == "/api/studio/annotations") {
+        std::string json;
+        if (read_file_str(config_.repo_root + "/assets/studio_models/annotations.json", json)) {
+            send_text(client_fd, 200, "OK", "application/json", json, config_.cors_origin);
+        } else {
+            send_text(client_fd, 200, "OK", "application/json", "{\"model\":null,\"marks\":[]}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "POST" && path == "/api/studio/annotations") {
+        const std::string out_path = config_.repo_root + "/assets/studio_models/annotations.json";
+        if (write_file_bytes(out_path, body.data(), body.size())) {
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"path\":\"assets/studio_models/annotations.json\",\"bytes\":" + std::to_string(body.size()) + "}",
+                      config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "application/json",
+                      "{\"ok\":false,\"code\":\"WRITE_FAILED\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "POST" && path == "/api/studio/snapshot") {
+        const std::string out_path = config_.repo_root + "/assets/studio_models/latest_annotated_view.png";
+        if (write_file_bytes(out_path, body.data(), body.size())) {
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"path\":\"assets/studio_models/latest_annotated_view.png\",\"bytes\":" + std::to_string(body.size()) + "}",
+                      config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "application/json",
+                      "{\"ok\":false,\"code\":\"WRITE_FAILED\"}", config_.cors_origin);
         }
         return;
     }
