@@ -22,7 +22,30 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=4.2';
+} from '/js/animation_runtime.js?v=5.0';
+import {
+  FACILITY_ZONES,
+  buildFacilityExpansion,
+  buildAnimationGalleryFromPack,
+  stepAnimationGallery,
+  stepDynamicProps,
+  createSignTexture,
+} from '/js/facility_world.js?v=5.0';
+import {
+  createPlayerControllerState,
+  triggerPlayerAction,
+  setCameraMode,
+  stepFreeCamera,
+  updatePlayerCamera,
+  updatePlayerAnaAnimation,
+} from '/js/player_controller.js?v=5.0';
+import {
+  FacilityNavGrid,
+  createDefaultFacilityNpcs,
+  triggerFacilityNpcHit,
+  stepFacilityNpcs,
+} from '/js/facility_npcs.js?v=5.0';
+import { initDeveloperMenu } from '/js/dev_menu.js?v=5.0';
 
 (() => {
   'use strict';
@@ -114,31 +137,54 @@ import {
     shadowMap: gl.getUniformLocation(skinMainProg, 'u_shadow_map'),
   };
 
-  // Hardware-skinned rigged GLB characters (mapped by NPC id: 2 = Ana) + Real CC0 Retargeted Animation Packs
+  // Hardware-skinned rigged GLB characters (mapped by NPC id: 2 = Ana, ALSO main player Ana!) + Real CC0 Retargeted Animation Packs
   const riggedNpcModels = {};
   let anaAnimPack = null;
   let simpleAnimPack = null;
+  let galleryDolls = [];
+  let galleryBuilt = false;
+  let facilityNpcs = createDefaultFacilityNpcs();
+  let dynamicProps = [];
+  const facilityNavGrid = new FacilityNavGrid();
+  const signTextures = new Map();
+  const diagFlags = { showRoutes: false, showFootContacts: false, showColliders: false };
+  let facilityInjected = false;
+  let nextDevSpawnId = 6000;
+  let simTime = 0;
+  let lastCpuMs = 0;
+
+  function maybeBuildGallery() {
+    if (galleryBuilt || !anaAnimPack || !sceneData) return;
+    galleryBuilt = true;
+    const gal = buildAnimationGalleryFromPack(anaAnimPack, 4000);
+    galleryDolls = gal.dolls;
+    for (const pe of gal.pedestalEntities) sceneData.entities.push(pe);
+    for (const le of gal.labelEntities) sceneData.entities.push(le);
+    console.log(`[CUANDA] Auto-built Zone A Animation Gallery: ${galleryDolls.length} dolls from ana_animations.json`);
+  }
+
   loadRiggedGLB(gl, '/api/studio/model/ana_rigged.glb?v=3.8')
     .then((model) => {
       riggedNpcModels[2] = model;
-      console.log(`[CUANDA] Rigged GLB loaded for Ana: ${model.vertCount} verts, ${model.indexCount / 3} tris, ${model.joints.length} bones`);
+      console.log(`[CUANDA] Rigged GLB loaded for Ana (Player + Gallery + NPCs): ${model.vertCount} verts, ${model.indexCount / 3} tris, ${model.joints.length} bones`);
     })
     .catch((err) => console.warn('[CUANDA] Fallback procedural rig for Ana:', err.message));
-  fetch('/api/anim-pack/ana_animations.json?v=4.2')
+  fetch('/api/anim-pack/ana_animations.json?v=5.0')
     .then((r) => (r.ok ? r.json() : null))
     .then((pack) => {
       if (pack && pack.clips) {
         anaAnimPack = pack;
         console.log(`[CUANDA] Loaded retargeted animation pack for Ana: ${Object.keys(pack.clips).length} real CC0 clips`);
+        maybeBuildGallery();
       }
     })
     .catch(() => {});
-  fetch('/api/anim-pack/simple_rig_animations.json?v=4.2')
+  fetch('/api/anim-pack/simple_rig_animations.json?v=5.0')
     .then((r) => (r.ok ? r.json() : null))
     .then((pack) => {
       if (pack && pack.clips) {
         simpleAnimPack = pack;
-        console.log(`[CUANDA] Loaded retargeted animation pack for Mateus/Kito: ${Object.keys(pack.clips).length} real CC0 clips`);
+        console.log(`[CUANDA] Loaded retargeted animation pack for Mateus/Kito/Dummy: ${Object.keys(pack.clips).length} real CC0 clips`);
       }
     })
     .catch(() => {});
@@ -319,21 +365,17 @@ import {
     RADIUS: 0.34, HEIGHT: 1.76, SKIN: 0.002, VERT_INSET: 0.008, INTERACT_RANGE: 3.0,
   };
 
-  const player = {
-    x: 0, y: 0, z: 8.8, vx: 0, vy: 0, vz: 0,
-    yaw: 0, pitch: -0.06, grounded: true,
-    posture: 'standing', // 'standing' | 'sitting' | 'lying' | 'mantling'
-    activeFurnitureId: 0,
+  const player = Object.assign(createPlayerControllerState([0, 0, 8.8], 0), {
+    pitch: -0.06,
     exitStandPos: [0, 0, 8.8],
-    eyeSmoothY: 1.62,
+    eyeSmoothY: 1.56,
     coyote: 0, jbuf: 0, mantleT: 0, mStart: [0,0,0], mEnd: [0,0,0],
-    stepSmooth: 0, focusId: 0, focusNpcId: 0, focusLabel: '',
-    lastEvent: 'Cúanda Engine v0.3 pronta.'
-  };
+    focusId: 0, focusNpcId: 0, focusDollIdx: -1, focusPropId: 0, focusLabel: '',
+  });
 
   // entityAABB, rampHeightAt, rayAABB imported from /js/math.js
   function isBlocking(e) {
-    if (!e.solid) return false;
+    if (!e.solid || e.disabled) return false;
     if (e.kind === 2 && e.state_open) return false; // open Door
     if (e.kind === 4) return false; // Ramp uses sloped surface solver
     return true;
@@ -518,13 +560,28 @@ import {
     if (jumpPressed) player.jbuf = PHYS.JBUF;
     else player.jbuf = Math.max(0, player.jbuf - dt);
 
-    const fx = Math.sin(player.yaw), fz = -Math.cos(player.yaw);
-    const rx = Math.cos(player.yaw), rz = Math.sin(player.yaw);
+    // Use camera yaw for movement direction so Third Person feels like a true AAA character controller!
+    const moveYaw = (player.camMode === 'third_person') ? player.camYaw : player.yaw;
+    const fx = Math.sin(moveYaw), fz = -Math.cos(moveYaw);
+    const rx = Math.cos(moveYaw), rz = Math.sin(moveYaw);
     let wx = fx * fIn + rx * rIn, wz = fz * fIn + rz * rIn;
     const wl = Math.hypot(wx, wz);
     if (wl > 1) { wx /= wl; wz /= wl; }
 
-    const maxSpd = sprint ? PHYS.SPRINT : PHYS.WALK;
+    // Smoothly turn Ana's body toward her travel direction in Third Person!
+    if (player.camMode === 'third_person' && wl > 0.08 && !player.blocking) {
+      const targetBodyYaw = Math.atan2(wx, -wz);
+      const diff = Math.atan2(Math.sin(targetBodyYaw - player.yaw), Math.cos(targetBodyYaw - player.yaw));
+      player.yaw = Math.atan2(Math.sin(player.yaw + diff * Math.min(1, dt * 11.5)), Math.cos(player.yaw + diff * Math.min(1, dt * 11.5)));
+    } else if (player.camMode === 'third_person' && player.blocking) {
+      const diff = Math.atan2(Math.sin(player.camYaw - player.yaw), Math.cos(player.camYaw - player.yaw));
+      player.yaw += diff * Math.min(1, dt * 14.0);
+    }
+
+    const crouchFactor = player.crouching ? 0.56 : 1.0;
+    const blockFactor = player.blocking ? 0.42 : 1.0;
+    const baseMaxSpd = sprint ? (player.sprinting ? 4.55 : PHYS.SPRINT) : PHYS.WALK;
+    const maxSpd = baseMaxSpd * crouchFactor * blockFactor;
     if (player.grounded) {
       if (wl < 0.01) {
         const drop = Math.exp(-PHYS.FRICTION * dt);
@@ -532,7 +589,7 @@ import {
         if (Math.abs(player.vx) < 0.02) player.vx = 0;
         if (Math.abs(player.vz) < 0.02) player.vz = 0;
       } else {
-        const a = 1 - Math.exp(-(PHYS.ACCEL / maxSpd) * dt);
+        const a = 1 - Math.exp(-(PHYS.ACCEL / Math.max(0.5, maxSpd)) * dt);
         player.vx += (wx * maxSpd - player.vx) * a;
         player.vz += (wz * maxSpd - player.vz) * a;
       }
@@ -541,6 +598,14 @@ import {
       player.vz += wz * PHYS.AIR_ACCEL * dt;
       const hs = Math.hypot(player.vx, player.vz);
       if (hs > maxSpd) { player.vx *= maxSpd / hs; player.vz *= maxSpd / hs; }
+    }
+    player.horizSpeed = Math.hypot(player.vx, player.vz);
+    // Check if pushing against a dynamic prop
+    player.pushing = false;
+    if (wl > 0.2 && !player.heldProp) {
+      for (const pr of dynamicProps) {
+        if (!pr.heldBy && Math.hypot(pr.x - player.x, pr.z - player.z) < 0.85) { player.pushing = true; break; }
+      }
     }
 
     if (player.jbuf > 0) {
@@ -609,14 +674,83 @@ import {
       player.vx = player.vy = player.vz = 0;
     }
 
-    // Interaction raycast (objects + NPCs!)
+    // Interaction proximity + raycast (held prop Drop, dynamic Props PickUp, Gallery Dolls Pause/Play, Furniture, NPCs!)
+    player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0; player.focusLabel = '';
+
+    if (player.heldProp) {
+      player.focusLabel = `A carregar ${player.heldProp.name} — [E: Largar] · [Q / Botão Dir.: Atirar]`;
+      if (interactPressed) {
+        const pr = player.heldProp;
+        pr.heldBy = null;
+        const sf = Math.sin(player.yaw), cf = -Math.cos(player.yaw);
+        pr.vx = sf * 1.4; pr.vy = 0.6; pr.vz = cf * 1.4;
+        player.heldProp = null;
+        player.lastEvent = `Largaste ${pr.name} fisicamente no chão.`;
+        return;
+      }
+    } else {
+      // 1. Check nearby grabbable dynamic physics props (Zone E + Dev spawned)
+      let nearProp = null, nearPropD = 2.05;
+      for (const pr of dynamicProps) {
+        if (pr.heldBy) continue;
+        const d = Math.hypot(pr.x - player.x, pr.z - player.z);
+        if (d < nearPropD && Math.abs(pr.y - player.y) < 1.35) { nearPropD = d; nearProp = pr; }
+      }
+      // 2. Check nearby Gallery Showcase Doll (allows individual Pause/Play right in the aisle!)
+      let nearDoll = null, nearDollD = 1.95;
+      for (const doll of galleryDolls) {
+        const d = Math.hypot(doll.x - player.x, doll.z - player.z);
+        if (d < nearDollD) { nearDollD = d; nearDoll = doll; }
+      }
+      // 3. Check nearby Facility interactive furniture (Chair/Bed in Zone E)
+      let nearFacFurn = null, nearFurnD = 2.15;
+      for (const e of sceneData.entities) {
+        if (!e.interactable || !e.interact_type) continue;
+        const d = Math.hypot(e.pos[0] - player.x, e.pos[2] - player.z);
+        if (d < nearFurnD) { nearFurnD = d; nearFacFurn = e; }
+      }
+
+      if (nearProp) {
+        player.focusPropId = nearProp.id;
+        player.focusLabel = `${nearProp.name} [E: Pegar com a mão]`;
+        if (interactPressed) {
+          nearProp.heldBy = 'player';
+          player.heldProp = nearProp;
+          triggerPlayerAction(player, 'pickup', anaAnimPack, { duration: 0.45, eventText: `Ana pegou ${nearProp.name} na mão direita! [Q] Atirar · [E] Largar` });
+          return;
+        }
+      } else if (nearDoll) {
+        player.focusDollIdx = nearDoll.index;
+        player.focusLabel = `Galeria #${nearDoll.index+1}: ${nearDoll.clipKey.toUpperCase()} (${nearDoll.source}) [E: ${nearDoll.paused?'Retomar':'Pausar'}]`;
+        if (interactPressed) {
+          nearDoll.paused = !nearDoll.paused;
+          player.lastEvent = `Boneca #${nearDoll.index+1} (${nearDoll.clipKey}): ${nearDoll.paused ? 'PAUSADA' : 'EM REPRODUÇÃO'}`;
+          return;
+        }
+      } else if (nearFacFurn) {
+        player.focusId = nearFacFurn.id;
+        player.focusLabel = nearFacFurn.interact_label || `${nearFacFurn.name} [E: Interagir]`;
+        if (interactPressed) {
+          player.exitStandPos = [player.x, player.y, player.z];
+          player.activeFurnitureId = nearFacFurn.id;
+          player.vx = player.vy = player.vz = 0;
+          player.x = nearFacFurn.pos[0]; player.y = nearFacFurn.pos[1]; player.z = nearFacFurn.pos[2];
+          player.posture = nearFacFurn.interact_type === 'lie' ? 'lying' : 'sitting';
+          player.crouching = false;
+          player.lastEvent = `${player.posture === 'lying' ? 'Deitada' : 'Sentada'} em ${nearFacFurn.name} — [E] ou [Espaço] para levantar.`;
+          return;
+        }
+      }
+    }
+
+    // Standard Test Grounds raycast (Doors, Chairs, Bed, Chest, Radio, C++20 NPCs)
     const ex = player.x, ey = player.y + player.eyeSmoothY + player.stepSmooth, ez = player.z;
-    const cp = Math.cos(player.pitch);
-    const ldx = Math.sin(player.yaw) * cp, ldy = Math.sin(player.pitch), ldz = -Math.cos(player.yaw) * cp;
+    const cp = Math.cos(player.camPitch);
+    const ldx = Math.sin(player.camYaw) * cp, ldy = Math.sin(player.camPitch), ldz = -Math.cos(player.camYaw) * cp;
 
     let bestT = PHYS.INTERACT_RANGE, bestEnt = null, bestNpc = null;
     for (const e of sceneData.entities) {
-      if (!e.interactable) continue;
+      if (!e.interactable || e.interact_type) continue;
       const b = entityAABB(e);
       const pad = [b[0]-0.08, b[1]-0.08, b[2]-0.08, b[3]+0.08, b[4]+0.08, b[5]+0.08];
       const t = rayAABB(ex, ey, ez, ldx, ldy, ldz, pad);
@@ -628,7 +762,7 @@ import {
       if (t >= 0 && t < bestT) { bestT = t; bestNpc = npc; bestEnt = null; }
     }
 
-    if (bestNpc) {
+    if (bestNpc && !player.focusLabel) {
       player.focusId = 0; player.focusNpcId = bestNpc.id;
       player.focusLabel = `${bestNpc.name} (${bestNpc.role}) [E: Conversar]`;
       if (interactPressed) {
@@ -834,8 +968,22 @@ import {
   }
 
   function renderEntity(e) {
-    const hl = (e.id === player.focusId) ? 1.0 : 0.0;
+    if (e.disabled) return;
+    const hl = (e.id === player.focusId) ? 1.0 : (diagFlags.showColliders && e.solid && e.tag !== 'ground' && e.tag !== 'road' ? 0.35 : 0.0);
     const c = e.color;
+
+    // 0. Hollywood / Studio Welcome Billboards & Gallery Nameplates (Crisp Canvas->WebGL2 texture!)
+    if (e.signSpec) {
+      let sTex = signTextures.get(e.id);
+      if (!sTex) {
+        sTex = createSignTexture(gl, e.signSpec);
+        signTextures.set(e.id, sTex);
+      }
+      let m = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
+      m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
+      drawVAO(unitBoxVAO, m, 'concrete', [1, 1, 1], [1, 1], 1, e.size, hl, true, sTex, true);
+      return;
+    }
 
     // 1. GLB mesh (Reference cube + 4 Nsambo PSX props with REAL embedded PNG textures [BUG-004]!)
     if (e.mesh_index >= 0 && glbVAOs[e.mesh_index]) {
@@ -1154,40 +1302,348 @@ import {
     }
   }
 
+  // Reusable GPU-skinned renderer for Ana (19-bone GLB: Main Player + 38 Gallery Dolls + Facility NPCs!)
+  function renderRiggedAnaAt(x, y, z, yaw, skinFlat, hl = 0.0, lying = false, tint = [1, 1, 1]) {
+    const rigModel = riggedNpcModels[2];
+    if (!rigModel || !skinFlat) return;
+    let root = mat4.mul(mat4.translate(x, y, z), mat4.rotateY(-yaw));
+    if (lying) {
+      root = mat4.mul(root, mat4.translate(0, 0.59, 0.04));
+      root = mat4.mul(root, mat4.rotateY(Math.PI));
+      root = mat4.mul(root, mat4.rotateX(Math.PI * 0.5));
+      root = mat4.mul(root, mat4.translate(0, -0.92, 0));
+    }
+    if (activePass === 'shadow') {
+      gl.useProgram(skinShadowProg);
+      gl.uniformMatrix4fv(ssLoc.lightVP, false, curLightVP);
+      gl.uniformMatrix4fv(ssLoc.model, false, root);
+      gl.uniformMatrix4fv(ssLoc.bones, false, skinFlat);
+      gl.bindVertexArray(rigModel.vao);
+      gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
+      gl.useProgram(shadowProg);
+      return;
+    }
+    gl.useProgram(skinMainProg);
+    gl.uniformMatrix4fv(smLoc.vp, false, curVP);
+    gl.uniformMatrix4fv(smLoc.lightVP, false, curLightVP);
+    gl.uniformMatrix4fv(smLoc.model, false, root);
+    gl.uniformMatrix4fv(smLoc.bones, false, skinFlat);
+    gl.uniform3fv(smLoc.camPos, curEyePos);
+    gl.uniform3f(smLoc.tint, tint[0], tint[1], tint[2]);
+    gl.uniform1f(smLoc.highlight, hl);
+    gl.uniform1i(smLoc.psxMode, psxMode ? 1 : 0);
+    gl.uniform1i(smLoc.hasShadow, shadowOK ? 1 : 0);
+    gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
+    gl.uniform1i(smLoc.tex, 0);
+    gl.uniform1i(smLoc.shadowMap, 1);
+    if (rigModel.tex) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, rigModel.tex);
+    }
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+    gl.bindVertexArray(rigModel.vao);
+    gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
+    gl.useProgram(mainProg);
+  }
+
+  // Render Dynamic Physics Props (Zone E + Dev spawned crates/spheres)
+  function renderDynamicProps() {
+    for (const pr of dynamicProps) {
+      const hl = pr.id === player.focusPropId ? 0.85 : 0.0;
+      let m = mat4.mul(mat4.translate(pr.x, pr.y, pr.z), mat4.rotateY(pr.rotY || 0));
+      m = mat4.mul(m, mat4.scale(pr.size[0], pr.size[1], pr.size[2]));
+      const mat = pr.shape === 'sphere' ? 'metal' : 'crate';
+      drawVAO(unitBoxVAO, m, mat, pr.color, [1, 1], 0, pr.size, hl, pr.shape !== 'sphere');
+    }
+  }
+
+  // Render Zone A Gallery Dolls (distance culled cleanly)
+  function renderGalleryDolls() {
+    for (const d of galleryDolls) {
+      if (!d.rigSkinFlat) continue;
+      const dx = d.x - curEyePos[0], dz = d.z - curEyePos[2];
+      if (dx * dx + dz * dz > 72 * 72) continue;
+      const hl = (d.index === player.focusDollIdx) ? 0.65 : (d.paused ? 0.25 : 0.0);
+      const tint = d.paused ? [0.78, 0.86, 1.0] : [1.0, 1.0, 1.0];
+      renderRiggedAnaAt(d.x, d.y, d.z, d.yaw, d.rigSkinFlat, hl, false, tint);
+    }
+  }
+
+  // Skin presets for live skin switching on Facility NPCs (preserves task & navigation state!)
+  const SKIN_PALETTES = {
+    mateus: { skin: [0.56, 0.36, 0.24], shirt: [0.22, 0.44, 0.68], pants: [0.20, 0.24, 0.30] },
+    kito:   { skin: [0.48, 0.30, 0.20], shirt: [0.24, 0.60, 0.38], pants: [0.26, 0.24, 0.20] },
+    dummy:  { skin: [0.76, 0.78, 0.82], shirt: [0.46, 0.50, 0.56], pants: [0.34, 0.38, 0.44] },
+  };
+
+  function renderFacilityNpcs() {
+    for (const n of facilityNpcs) {
+      if (n.skin === 'ana' && n.rigSkinFlat) {
+        renderRiggedAnaAt(n.x, n.y, n.z, n.yaw, n.rigSkinFlat, 0.0, false);
+      } else {
+        const pal = SKIN_PALETTES[n.skin] || SKIN_PALETTES.dummy;
+        const fakeNpc = {
+          id: n.id, x: n.x, y: n.y, z: n.z, yaw: n.yaw,
+          skin: pal.skin, shirt: pal.shirt, pants: pal.pants,
+          lying: false,
+        };
+        const inst = ensureNpcSkinInstance(fakeNpc);
+        if (n.simplePose) inst.updatePose(n.simplePose);
+        renderNpc(fakeNpc);
+      }
+    }
+  }
+
+  // Optional 3D Diagnostic Overlays (Foot Contact IK markers + A* Route waypoints)
+  function renderDiagnostics3D() {
+    if (activePass !== 'main') return;
+    if (diagFlags.showFootContacts) {
+      const drawDot = (x, y, z, col) => {
+        const m = mat4.mul(mat4.translate(x, y, z), mat4.scale(0.14, 0.04, 0.14));
+        drawVAO(unitBoxVAO, m, 'concrete', col, [1, 1], 0, [0.14, 0.04, 0.14], 0.8, false);
+      };
+      const actors = [player, ...facilityNpcs.filter((n) => n.skin === 'ana')];
+      for (const a of actors) {
+        const d = a.animState && a.animState.lastIkDiag;
+        if (!d || !d.lAnkleWorld || !d.rAnkleWorld) continue;
+        drawDot(d.lAnkleWorld[0], d.lGroundY + 0.02, d.lAnkleWorld[2], d.lLocked ? [0.25, 0.98, 0.55] : [0.98, 0.76, 0.22]);
+        drawDot(d.rAnkleWorld[0], d.rGroundY + 0.02, d.rAnkleWorld[2], d.rLocked ? [0.25, 0.98, 0.55] : [0.98, 0.76, 0.22]);
+      }
+    }
+    if (diagFlags.showRoutes) {
+      for (const n of facilityNpcs) {
+        if (!n.route || !n.route.length) continue;
+        for (let i = 0; i < n.route.length; i++) {
+          const wp = n.route[i];
+          const isLast = i === n.route.length - 1;
+          const sz = isLast ? 0.28 : 0.16;
+          const m = mat4.mul(mat4.translate(wp[0], n.y + 0.12, wp[1]), mat4.scale(sz, sz, sz));
+          drawVAO(unitBoxVAO, m, 'concrete', isLast ? [1.0, 0.35, 0.30] : [0.30, 0.82, 1.0], [1, 1], 0, [sz, sz, sz], 0.9, false);
+        }
+      }
+    }
+  }
+
   // ---------- Input ----------
   const keys = new Set();
   let queuedJump = false, queuedInteract = false;
 
+  function performPlayerThrow() {
+    if (!player.heldProp) return false;
+    const pr = player.heldProp;
+    pr.heldBy = null;
+    const cp = Math.cos(player.camPitch);
+    const fx = Math.sin(player.camYaw) * cp;
+    const fy = Math.sin(player.camPitch);
+    const fz = -Math.cos(player.camYaw) * cp;
+    pr.vx = fx * 9.8;
+    pr.vy = Math.max(2.6, fy * 7.5 + 3.6);
+    pr.vz = fz * 9.8;
+    player.heldProp = null;
+    triggerPlayerAction(player, 'throw', anaAnimPack, { duration: 0.55, eventText: `Ana lançou ${pr.name} fisicamente!` });
+    return true;
+  }
+
+  function handleMeleeHitCheck(attackClip) {
+    const reach = attackClip === 'kick' ? 1.85 : 1.65;
+    const fx = Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+    let hitAny = false;
+    for (const n of facilityNpcs) {
+      const dx = n.x - player.x, dz = n.z - player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < reach && (dx * fx + dz * fz) / Math.max(0.01, dist) > 0.25) {
+        triggerFacilityNpcHit(n, player.x, player.z, attackClip, anaAnimPack);
+        player.lastEvent = `Impacto (${attackClip}) em ${n.name} -> ${n.stateLabel}!`;
+        hitAny = true;
+      }
+    }
+    // Also punch dynamic physics props!
+    for (const pr of dynamicProps) {
+      if (pr.heldBy) continue;
+      const dx = pr.x - player.x, dz = pr.z - player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist < reach + 0.35 && (dx * fx + dz * fz) / Math.max(0.01, dist) > 0.2) {
+        const imp = attackClip === 'kick' ? 8.2 : 5.4;
+        pr.vx += (dx / Math.max(0.1, dist)) * imp;
+        pr.vy += 2.2;
+        pr.vz += (dz / Math.max(0.1, dist)) * imp;
+        hitAny = true;
+      }
+    }
+    return hitAny;
+  }
+
+  function performPlayerPunch() {
+    if (player.posture !== 'standing' || player.camMode === 'free_cam') return;
+    player.punchToggle = 1 - player.punchToggle;
+    const clip = player.punchToggle ? 'punch_jab' : 'punch_cross';
+    triggerPlayerAction(player, clip, anaAnimPack, { duration: 0.48, eventText: `Ataque: ${clip}` });
+  }
+
   canvas.addEventListener('click', () => {
-    if (!pointerLocked) enterGame();
+    if (!pointerLocked && (!devMenu || !devMenu.isOpen())) enterGame();
   });
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
-    if (!pointerLocked) { draggingLook = true; lastMouseX = e.clientX; lastMouseY = e.clientY; }
+    if (pointerLocked) {
+      if (e.button === 0) performPlayerPunch();
+      else if (e.button === 2) {
+        if (player.heldProp) performPlayerThrow();
+        else player.blocking = true;
+      }
+    } else if (!devMenu || !devMenu.isOpen()) {
+      draggingLook = true; lastMouseX = e.clientX; lastMouseY = e.clientY;
+    }
   });
-  window.addEventListener('mouseup', () => { draggingLook = false; });
+  window.addEventListener('mouseup', (e) => {
+    draggingLook = false;
+    if (e.button === 2) player.blocking = false;
+  });
+  canvas.addEventListener('wheel', (e) => {
+    if (player.camMode === 'third_person') {
+      player.camDist = Math.max(1.6, Math.min(8.5, player.camDist + e.deltaY * 0.0025));
+    }
+  }, { passive: true });
   document.addEventListener('pointerlockchange', () => {
     pointerLocked = (document.pointerLockElement === canvas);
   });
   document.addEventListener('mousemove', (e) => {
     if (pointerLocked) {
-      player.yaw += e.movementX * 0.0022;
-      player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - e.movementY * 0.0022));
+      player.camYaw += e.movementX * 0.0022;
+      player.camPitch = Math.max(-1.28, Math.min(1.18, player.camPitch - e.movementY * 0.0022));
+      player.pitch = player.camPitch;
     } else if (draggingLook) {
       const dx = e.clientX - lastMouseX, dy = e.clientY - lastMouseY;
       lastMouseX = e.clientX; lastMouseY = e.clientY;
-      player.yaw += dx * 0.004;
-      player.pitch = Math.max(-1.42, Math.min(1.42, player.pitch - dy * 0.004));
+      player.camYaw += dx * 0.004;
+      player.camPitch = Math.max(-1.28, Math.min(1.18, player.camPitch - dy * 0.004));
+      player.pitch = player.camPitch;
     }
   });
   window.addEventListener('keydown', (e) => {
     const code = e.code;
+    if (code === 'F2') { e.preventDefault(); if (devMenu) devMenu.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
+    if (code === 'KeyV' && !keys.has('KeyV')) {
+      const m = setCameraMode(player);
+      const b = document.getElementById('btn-cam');
+      if (b) b.textContent = m === 'third_person' ? 'Câmara: 3P' : (m === 'first_person' ? 'Câmara: 1P' : 'Câmara: Free');
+    }
+    if (code === 'KeyC' && !keys.has('KeyC') && player.camMode !== 'free_cam') {
+      player.crouching = !player.crouching;
+      player.lastEvent = player.crouching ? 'Postura: Agachada (Crouch)' : 'Postura: Em pé';
+    }
+    if (code === 'KeyZ' && !keys.has('KeyZ') && player.grounded && player.posture === 'standing') {
+      const sf = Math.sin(player.yaw), cf = -Math.cos(player.yaw);
+      player.vx = sf * 4.4; player.vz = cf * 4.4;
+      triggerPlayerAction(player, 'roll', anaAnimPack, { duration: 0.72, eventText: 'Esquiva: Roll!' });
+    }
+    if (code === 'KeyF' && !keys.has('KeyF')) performPlayerPunch();
+    if (code === 'KeyK' && !keys.has('KeyK') && player.posture === 'standing') {
+      triggerPlayerAction(player, 'kick', anaAnimPack, { duration: 0.56, eventText: 'Ataque: Kick!' });
+    }
+    if (code === 'KeyB') player.blocking = true;
+    if (code === 'KeyQ' && !keys.has('KeyQ')) performPlayerThrow();
+    if (code === 'KeyG' && !keys.has('KeyG')) {
+      player.socialMode = 'wave'; player.socialTimer = 2.4;
+      player.lastEvent = 'Social: A cumprimentar (Wave)!';
+    }
+    if (code === 'KeyT' && !keys.has('KeyT')) {
+      player.socialMode = player.socialMode === 'talk' ? 'cheer' : 'talk';
+      player.socialTimer = 3.0;
+      player.lastEvent = `Social: ${player.socialMode === 'cheer' ? 'Celebrar (Cheer)' : 'Conversar (Talk)'}`;
+    }
+    if (code === 'KeyH' && !keys.has('KeyH')) {
+      player.socialMode = 'dance'; player.socialTimer = 4.0;
+      player.lastEvent = 'Social: Dançar (Dance)!';
+    }
+    if (code === 'KeyX' && !keys.has('KeyX')) {
+      player.recoveryChain = ['death', 'recover'];
+      triggerPlayerAction(player, 'hit_head', anaAnimPack, { eventText: 'Teste de Recuperação: Hit -> Queda -> Levantar!' });
+    }
     if (code === 'KeyP') togglePsx();
     if (code === 'KeyR') resetPlayer();
     keys.add(code);
   });
-  window.addEventListener('keyup', (e) => keys.delete(e.code));
+  window.addEventListener('keyup', (e) => {
+    keys.delete(e.code);
+    if (e.code === 'KeyB') player.blocking = false;
+  });
+
+  // Initialize Developer Menu [F2]
+  const devMenu = initDeveloperMenu({
+    player,
+    getSceneData: () => sceneData,
+    getAnaPack: () => anaAnimPack,
+    getGalleryDolls: () => galleryDolls,
+    getFacilityNpcs: () => facilityNpcs,
+    getDynamicProps: () => dynamicProps,
+    navGrid: facilityNavGrid,
+    diagFlags,
+    getPerfStats: () => ({ fps: fpsVal, cpuMs: lastCpuMs }),
+    teleportDev: (pos, yaw, label) => {
+      player.x = pos[0]; player.y = pos[1]; player.z = pos[2];
+      player.vx = player.vy = player.vz = 0;
+      player.yaw = yaw || 0; player.camYaw = yaw || 0;
+      player.posture = 'standing'; player.crouching = false;
+      player.freeCamPos = [pos[0], pos[1] + 2.5, pos[2] + 4.0];
+      player.lastEvent = `Dev Teleport -> ${label} (${pos[0].toFixed(1)}, ${pos[2].toFixed(1)})`;
+    },
+    spawnDynamicProp: (shape) => {
+      const sf = Math.sin(player.camYaw), cf = -Math.cos(player.camYaw);
+      const id = nextDevSpawnId++;
+      const pr = {
+        id,
+        name: `Dev_${shape === 'sphere' ? 'Sphere' : 'Crate'}_${id - 5999}`,
+        shape,
+        x: player.x + sf * 2.2,
+        y: player.y + 0.85,
+        z: player.z + cf * 2.2,
+        vx: 0, vy: 0, vz: 0, rotY: 0,
+        size: shape === 'sphere' ? [0.42, 0.42, 0.42] : [0.55, 0.55, 0.55],
+        color: shape === 'sphere' ? [0.35, 0.88, 0.96] : [0.96, 0.72, 0.34],
+        mass: 1.0,
+        heldBy: null,
+      };
+      dynamicProps.push(pr);
+      player.lastEvent = `Spawned ${pr.name} in front of Ana.`;
+      return id;
+    },
+    spawnStaticBarrier: () => {
+      if (!sceneData) return;
+      const sf = Math.sin(player.camYaw), cf = -Math.cos(player.camYaw);
+      const id = nextDevSpawnId++;
+      sceneData.entities.push({
+        id,
+        entity_id: `dev_barrier_${id}`,
+        name: `Dev_Barrier_${id - 5999}`,
+        tag: 'barrier',
+        kind: 0,
+        material: 'metal',
+        pos: [player.x + sf * 2.8, player.y, player.z + cf * 2.8],
+        size: [2.2, 1.5, 0.38],
+        color: [0.95, 0.34, 0.30],
+        solid: true,
+        toggleable: true,
+        disabled: false,
+      });
+      facilityNavGrid.rebuild(sceneData);
+      player.lastEvent = 'Spawned temporary barrier wall & rebuilt A* NavGrid!';
+    },
+    rebuildNavGrid: () => {
+      facilityNavGrid.rebuild(sceneData);
+    },
+  });
+
+  const btnDev = document.getElementById('btn-dev');
+  if (btnDev) btnDev.addEventListener('click', () => devMenu.toggle());
+  const btnCam = document.getElementById('btn-cam');
+  if (btnCam) btnCam.addEventListener('click', () => {
+    const m = setCameraMode(player);
+    btnCam.textContent = m === 'third_person' ? 'Câmara: 3P' : (m === 'first_person' ? 'Câmara: 1P' : 'Câmara: Free');
+  });
 
   function togglePsx() {
     psxMode = !psxMode;
@@ -1198,21 +1654,34 @@ import {
   async function resetPlayer() {
     if (sceneData) {
       player.x = sceneData.spawn[0]; player.y = sceneData.spawn[1]; player.z = sceneData.spawn[2];
-      player.vx = player.vy = player.vz = 0; player.yaw = sceneData.spawn_yaw || 0; player.pitch = -0.06;
-      player.posture = 'standing'; player.activeFurnitureId = 0;
-      player.lastEvent = 'Jogador reposto no ponto inicial.';
+      player.vx = player.vy = player.vz = 0; player.yaw = sceneData.spawn_yaw || 0; player.camYaw = player.yaw; player.camPitch = -0.22;
+      player.posture = 'standing'; player.crouching = false; player.activeFurnitureId = 0;
+      if (player.heldProp) { player.heldProp.heldBy = null; player.heldProp = null; }
+      player.lastEvent = 'Ana reposta no ponto inicial (Test Grounds).';
     }
     fetch('/api/reset', { method: 'POST' }).catch(() => {});
   }
   document.getElementById('btn-reset').addEventListener('click', resetPlayer);
   document.getElementById('btn-reload').addEventListener('click', async () => {
     const res = await fetch('/api/reload', { method: 'POST' });
+    facilityInjected = false;
+    galleryBuilt = false;
     applyScene(await res.json(), true);
-    player.lastEvent = 'Cena recarregada a quente (Hot-Reload).';
+    player.lastEvent = 'Cena + Research Facility recarregados a quente (Hot-Reload).';
   });
 
   function applyScene(data, isSceneReset = false) {
     sceneData = data;
+    // Inject non-destructive CÚANDA ANIMATION & PHYSICS RESEARCH FACILITY east of Test_Grounds (+X)!
+    if (!facilityInjected) {
+      facilityInjected = true;
+      const fac = buildFacilityExpansion(1000);
+      for (const fe of fac.entities) sceneData.entities.push(fe);
+      dynamicProps = fac.dynamicProps;
+      facilityNavGrid.rebuild(sceneData);
+      maybeBuildGallery();
+    }
+
     glbVAOs = (data.meshes || []).map((m) => createMeshVAO(m.positions, m.normals, m.uvs, m.indices));
     glbPbr = (data.meshes || []).map((m) => m.pbr || null);
     glbTextures = (data.meshes || []).map((m) =>
@@ -1229,7 +1698,7 @@ import {
     });
 
     document.getElementById('engine-info').textContent =
-      `${data.engine} | ${data.entities.length} entidades | ${data.meshes.length} GLBs PBR | ${npcs.length} NPCs C++20`;
+      `C++20 + Facility | ${data.entities.length} entidades | ${galleryDolls.length || 38} Bonecas Galeria | ${npcs.length + facilityNpcs.length} NPCs`;
     const b = document.getElementById('audit-badge');
     if (data.audit && data.audit.passed) {
       b.textContent = `AUDIT OK (${data.audit.total_triangles} tris)`;
@@ -1296,31 +1765,55 @@ import {
   const FIXED_DT = 1 / 120;
 
   function frame(now) {
+    const tCpuStart = performance.now();
     resize();
     const dt = Math.min(0.05, (now - lastT) / 1000);
     lastT = now;
+    simTime += dt;
 
-    let fIn = 0, rIn = 0;
+    let fIn = 0, rIn = 0, upIn = 0;
     if (keys.has('KeyW') || keys.has('ArrowUp')) fIn += 1;
     if (keys.has('KeyS') || keys.has('ArrowDown')) fIn -= 1;
     if (keys.has('KeyD') || keys.has('ArrowRight')) rIn += 1;
     if (keys.has('KeyA') || keys.has('ArrowLeft')) rIn -= 1;
+    if (keys.has('Space')) upIn += 1;
+    if (keys.has('KeyC') || keys.has('ControlLeft')) upIn -= 1;
     const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    player.sprinting = sprint && keys.has('AltLeft');
+
+    if (player.camMode === 'free_cam') {
+      stepFreeCamera(player, dt, fIn, rIn, upIn, sprint);
+      queuedJump = false; queuedInteract = false;
+    }
 
     physAcc += dt;
     while (physAcc >= FIXED_DT) {
-      stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract);
+      if (player.camMode !== 'free_cam') {
+        stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract);
+      }
       stepNpcsLocalPhysics(npcs, FIXED_DT, sceneData, player);
       queuedJump = false; queuedInteract = false;
       physAcc -= FIXED_DT;
     }
+
+    const anaRigModel = riggedNpcModels[2] || null;
+    updatePlayerAnaAnimation(player, anaAnimPack, anaRigModel, sceneData, dt, handleMeleeHitCheck);
+    stepDynamicProps(dynamicProps, dt, sceneData, player, player.handWorldPos);
     stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
     stepCarriedProps(dt);
     for (const n of npcs) updateNpcSkin(n, dt);
+    stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime);
+
+    const cam = updatePlayerCamera(player, sceneData, dt);
+    curEyePos = cam.eye;
+    stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, cam.eye, dt);
     syncBackend(dt, sprint);
 
-    const lightView = mat4.lookAt([15, 25, 13], [0, 0, -2], [0, 1, 0]);
-    const lightProj = mat4.ortho(-24, 24, -24, 24, 1, 64);
+    // Shadow Map dynamically follows camera/player focus so BOTH Test Grounds & Facility (+90m) stay crisp!
+    const shX = player.camMode === 'free_cam' ? cam.eye[0] : player.x;
+    const shZ = player.camMode === 'free_cam' ? cam.eye[2] : player.z;
+    const lightView = mat4.lookAt([shX + 18, 32, shZ + 16], [shX, 0, shZ], [0, 1, 0]);
+    const lightProj = mat4.ortho(-34, 34, -34, 34, 1, 90);
     curLightVP = mat4.mul(lightProj, lightView);
 
     // Pass 1: 2048x2048 Shadow Map
@@ -1334,7 +1827,13 @@ import {
       activePass = 'shadow';
       if (sceneData) {
         for (const e of sceneData.entities) renderEntity(e);
+        renderDynamicProps();
         for (const n of npcs) renderNpc(n);
+        if (player.rigSkinFlat) {
+          renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0, player.posture === 'lying');
+        }
+        renderGalleryDolls();
+        renderFacilityNpcs();
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
@@ -1344,17 +1843,13 @@ import {
     gl.clearColor(0.68, 0.79, 0.91, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    const eye = [player.x, player.y + player.eyeSmoothY + player.stepSmooth, player.z];
-    curEyePos = eye;
-    const cp = Math.cos(player.pitch);
-    const target = [eye[0] + Math.sin(player.yaw) * cp, eye[1] + Math.sin(player.pitch), eye[2] - Math.cos(player.yaw) * cp];
-    const proj = mat4.perspective(68 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 160);
-    curVP = mat4.mul(proj, mat4.lookAt(eye, target, [0, 1, 0]));
+    const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
+    curVP = mat4.mul(proj, mat4.lookAt(cam.eye, cam.target, [0, 1, 0]));
 
     gl.useProgram(mainProg);
     gl.uniformMatrix4fv(mLoc.vp, false, curVP);
     gl.uniformMatrix4fv(mLoc.lightVP, false, curLightVP);
-    gl.uniform3fv(mLoc.camPos, eye);
+    gl.uniform3fv(mLoc.camPos, cam.eye);
     gl.uniform1i(mLoc.psxMode, psxMode ? 1 : 0);
     gl.uniform1i(mLoc.hasShadow, shadowOK ? 1 : 0);
     gl.uniform1i(mLoc.tex, 0);
@@ -1365,8 +1860,18 @@ import {
     activePass = 'main';
     if (sceneData) {
       for (const e of sceneData.entities) renderEntity(e);
+      renderDynamicProps();
       for (const n of npcs) renderNpc(n);
+      // Render Playable Ana in Third Person & Free Cam (hide in First Person so head/hair NEVER obstruct view!)
+      if (player.camMode !== 'first_person' && player.rigSkinFlat) {
+        renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0.0, player.posture === 'lying');
+      }
+      renderGalleryDolls();
+      renderFacilityNpcs();
+      renderDiagnostics3D();
     }
+
+    lastCpuMs = performance.now() - tCpuStart;
 
     // HUD (throttled to ~10 Hz to prevent 60 FPS DOM innerHTML layout/GC micro-stutters!)
     fpsFrames++; fpsTimer += dt;
@@ -1374,14 +1879,16 @@ import {
     hudAccum += dt;
     if (hudAccum >= 0.10) {
       hudAccum = 0;
-      const posturePt = player.posture === 'sitting' ? 'Sentado'
-                      : player.posture === 'lying' ? 'Deitado (a descansar)'
-                      : player.posture === 'mantling' ? 'A escalar'
-                      : (player.grounded ? 'Em pé (no chão)' : 'No ar');
+      const posturePt = player.posture === 'sitting' ? 'Sentada'
+                      : player.posture === 'lying' ? 'Deitada'
+                      : player.crouching ? 'Agachada'
+                      : player.blocking ? 'A Bloquear'
+                      : (player.grounded ? 'Em pé' : 'No ar');
+      const camPt = player.camMode === 'third_person' ? '3ª Pessoa' : (player.camMode === 'first_person' ? '1ª Pessoa' : 'Câmara Livre');
       document.getElementById('telemetry').textContent =
-        `Pos: (${player.x.toFixed(2)}, ${player.y.toFixed(2)}, ${player.z.toFixed(2)}) m | ${posturePt}`;
+        `Ana: (${player.x.toFixed(1)}, ${player.y.toFixed(2)}, ${player.z.toFixed(1)}) m | ${posturePt} | ${camPt}`;
       document.getElementById('perf-line').textContent =
-        `FPS: ${fpsVal} | Física 120Hz (Player+NPCs) | PSX: ${psxMode ? 'ON' : 'OFF'} | Rádio: ${radio.isPlaying() ? 'ON' : 'OFF'}`;
+        `FPS: ${fpsVal} (${lastCpuMs.toFixed(1)}ms) | Clip: ${player.activeClip} | Galeria: ${galleryDolls.length} | PSX: ${psxMode ? 'ON' : 'OFF'}`;
 
       const prompt = document.getElementById('interact-prompt');
       if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }
@@ -1389,11 +1896,15 @@ import {
       document.getElementById('event-banner').textContent = player.lastEvent;
 
       const npcEl = document.getElementById('npc-list');
-      npcEl.innerHTML = npcs.map((n) => {
+      const facRows = facilityNpcs.slice(0, 5).map((n) =>
+        `<div class="npc-row"><span class="npc-tag">${n.name}</span> [${n.skin}] · ${n.activeClip} (${n.localSpeed.toFixed(1)}m/s)${n.blocked?' <span style="color:#ff7888;">BLOCKED</span>':''}</div>`
+      ).join('');
+      const baseRows = npcs.map((n) => {
         const heldTag = n.heldEntityId ? ` [🖐 ${n.heldEntityId.replace('nsambo_', '')}]` : '';
         const task = n.taskLabel || (n.lying ? 'A dormir' : n.seated ? 'Sentado' : 'A caminhar');
-        return `<div class="npc-row"><span class="npc-tag">${n.name}</span> [${n.mood}]${heldTag} · ${task}<br/><span style="color:#9fc0d8;">"${n.speech}"</span></div>`;
+        return `<div class="npc-row"><span class="npc-tag">${n.name}</span> [${n.mood}]${heldTag} · ${task}</div>`;
       }).join('');
+      npcEl.innerHTML = baseRows + facRows;
 
       if (serverState && serverState.gameplay) {
         const g = serverState.gameplay;

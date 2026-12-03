@@ -569,40 +569,57 @@ const quatAsset = loadGltfOrGlb('assets/animation_library/quaternius/AnimationLi
 const kaySimAsset = loadGltfOrGlb('assets/animation_library/kaykit/Rig_Medium_Simulation.glb');
 const kayToolsAsset = loadGltfOrGlb('assets/animation_library/kaykit/Rig_Medium_Tools.glb');
 const kayBasicAsset = loadGltfOrGlb('assets/animation_library/kaykit/Rig_Medium_MovementBasic.glb');
+const kayGenAsset = loadGltfOrGlb('assets/animation_library/kaykit/Rig_Medium_General.glb');
+const kayCombatAsset = loadGltfOrGlb('assets/animation_library/nolimitnexus/Rig_Medium_CombatMelee.glb');
 
 const clipSpecs = [
-  // Group 1 — Core Locomotion (Idle -> Walk -> Jog -> Run -> Stop)
-  { key: 'idle',        asset: quatAsset,     src: 'Idle_Loop',         map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
-  { key: 'idle_talk',   asset: quatAsset,     src: 'Idle_Talking_Loop', map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
-  { key: 'walk',        asset: quatAsset,     src: 'Walk_Loop',         map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
-  { key: 'walk_formal', asset: quatAsset,     src: 'Walk_Formal_Loop',  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
-  { key: 'jog',         asset: quatAsset,     src: 'Jog_Fwd_Loop',      map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
-  { key: 'run',         asset: quatAsset,     src: 'Sprint_Loop',       map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
-  { key: 'kay_walk',    asset: kayBasicAsset, src: 'Walking_A',         map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 30 },
-  { key: 'kay_run',     asset: kayBasicAsset, src: 'Running_A',         map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 30 },
+  // Group 1 — Core Locomotion (Idle -> Walk -> Jog -> Run -> Sprint)
+  { key: 'idle',        cat: 'Locomotion', asset: quatAsset,      src: 'Idle_Loop',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
+  { key: 'idle_talk',   cat: 'Social',     asset: quatAsset,      src: 'Idle_Talking_Loop',          map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
+  { key: 'walk',        cat: 'Locomotion', asset: quatAsset,      src: 'Walk_Loop',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
+  { key: 'walk_formal', cat: 'Locomotion', asset: quatAsset,      src: 'Walk_Formal_Loop',           map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
+  { key: 'jog',         cat: 'Locomotion', asset: quatAsset,      src: 'Jog_Fwd_Loop',               map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
+  { key: 'run',         cat: 'Locomotion', asset: quatAsset,      src: 'Sprint_Loop',                map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 30 },
+  { key: 'kay_walk',    cat: 'Locomotion', asset: kayBasicAsset,  src: 'Walking_A',                  map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 30 },
+  { key: 'kay_run',     cat: 'Locomotion', asset: kayBasicAsset,  src: 'Running_A',                  map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 30 },
+  { key: 'sprint',      cat: 'Locomotion', asset: kayBasicAsset,  src: 'Running_B',                  map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 30 },
 
   // Group 2 — Postures (Sit Down -> Sitting -> Stand Up, Lie Down -> Lying -> Get Up, Crouch)
-  { key: 'sit_enter',   asset: quatAsset,     src: 'Sitting_Enter',     map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24, autoGround: false },
-  { key: 'sit_idle',    asset: quatAsset,     src: 'Sitting_Idle_Loop', map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 20, autoGround: false },
-  { key: 'sit_exit',    asset: quatAsset,     src: 'Sitting_Exit',      map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24, autoGround: false },
-  { key: 'lie_down',    asset: kaySimAsset,   src: 'Lie_Down',          map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 24, autoGround: false },
-  { key: 'lie_idle',    asset: kaySimAsset,   src: 'Lie_Idle',          map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true,  fps: 20, autoGround: false },
-  { key: 'lie_exit',    asset: kaySimAsset,   src: 'Lie_StandUp',       map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 24, autoGround: false },
-  { key: 'crouch_idle', asset: quatAsset,     src: 'Crouch_Idle_Loop',  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
-  { key: 'crouch_walk', asset: quatAsset,     src: 'Crouch_Fwd_Loop',   map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
+  { key: 'sit_enter',   cat: 'Posture',    asset: quatAsset,      src: 'Sitting_Enter',              map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24, autoGround: false },
+  { key: 'sit_idle',    cat: 'Posture',    asset: quatAsset,      src: 'Sitting_Idle_Loop',          map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 20, autoGround: false },
+  { key: 'sit_exit',    cat: 'Posture',    asset: quatAsset,      src: 'Sitting_Exit',               map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24, autoGround: false },
+  { key: 'lie_down',    cat: 'Posture',    asset: kaySimAsset,    src: 'Lie_Down',                   map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 24, autoGround: false },
+  { key: 'lie_idle',    cat: 'Posture',    asset: kaySimAsset,    src: 'Lie_Idle',                   map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true,  fps: 20, autoGround: false },
+  { key: 'lie_exit',    cat: 'Posture',    asset: kaySimAsset,    src: 'Lie_StandUp',                map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 24, autoGround: false },
+  { key: 'crouch_idle', cat: 'Posture',    asset: quatAsset,      src: 'Crouch_Idle_Loop',           map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
+  { key: 'crouch_walk', cat: 'Posture',    asset: quatAsset,      src: 'Crouch_Fwd_Loop',            map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
 
-  // Group 3 — Jump, Fall, Land & Reactions
-  { key: 'jump_start',  asset: quatAsset,     src: 'Jump_Start',        map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30, isAirborne: true, autoGround: false },
-  { key: 'jump_loop',   asset: quatAsset,     src: 'Jump_Loop',         map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24, isAirborne: true, autoGround: false },
-  { key: 'jump_land',   asset: quatAsset,     src: 'Jump_Land',         map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
-  { key: 'hit',         asset: quatAsset,     src: 'Hit_Chest',         map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
-  { key: 'death',       asset: quatAsset,     src: 'Death01',           map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24, autoGround: false },
+  // Group 3 — Jump, Fall, Land & Roll
+  { key: 'jump_start',  cat: 'Movement',   asset: quatAsset,      src: 'Jump_Start',                 map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30, isAirborne: true, autoGround: false },
+  { key: 'jump_loop',   cat: 'Movement',   asset: quatAsset,      src: 'Jump_Loop',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24, isAirborne: true, autoGround: false },
+  { key: 'jump_land',   cat: 'Movement',   asset: quatAsset,      src: 'Jump_Land',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
+  { key: 'roll',        cat: 'Movement',   asset: quatAsset,      src: 'Roll',                       map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
 
-  // Group 4 — Interactions (PickUp, Carry, Interact, Wave)
-  { key: 'pickup',      asset: quatAsset,     src: 'PickUp_Table',      map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24 },
-  { key: 'interact',    asset: quatAsset,     src: 'Interact',          map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24 },
-  { key: 'wave',        asset: kaySimAsset,   src: 'Waving',            map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 24 },
-  { key: 'carry_hold',  asset: kayToolsAsset, src: 'Holding_A',         map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 20 },
+  // Group 4 — Interactions, Objects & Social
+  { key: 'pickup',      cat: 'Interaction',asset: quatAsset,      src: 'PickUp_Table',               map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24 },
+  { key: 'interact',    cat: 'Interaction',asset: quatAsset,      src: 'Interact',                   map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24 },
+  { key: 'carry_hold',  cat: 'Interaction',asset: kayToolsAsset,  src: 'Holding_A',                  map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 20 },
+  { key: 'throw',       cat: 'Interaction',asset: kayGenAsset,    src: 'Throw',                      map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 30 },
+  { key: 'push',        cat: 'Interaction',asset: quatAsset,      src: 'Push_Loop',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
+  { key: 'wave',        cat: 'Social',     asset: kaySimAsset,    src: 'Waving',                     map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 24 },
+  { key: 'cheer',       cat: 'Social',     asset: kaySimAsset,    src: 'Cheering',                   map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true, fps: 24 },
+  { key: 'dance',       cat: 'Social',     asset: quatAsset,      src: 'Dance_Loop',                 map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: true,  fps: 24 },
+
+  // Group 5 — Combat, Hit Reactions & Recovery
+  { key: 'punch_jab',   cat: 'Combat',     asset: quatAsset,      src: 'Punch_Jab',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
+  { key: 'punch_cross', cat: 'Combat',     asset: quatAsset,      src: 'Punch_Cross',                map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
+  { key: 'kick',        cat: 'Combat',     asset: kayCombatAsset, src: 'Melee_Unarmed_Attack_Kick',  map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 30 },
+  { key: 'block',       cat: 'Combat',     asset: kayCombatAsset, src: 'Melee_Blocking',             map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: true,  fps: 24 },
+  { key: 'block_hit',   cat: 'Combat',     asset: kayCombatAsset, src: 'Melee_Block_Hit',            map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 30 },
+  { key: 'hit',         cat: 'Recovery',   asset: quatAsset,      src: 'Hit_Chest',                  map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
+  { key: 'hit_head',    cat: 'Recovery',   asset: quatAsset,      src: 'Hit_Head',                   map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 30 },
+  { key: 'recover',     cat: 'Recovery',   asset: kaySimAsset,    src: 'Sit_Floor_StandUp',          map: KAYKIT_MAP,     ref: 'T-Pose',  tag: 'KayKit Rig_Medium', loop: false, fps: 24 },
+  { key: 'death',       cat: 'Recovery',   asset: quatAsset,      src: 'Death01',                    map: QUATERNIUS_MAP, ref: 'A_TPose', tag: 'Quaternius UAL', loop: false, fps: 24, autoGround: false },
 ];
 
 const anaPack = {
@@ -636,8 +653,9 @@ for (const spec of clipSpecs) {
     autoGround: spec.autoGround,
     isAirborne: spec.isAirborne,
   });
+  clip.category = spec.cat || 'General';
   anaPack.clips[spec.key] = clip;
-  if (['idle', 'walk', 'jog', 'run', 'sit_idle', 'sit_enter', 'sit_exit', 'jump_start', 'jump_loop', 'jump_land', 'hit', 'wave', 'pickup', 'interact'].includes(spec.key)) {
+  if (['idle', 'walk', 'jog', 'run', 'sprint', 'sit_idle', 'sit_enter', 'sit_exit', 'crouch_idle', 'crouch_walk', 'jump_start', 'jump_loop', 'jump_land', 'punch_jab', 'block', 'hit', 'wave', 'pickup', 'interact'].includes(spec.key)) {
     simplePack.clips[spec.key] = buildSimpleRigClipFromAna(clip);
   }
   console.log(`  ✔ ${spec.key.padEnd(12)} <- ${spec.src.padEnd(18)} (${spec.tag.padEnd(17)}) | ${String(clip.frameCount).padStart(2)}f @ ${clip.fps}fps | ${clip.duration.toFixed(2)}s | scale=${clip.legScale} | soleY=[${clip.soleRange[0].toFixed(3)}, ${clip.soleRange[1].toFixed(3)}]`);

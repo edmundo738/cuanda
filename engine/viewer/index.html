@@ -141,10 +141,10 @@
   <div id="event-banner">Cúanda Engine v0.3 — Física corrigida, Zona Doméstica, NPCs inteligentes e props Nsambo prontos.</div>
 
   <div id="hud-top">
-    <div class="title">CÚANDA ENGINE v0.3 — TEST GROUNDS <span class="badge" id="audit-badge">AUDIT OK</span></div>
-    <div class="sub" id="engine-info">A carregar núcleo C++20 + texturas + NPCs...</div>
-    <div id="telemetry">Pos: (0.00, 0.00, 0.00) | Estado: Em pé</div>
-    <div id="perf-line">FPS: -- | Física 120Hz | PSX Modernizado: ON | Rádio: OFF</div>
+    <div class="title">CÚANDA — ANIMATION &amp; PHYSICS RESEARCH FACILITY <span class="badge" id="audit-badge">AUDIT OK</span></div>
+    <div class="sub" id="engine-info">A carregar núcleo C++20 + Ana Player + 38 Clips CC0 + Facility...</div>
+    <div id="telemetry">Pos: (0.00, 0.00, 0.00) | Estado: Em pé | Câmara: Third Person</div>
+    <div id="perf-line">FPS: -- | Física 120Hz | Clip: idle | PSX: ON</div>
   </div>
 
   <div id="hud-right">
@@ -165,12 +165,19 @@
   </div>
 
   <div id="controls-bar">
-    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Mover</span>
+    <span><kbd>WASD</kbd> Mover</span>
     <span><kbd>Shift</kbd> Correr</span>
-    <span><kbd>Espaço</kbd> Saltar / Escalar</span>
-    <span><kbd>E</kbd> Interagir / Sentar / Falar</span>
-    <span><kbd>P</kbd> PSX Modernizado</span>
-    <span><kbd>R</kbd> Repor</span>
+    <span><kbd>C</kbd> Agachar</span>
+    <span><kbd>Espaço</kbd> Saltar</span>
+    <span><kbd>Z</kbd> Rolar</span>
+    <span><kbd>E</kbd> Interagir/Pegar/Largar</span>
+    <span><kbd>Q</kbd> Atirar</span>
+    <span><kbd>F</kbd> Socar</span>
+    <span><kbd>B</kbd> Bloquear</span>
+    <span><kbd>G</kbd> Acenar</span>
+    <span><kbd>V</kbd> Câmara (3P/1P/Free)</span>
+    <button class="btn" id="btn-dev" style="background:#1c4260;border-color:#5ec4ff;color:#dff3ff;font-weight:700;">🛠 Dev Menu [F2]</button>
+    <button class="btn" id="btn-cam">Câmara: 3P</button>
     <button class="btn" id="btn-psx">PSX: ON</button>
     <button class="btn" id="btn-reload">Hot-Reload</button>
     <button class="btn" id="btn-reset">Repor</button>
@@ -179,19 +186,19 @@
 
   <div id="click-overlay">
     <div id="click-card">
-      <h1>Cúanda Engine v0.3</h1>
+      <h1>Cúanda — Animation &amp; Physics Facility</h1>
       <p>
-        Motor próprio em <strong>C++20 + Rust ABI + WebGL2 Modernizado-PSX</strong>.<br />
-        Física corrigida (sem prender em paredes/cantos, rampa contínua),<br />
-        <strong>Zona Doméstica interativa</strong> (cadeiras, mesa, baú, rádio com áudio, cama, props PSX do <em>Nsambo</em>) e <strong>3 NPCs com pathfinding A*</strong>.
+        <strong>Ana (19 ossos GPU-Skinned)</strong> agora é o jogador principal em <strong>Terceira Pessoa, Primeira Pessoa e Câmara Livre</strong>.<br />
+        Atravesse a <strong>Ponte Este (+X)</strong> ou abra o <strong>Dev Menu [F2]</strong> para explorar:<br />
+        <strong>Zona A:</strong> Galeria com 38 bonecas · <strong>Zona B:</strong> 3 Pistas Paralelas · <strong>Zona C:</strong> Arena A* · <strong>Zona D:</strong> Lab IK · <strong>Zona E:</strong> Física &amp; Combate.
       </p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-        <div class="pill">CLICAR PARA ENTRAR NO TEST GROUNDS</div>
-        <a href="/studio.html" onclick="event.stopPropagation();" style="display:inline-block;background:#0ea5e9;color:#08131d;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🎨 ABRIR 3D STUDIO (EDITAR MODELOS)</a>
+        <div class="pill">CLICAR PARA JOGAR COMO ANA</div>
+        <a href="/studio.html" onclick="event.stopPropagation();" style="display:inline-block;background:#0ea5e9;color:#08131d;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🎨 3D STUDIO</a>
       </div>
     </div>
   </div>
 
-  <script type="module" src="/renderer.js?v=4.2"></script>
+  <script type="module" src="/renderer.js?v=5.0"></script>
 </body>
 </html>

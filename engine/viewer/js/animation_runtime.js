@@ -248,33 +248,75 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
     animState.postureMode = 'standing';
   }
 
-  // 2. Sample Base Layer (Posture OR Velocity-Driven Locomotion Blend Tree!)
+  // 2. Sample Base Layer (Override OR One-Shot Action OR Posture OR Airborne OR Crouch OR Velocity Blend Tree!)
   let sample = null;
-  if (animState.postureMode !== 'standing' && clips[animState.postureMode]) {
+  if (ctx.overrideClip && clips[ctx.overrideClip]) {
+    const clip = clips[ctx.overrideClip];
+    const u = ctx.overridePhase != null ? ctx.overridePhase : ((animState.idleTime / clip.duration) % 1);
+    sample = sampleRetargetedClip(clip, u);
+    animState.activeClipName = ctx.overrideClip;
+  } else if (ctx.actionClip && clips[ctx.actionClip]) {
+    const clip = clips[ctx.actionClip];
+    const u = clamp(ctx.actionPhase != null ? ctx.actionPhase : 0, 0, 1);
+    sample = sampleRetargetedClip(clip, u);
+    animState.activeClipName = ctx.actionClip;
+  } else if (animState.postureMode !== 'standing' && clips[animState.postureMode]) {
     const clip = clips[animState.postureMode];
     const u = clip.loop
       ? (animState.postureTime / clip.duration) % 1
       : clamp(animState.postureTime / clip.duration, 0, 1);
     sample = sampleRetargetedClip(clip, u);
     animState.activeClipName = animState.postureMode;
-  } else if (ctx.overrideClip && clips[ctx.overrideClip]) {
-    // Explicit clip playback (e.g. jump_start, jump_loop, jump_land, hit, death, crouch_walk)
-    const clip = clips[ctx.overrideClip];
-    const u = ctx.overridePhase != null ? ctx.overridePhase : ((animState.idleTime / clip.duration) % 1);
-    sample = sampleRetargetedClip(clip, u);
-    animState.activeClipName = ctx.overrideClip;
+  } else if (ctx.airborne) {
+    const vy = ctx.vy || 0;
+    const jClip = (vy > 1.8 && clips.jump_start) ? clips.jump_start : (clips.jump_loop || clips.idle);
+    const u = jClip === clips.jump_start
+      ? clamp((animState.airTime || 0) / Math.max(0.25, jClip.duration * 0.55), 0, 1)
+      : ((animState.idleTime / jClip.duration) % 1);
+    sample = sampleRetargetedClip(jClip, u);
+    animState.activeClipName = jClip === clips.jump_start ? 'jump_start' : 'jump_loop';
+  } else if (ctx.blocking && clips.block) {
+    const bClip = clips.block;
+    sample = sampleRetargetedClip(bClip, (animState.idleTime / bClip.duration) % 1);
+    animState.activeClipName = 'block';
+  } else if (ctx.crouching && clips.crouch_idle && clips.crouch_walk) {
+    const ci = sampleRetargetedClip(clips.crouch_idle, (animState.idleTime / clips.crouch_idle.duration) % 1);
+    if (speed < 0.08) {
+      sample = ci;
+      animState.activeClipName = 'crouch_idle';
+    } else {
+      animState.locoPhase = (animState.locoPhase + (safeDt * clamp(speed / 1.1, 0.5, 1.4)) / clips.crouch_walk.duration) % 1;
+      const cw = sampleRetargetedClip(clips.crouch_walk, animState.locoPhase);
+      sample = blendSamples(ci, cw, smoothstep(0.08, 0.55, speed));
+      animState.activeClipName = 'crouch_walk';
+    }
+  } else if (ctx.pushing && clips.push) {
+    animState.locoPhase = (animState.locoPhase + safeDt / clips.push.duration) % 1;
+    sample = sampleRetargetedClip(clips.push, animState.locoPhase);
+    animState.activeClipName = 'push';
+  } else if (ctx.dancing && clips.dance && speed < 0.15) {
+    sample = sampleRetargetedClip(clips.dance, (animState.idleTime / clips.dance.duration) % 1);
+    animState.activeClipName = 'dance';
+  } else if (ctx.cheering && clips.cheer && speed < 0.15) {
+    sample = sampleRetargetedClip(clips.cheer, (animState.idleTime / clips.cheer.duration) % 1);
+    animState.activeClipName = 'cheer';
+  } else if (ctx.talking && clips.idle_talk && speed < 0.15) {
+    sample = sampleRetargetedClip(clips.idle_talk, (animState.idleTime / clips.idle_talk.duration) % 1);
+    animState.activeClipName = 'idle_talk';
   } else {
-    // === Velocity-Driven Locomotion Blend Tree: Idle -> Walk -> Jog -> Run -> Stop ===
-    const idleClip = clips.idle;
-    const walkClip = clips.walk;
-    const jogClip  = clips.jog;
-    const runClip  = clips.run;
+    // === Velocity-Driven Locomotion Blend Tree: Idle -> Walk -> Jog -> Run -> Sprint -> Stop ===
+    const idleClip   = clips.idle;
+    const walkClip   = clips.walk;
+    const jogClip    = clips.jog;
+    const runClip    = clips.run;
+    const sprintClip = clips.sprint || runClip;
 
     // Reference speeds calibrated to Ana's leg length (legLen = 0.4616 m):
-    // Walk ~ 1.45 m/s, Jog ~ 2.35 m/s, Run ~ 3.35 m/s
-    const WALK_REF = 1.45;
-    const JOG_REF  = 2.35;
-    const RUN_REF  = 3.35;
+    // Walk ~ 1.45 m/s, Jog ~ 2.35 m/s, Run ~ 3.35 m/s, Sprint ~ 4.55 m/s
+    const WALK_REF   = 1.45;
+    const JOG_REF    = 2.35;
+    const RUN_REF    = 3.35;
+    const SPRINT_REF = 4.55;
 
     const idleSample = sampleRetargetedClip(idleClip, (animState.idleTime / idleClip.duration) % 1);
 
@@ -291,8 +333,8 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
         if (speed > JOG_REF) cycleDur = jogClip.duration * (1 - tJR) + runClip.duration * tJR;
       }
       // Scale stride rate proportionally to speed (clamped so very slow starts don't freeze and sprints stay crisp)
-      const speedRef = speed < WALK_REF ? WALK_REF : (speed < JOG_REF ? JOG_REF : RUN_REF);
-      const rateScale = clamp(speed / Math.max(0.5, speedRef), 0.45, 1.35);
+      const speedRef = speed < WALK_REF ? WALK_REF : (speed < JOG_REF ? JOG_REF : (speed < RUN_REF ? RUN_REF : SPRINT_REF));
+      const rateScale = clamp(speed / Math.max(0.5, speedRef), 0.45, 1.38);
       animState.locoPhase = (animState.locoPhase + (safeDt * rateScale) / Math.max(0.25, cycleDur)) % 1;
 
       const walkS = sampleRetargetedClip(walkClip, animState.locoPhase);
@@ -308,12 +350,18 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
         const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
         sample = blendSamples(walkS, jogS, wJog);
         animState.activeClipName = wJog > 0.55 ? 'jog' : 'walk->jog';
-      } else {
+      } else if (speed <= RUN_REF + 0.35 || !ctx.sprinting) {
         const wRun = smoothstep(JOG_REF + 0.05, RUN_REF, speed);
         const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
         const runS = sampleRetargetedClip(runClip, animState.locoPhase);
         sample = blendSamples(jogS, runS, wRun);
         animState.activeClipName = wRun > 0.55 ? 'run' : 'jog->run';
+      } else {
+        const wSpr = smoothstep(RUN_REF, SPRINT_REF, speed);
+        const runS = sampleRetargetedClip(runClip, animState.locoPhase);
+        const sprS = sampleRetargetedClip(sprintClip, animState.locoPhase);
+        sample = blendSamples(runS, sprS, wSpr);
+        animState.activeClipName = wSpr > 0.5 ? 'sprint' : 'run->sprint';
       }
     }
   }

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-03T19:32:08.428Z",
+  "generated_at": "2026-12-03T20:22:02.331Z",
   "packages": [
     {
       "name": "Quaternius Universal Animation Library (Standard Free)",
@@ -97,6 +97,7 @@
         "run",
         "kay_walk",
         "kay_run",
+        "sprint",
         "sit_enter",
         "sit_idle",
         "sit_exit",
@@ -108,15 +109,27 @@
         "jump_start",
         "jump_loop",
         "jump_land",
-        "hit",
-        "death",
+        "roll",
         "pickup",
         "interact",
+        "carry_hold",
+        "throw",
+        "push",
         "wave",
-        "carry_hold"
+        "cheer",
+        "dance",
+        "punch_jab",
+        "punch_cross",
+        "kick",
+        "block",
+        "block_hit",
+        "hit",
+        "hit_head",
+        "recover",
+        "death"
       ],
-      "clip_count": 25,
-      "size_kb": 555.8
+      "clip_count": 38,
+      "size_kb": 773.7
     },
     {
       "file": "assets/animation_library/integrated/simple_rig_animations.json",
@@ -126,19 +139,24 @@
         "walk",
         "jog",
         "run",
+        "sprint",
         "sit_enter",
         "sit_idle",
         "sit_exit",
+        "crouch_idle",
+        "crouch_walk",
         "jump_start",
         "jump_loop",
         "jump_land",
-        "hit",
         "pickup",
         "interact",
-        "wave"
+        "wave",
+        "punch_jab",
+        "block",
+        "hit"
       ],
-      "clip_count": 14,
-      "size_kb": 113.7
+      "clip_count": 19,
+      "size_kb": 156.6
     }
   ]
 }
