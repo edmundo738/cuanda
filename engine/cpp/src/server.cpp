@@ -1,0 +1,943 @@
+#include "cuanda/server.hpp"
+#include "cuanda/auditor.hpp"
+#include "cuanda/cuanda_ffi.h"
+#include "cuanda/rasterizer.hpp"
+#include "cuanda/texture_baker.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <csignal>
+#include <cstring>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+
+namespace cuanda {
+namespace {
+
+std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (char c : s) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default: out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+bool read_file_str(const std::string& path, std::string& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    out = ss.str();
+    return true;
+}
+
+float extract_json_float(const std::string& body, const std::string& key, float fallback) {
+    std::string pat = "\"" + key + "\"";
+    size_t pos = body.find(pat);
+    if (pos == std::string::npos) return fallback;
+    pos = body.find(':', pos + pat.size());
+    if (pos == std::string::npos) return fallback;
+    ++pos;
+    while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) ++pos;
+    try { return std::stof(body.substr(pos)); }
+    catch (...) { return fallback; }
+}
+
+bool extract_json_bool(const std::string& body, const std::string& key, bool fallback) {
+    std::string pat = "\"" + key + "\"";
+    size_t pos = body.find(pat);
+    if (pos == std::string::npos) return fallback;
+    pos = body.find(':', pos + pat.size());
+    if (pos == std::string::npos) return fallback;
+    ++pos;
+    while (pos < body.size() && (body[pos] == ' ' || body[pos] == '\t')) ++pos;
+    if (body.compare(pos, 4, "true") == 0) return true;
+    if (body.compare(pos, 5, "false") == 0) return false;
+    return fallback;
+}
+
+std::string extract_json_string(const std::string& body, const std::string& key, const std::string& fallback = "") {
+    std::string pat = "\"" + key + "\"";
+    size_t pos = body.find(pat);
+    if (pos == std::string::npos) return fallback;
+    pos = body.find(':', pos + pat.size());
+    if (pos == std::string::npos) return fallback;
+    pos = body.find('"', pos + 1);
+    if (pos == std::string::npos) return fallback;
+    size_t end = body.find('"', pos + 1);
+    if (end == std::string::npos) return fallback;
+    return body.substr(pos + 1, end - pos - 1);
+}
+
+bool is_safe_js_filename(const std::string& name) {
+    if (name.size() < 4 || name.size() > 64) return false;
+    if (name.substr(name.size() - 3) != ".js") return false;
+    for (size_t i = 0; i + 3 < name.size(); ++i) {
+        char c = name[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+void send_all(int fd, const void* data, size_t len) {
+    const char* p = static_cast<const char*>(data);
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = ::send(fd, p + sent, len - sent, MSG_NOSIGNAL);
+        if (n <= 0) break;
+        sent += static_cast<size_t>(n);
+    }
+}
+
+void send_http(
+    int fd,
+    int status,
+    const std::string& status_text,
+    const std::string& content_type,
+    const void* data,
+    size_t len,
+    const std::string& cors_origin,
+    const std::string& cache_ctrl = "no-store"
+) {
+    std::ostringstream hdr;
+    hdr << "HTTP/1.1 " << status << " " << status_text << "\r\n"
+        << "Content-Type: " << content_type << "\r\n"
+        << "Content-Length: " << len << "\r\n"
+        << "X-Content-Type-Options: nosniff\r\n"
+        << "Cache-Control: " << cache_ctrl << "\r\n";
+    if (!cors_origin.empty()) {
+        hdr << "Access-Control-Allow-Origin: " << cors_origin << "\r\n"
+            << "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            << "Access-Control-Allow-Headers: Content-Type\r\n";
+    }
+    hdr << "Connection: close\r\n\r\n";
+    std::string h = hdr.str();
+    send_all(fd, h.data(), h.size());
+    if (len > 0) send_all(fd, data, len);
+}
+
+void send_text(int fd, int st, const std::string& st_txt, const std::string& ct,
+               const std::string& body, const std::string& cors_origin) {
+    send_http(fd, st, st_txt, ct, body.data(), body.size(), cors_origin);
+}
+
+} // namespace
+
+EngineServer::EngineServer(const EngineRuntimeConfig& config)
+    : config_(config),
+      scene_(WorldScene::build_phase0_test_grounds(config.repo_root)) {
+    CuandaGameplayState g = cuanda_rust_gameplay_init();
+    kwanza_balance_ = g.kwanza_balance;
+    energy_ = g.needs.energy;
+    hunger_ = g.needs.hunger;
+    hydration_ = g.needs.hydration;
+    wanted_level_ = g.wanted_level;
+
+    player_.position = scene_.spawn_pos;
+    player_.yaw = scene_.spawn_yaw;
+    live_input_.yaw = player_.yaw;
+    live_input_.pitch = player_.pitch;
+    last_input_at_ = std::chrono::steady_clock::now();
+
+    register_scene_slots_locked();
+    npcs_.init_test_grounds_npcs(scene_, &slots_);
+
+    // Settle player cleanly on ground
+    for (int i = 0; i < 4; ++i) {
+        step_simulation_locked(1.0f / 60.0f);
+    }
+    bus_.emit("SCENE_LOADED", sim_time_, "engine", scene_.name, "{\"authority\":\"cpp20_60hz\"}");
+}
+
+EngineServer::~EngineServer() {
+    running_.store(false);
+    if (sim_thread_.joinable()) sim_thread_.join();
+}
+
+void EngineServer::register_scene_slots_locked() {
+    slots_.clear();
+    for (const auto& e : scene_.entities) {
+        if (e.kind == EntityKind::Chair || e.kind == EntityKind::Bed) {
+            slots_.register_object(e.entity_id);
+        }
+    }
+}
+
+void EngineServer::step_simulation_locked(float dt) {
+    auto t0 = std::chrono::steady_clock::now();
+    sim_time_ += dt;
+
+    // Auto-clear stale movement keys if client stopped sending input for > 0.6s
+    const auto now = std::chrono::steady_clock::now();
+    const double since_input = std::chrono::duration<double>(now - last_input_at_).count();
+    PlayerInput step_in = live_input_;
+    if (since_input > 0.6) {
+        step_in.move_forward = 0.0f;
+        step_in.move_right = 0.0f;
+        step_in.sprint = false;
+    }
+    step_in.jump_pressed = latched_jump_;
+    step_in.interact = latched_interact_;
+    latched_jump_ = false;
+    latched_interact_ = false;
+
+    if (latched_stand_) {
+        latched_stand_ = false;
+        if (player_.posture != PlayerPosture::Standing) {
+            InteractionSystem::exit_posture(player_, scene_, &slots_, &bus_, sim_time_);
+        }
+    }
+
+    // Authoritative C++20 Physics + InteractionSystem + Atomic SmartObjectRegistry!
+    physics_.step(player_, scene_, step_in, dt, &slots_, &bus_, sim_time_);
+
+    // Authoritative C++20 NPCs (Utility AI + A* + Atomic Slots + Stuck Recovery + Ramp Elevation!)
+    npcs_.step(scene_, player_.position, dt, &slots_, &bus_, sim_time_);
+
+    // Authoritative Rust/C ABI Gameplay needs & economy
+    CuandaGameplayState g{kwanza_balance_, wanted_level_, 0, {energy_, hunger_, hydration_, 100.0f, 100.0f}};
+    cuanda_rust_gameplay_tick(&g, dt, step_in.sprint ? 1u : 0u);
+    if (player_.posture == PlayerPosture::Sitting || player_.posture == PlayerPosture::Lying) {
+        g.needs.energy = std::min(100.0f, g.needs.energy + 6.5f * dt);
+    }
+    energy_ = g.needs.energy;
+    hunger_ = g.needs.hunger;
+    hydration_ = g.needs.hydration;
+
+    auto t1 = std::chrono::steady_clock::now();
+    last_tick_us_ = std::chrono::duration<double, std::micro>(t1 - t0).count();
+    ++tick_count_;
+}
+
+void EngineServer::sim_loop() {
+    using clock = std::chrono::steady_clock;
+    constexpr auto kTickPeriod = std::chrono::microseconds(16667); // 60 Hz
+    auto next_tick = clock::now();
+
+    while (running_.load()) {
+        next_tick += kTickPeriod;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            step_simulation_locked(1.0f / 60.0f);
+        }
+        auto now = clock::now();
+        if (next_tick > now) {
+            std::this_thread::sleep_until(next_tick);
+        } else {
+            next_tick = now;
+        }
+    }
+}
+
+std::string EngineServer::build_scene_json_locked() const {
+    AuditReport audit = SceneAuditor::audit(scene_);
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(4);
+    ss << "{\"name\":\"" << json_escape(scene_.name) << "\""
+       << ",\"engine\":\"Cuanda Engine v0.4 (C++20 Authoritative 60Hz + RHI + Rust ABI v" << cuanda_core_abi_version() << ")\""
+       << ",\"visual_style\":\"" << visual_style_name(visual_style_) << "\""
+       << ",\"spawn\":[" << scene_.spawn_pos.x << "," << scene_.spawn_pos.y << "," << scene_.spawn_pos.z << "]"
+       << ",\"spawn_yaw\":" << scene_.spawn_yaw
+       << ",\"audit\":" << audit.to_json()
+       << ",\"materials\":[";
+    auto mats = TextureBaker::supported_materials();
+    for (size_t i = 0; i < mats.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << "\"" << mats[i] << "\"";
+    }
+    ss << "],\"entities\":[";
+    for (size_t i = 0; i < scene_.entities.size(); ++i) {
+        const auto& e = scene_.entities[i];
+        if (i > 0) ss << ",";
+        ss << "{\"id\":" << e.id
+           << ",\"entity_id\":\"" << json_escape(e.entity_id) << "\""
+           << ",\"name\":\"" << json_escape(e.name) << "\""
+           << ",\"tag\":\"" << json_escape(e.tag) << "\""
+           << ",\"material\":\"" << json_escape(e.material) << "\""
+           << ",\"kind\":" << static_cast<int>(e.kind)
+           << ",\"pos\":[" << e.position.x << "," << e.position.y << "," << e.position.z << "]"
+           << ",\"size\":[" << e.size.x << "," << e.size.y << "," << e.size.z << "]"
+           << ",\"color\":[" << e.color.x << "," << e.color.y << "," << e.color.z << "]"
+           << ",\"rotation_y\":" << e.rotation_y
+           << ",\"glb_scale\":" << e.glb_scale
+           << ",\"ramp_dir\":" << e.ramp_dir
+           << ",\"solid\":" << (e.solid ? "true" : "false")
+           << ",\"climbable\":" << (e.climbable ? "true" : "false")
+           << ",\"interactable\":" << (e.interactable ? "true" : "false")
+           << ",\"state_open\":" << (e.state_open ? "true" : "false")
+           << ",\"interact_text\":\"" << json_escape(e.interact_text) << "\""
+           << ",\"mesh_index\":" << e.mesh_index << "}";
+    }
+    ss << "],\"meshes\":[";
+    for (size_t m = 0; m < scene_.meshes.size(); ++m) {
+        const auto& mesh = scene_.meshes[m];
+        const auto& pm = mesh.material;
+        if (m > 0) ss << ",";
+        ss << "{\"name\":\"" << json_escape(mesh.name) << "\""
+           << ",\"vertex_count\":" << mesh.vertices.size()
+           << ",\"triangle_count\":" << (mesh.indices.size() / 3)
+           << ",\"pbr\":{"
+           << "\"base_color_factor\":[" << pm.base_color.x << "," << pm.base_color.y << "," << pm.base_color.z << "]"
+           << ",\"metallic\":" << pm.metallic
+           << ",\"roughness\":" << pm.roughness
+           << ",\"alpha_mask\":" << (pm.alpha_mask ? "true" : "false")
+           << ",\"alpha_cutoff\":" << pm.alpha_cutoff
+           << ",\"double_sided\":" << (pm.double_sided ? "true" : "false")
+           << ",\"has_base_color_tex\":" << (pm.has_base_color_tex() ? "true" : "false")
+           << ",\"base_color_tex_url\":\"" << (pm.has_base_color_tex() ? ("/api/glb-tex/" + std::to_string(m)) : "") << "\""
+           << ",\"has_emissive_tex\":" << (pm.has_emissive_tex() ? "true" : "false")
+           << ",\"emissive_tex_url\":\"" << (pm.has_emissive_tex() ? ("/api/glb-emissive/" + std::to_string(m)) : "") << "\""
+           << "}"
+           << ",\"positions\":[";
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            if (v > 0) ss << ",";
+            ss << mesh.vertices[v].position.x << ","
+               << mesh.vertices[v].position.y << ","
+               << mesh.vertices[v].position.z;
+        }
+        ss << "],\"normals\":[";
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            if (v > 0) ss << ",";
+            ss << mesh.vertices[v].normal.x << ","
+               << mesh.vertices[v].normal.y << ","
+               << mesh.vertices[v].normal.z;
+        }
+        ss << "],\"uvs\":[";
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            if (v > 0) ss << ",";
+            ss << mesh.vertices[v].uv.x << "," << mesh.vertices[v].uv.y;
+        }
+        ss << "],\"indices\":[";
+        for (size_t k = 0; k < mesh.indices.size(); ++k) {
+            if (k > 0) ss << ",";
+            ss << mesh.indices[k];
+        }
+        ss << "]}";
+    }
+    ss << "],\"npcs\":[";
+    const auto& agents = npcs_.agents();
+    for (size_t i = 0; i < agents.size(); ++i) {
+        const auto& a = agents[i];
+        if (i > 0) ss << ",";
+        ss << "{\"id\":" << a.id
+           << ",\"actor_id\":\"" << json_escape(a.actor_id) << "\""
+           << ",\"name\":\"" << json_escape(a.name) << "\""
+           << ",\"role\":\"" << json_escape(a.role) << "\""
+           << ",\"pos\":[" << a.position.x << "," << a.position.y << "," << a.position.z << "]"
+           << ",\"yaw\":" << a.yaw
+           << ",\"walk_speed\":" << a.walk_speed
+           << ",\"shirt\":[" << a.shirt_color.x << "," << a.shirt_color.y << "," << a.shirt_color.z << "]"
+           << ",\"pants\":[" << a.pants_color.x << "," << a.pants_color.y << "," << a.pants_color.z << "]"
+           << ",\"skin\":[" << a.skin_color.x << "," << a.skin_color.y << "," << a.skin_color.z << "]"
+           << ",\"speech\":\"" << json_escape(a.speech_line) << "\"}";
+    }
+    ss << "]}";
+    return ss.str();
+}
+
+namespace {
+const char* npc_state_str(NpcState st) {
+    switch (st) {
+        case NpcState::Idle:        return "IDLE";
+        case NpcState::Walking:     return "WALKING";
+        case NpcState::UsingObject: return "USING_OBJECT";
+        case NpcState::Socializing: return "SOCIALIZING";
+        case NpcState::ReactPlayer: return "REACT_PLAYER";
+    }
+    return "IDLE";
+}
+const char* slot_state_str(SlotState st) {
+    switch (st) {
+        case SlotState::Free:     return "FREE";
+        case SlotState::Reserved: return "RESERVED";
+        case SlotState::Occupied: return "OCCUPIED";
+        case SlotState::Disabled: return "DISABLED";
+    }
+    return "FREE";
+}
+} // namespace
+
+std::string EngineServer::build_state_json_locked() const {
+    CuandaSectorCoord sec = cuanda_rust_world_to_sector(player_.position.x, player_.position.z);
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(4);
+    ss << "{"
+       << "\"authoritative\":true"
+       << ",\"tick\":" << tick_count_
+       << ",\"sim_time\":" << sim_time_
+       << ",\"tick_us\":" << last_tick_us_
+       << ",\"visual_style\":\"" << visual_style_name(visual_style_) << "\""
+       << ",\"player\":{"
+       << "\"pos\":[" << player_.position.x << "," << player_.position.y << "," << player_.position.z << "]"
+       << ",\"eye\":[" << player_.eye_position().x << "," << player_.eye_position().y << "," << player_.eye_position().z << "]"
+       << ",\"vel\":[" << player_.velocity.x << "," << player_.velocity.y << "," << player_.velocity.z << "]"
+       << ",\"yaw\":" << player_.yaw
+       << ",\"pitch\":" << player_.pitch
+       << ",\"grounded\":" << (player_.grounded ? "true" : "false")
+       << ",\"climbing\":" << (player_.climbing ? "true" : "false")
+       << ",\"posture\":" << static_cast<int>(player_.posture)
+       << ",\"active_furniture_id\":" << player_.active_furniture_id
+       << ",\"focused_id\":" << player_.focused_entity_id
+       << ",\"focused_label\":\"" << json_escape(player_.focused_label) << "\""
+       << ",\"last_event\":\"" << json_escape(player_.last_event) << "\""
+       << "}"
+       << ",\"npcs\":[";
+    const auto& agents = npcs_.agents();
+    for (size_t i = 0; i < agents.size(); ++i) {
+        const auto& a = agents[i];
+        if (i > 0) ss << ",";
+        ss << "{\"id\":" << a.id
+           << ",\"actor_id\":\"" << json_escape(a.actor_id) << "\""
+           << ",\"name\":\"" << json_escape(a.name) << "\""
+           << ",\"role\":\"" << json_escape(a.role) << "\""
+           << ",\"pos\":[" << a.position.x << "," << a.position.y << "," << a.position.z << "]"
+           << ",\"yaw\":" << a.yaw
+           << ",\"state\":" << static_cast<int>(a.state)
+           << ",\"state_name\":\"" << npc_state_str(a.state) << "\""
+           << ",\"seated\":" << (a.seated ? "true" : "false")
+           << ",\"reason\":\"" << json_escape(a.last_decision_reason) << "\""
+           << ",\"target_entity_id\":" << a.target_entity_id
+           << ",\"reserved_object_id\":\"" << json_escape(a.reserved_object_id) << "\""
+           << ",\"speech\":\"" << json_escape(a.speech_line) << "\""
+           << ",\"walk_phase\":" << a.walk_phase
+           << ",\"stuck_recoveries\":" << a.stuck_recoveries
+           << ",\"needs\":{\"energy\":" << a.needs.energy
+           << ",\"social\":" << a.needs.social
+           << ",\"curiosity\":" << a.needs.curiosity << "}"
+           << ",\"shirt\":[" << a.shirt_color.x << "," << a.shirt_color.y << "," << a.shirt_color.z << "]"
+           << ",\"pants\":[" << a.pants_color.x << "," << a.pants_color.y << "," << a.pants_color.z << "]"
+           << ",\"skin\":[" << a.skin_color.x << "," << a.skin_color.y << "," << a.skin_color.z << "]}";
+    }
+    ss << "],\"world_objects\":[";
+    bool first_obj = true;
+    for (const auto& e : scene_.entities) {
+        if (!e.interactable) continue;
+        if (!first_obj) ss << ",";
+        first_obj = false;
+        const auto* sl = slots_.get_slot(e.entity_id);
+        ss << "{\"id\":" << e.id
+           << ",\"entity_id\":\"" << json_escape(e.entity_id) << "\""
+           << ",\"state_open\":" << (e.state_open ? "true" : "false")
+           << ",\"slot_status\":\"" << (sl ? slot_state_str(sl->state) : "NONE") << "\""
+           << ",\"occupied_by\":\"" << json_escape(sl ? sl->owner_actor_id : "") << "\"}";
+    }
+    ss << "],\"sector\":{\"x\":" << sec.sector_x << ",\"z\":" << sec.sector_z
+       << ",\"in_bounds\":" << (sec.in_bounds ? "true" : "false") << "}"
+       << ",\"gameplay\":{"
+       << "\"kwanza\":" << kwanza_balance_
+       << ",\"energy\":" << energy_
+       << ",\"hunger\":" << hunger_
+       << ",\"hydration\":" << hydration_
+       << ",\"wanted\":" << static_cast<int>(wanted_level_)
+#ifdef CUANDA_WITH_RUST
+       << ",\"backend\":\"rust_ffi_linked\""
+#else
+       << ",\"backend\":\"cpp_abi_fallback\""
+#endif
+       << "}"
+       << ",\"latest_event_seq\":" << bus_.latest_id()
+       << "}";
+    return ss.str();
+}
+
+std::string EngineServer::build_eai_status_json_locked() const {
+    std::ostringstream ss;
+    ss << std::fixed << std::setprecision(4);
+    ss << "{\"ok\":true"
+       << ",\"engine\":\"Cuanda Engine v0.4\""
+       << ",\"authority\":\"cpp20_60hz_thread\""
+       << ",\"rhi_default\":\"" << render_backend_name(default_native_backend_kind()) << "\""
+       << ",\"vulkan_compiled_in\":" << (is_vulkan_compiled_in() ? "true" : "false")
+       << ",\"visual_style\":\"" << visual_style_name(visual_style_) << "\""
+       << ",\"tick\":" << tick_count_
+       << ",\"sim_time\":" << sim_time_
+       << ",\"tick_us\":" << last_tick_us_
+       << ",\"entity_count\":" << scene_.entities.size()
+       << ",\"glb_mesh_count\":" << scene_.meshes.size()
+       << ",\"npc_count\":" << npcs_.agents().size()
+       << ",\"latest_event_seq\":" << bus_.latest_id()
+       << "}";
+    return ss.str();
+}
+
+std::string EngineServer::build_eai_slots_json_locked() const {
+    return slots_.to_json();
+}
+
+void EngineServer::apply_input_json_locked(const std::string& body, bool step_immediately) {
+    live_input_.move_forward = clampf(extract_json_float(body, "forward", 0.0f), -1.0f, 1.0f);
+    live_input_.move_right   = clampf(extract_json_float(body, "right", 0.0f),   -1.0f, 1.0f);
+    live_input_.yaw          = extract_json_float(body, "yaw", player_.yaw);
+    live_input_.pitch        = clampf(extract_json_float(body, "pitch", player_.pitch), -1.42f, 1.42f);
+    live_input_.sprint       = extract_json_bool(body, "sprint", false);
+    if (extract_json_bool(body, "jump", false))     latched_jump_ = true;
+    if (extract_json_bool(body, "interact", false)) latched_interact_ = true;
+    if (extract_json_bool(body, "stand", false))    latched_stand_ = true;
+    last_input_at_ = std::chrono::steady_clock::now();
+
+    if (step_immediately) {
+        float dt = clampf(extract_json_float(body, "dt", 1.0f / 60.0f), 0.002f, 0.05f);
+        step_simulation_locked(dt);
+    }
+}
+
+std::string EngineServer::handle_action_json_locked(const std::string& body) {
+    std::string type = extract_json_string(body, "type", "");
+    if (type == "interact") {
+        latched_interact_ = true;
+        step_simulation_locked(1.0f / 60.0f);
+        return "{\"ok\":true,\"code\":\"OK\",\"message\":\"" + json_escape(player_.last_event) +
+               "\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "stand") {
+        InteractionSystem::exit_posture(player_, scene_, &slots_, &bus_, sim_time_);
+        return "{\"ok\":true,\"code\":\"OK\",\"message\":\"" + json_escape(player_.last_event) +
+               "\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "reset_player") {
+        slots_.release_all_for_actor("player_001");
+        player_ = PlayerState{};
+        player_.position = scene_.spawn_pos;
+        player_.yaw = scene_.spawn_yaw;
+        player_.last_event = "Jogador reposto no ponto inicial.";
+        live_input_.yaw = player_.yaw;
+        live_input_.pitch = player_.pitch;
+        bus_.emit("PLAYER_RESET", sim_time_, "player_001", "", "{}");
+        return "{\"ok\":true,\"code\":\"OK\",\"message\":\"reset_player\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "set_style") {
+        std::string preset = extract_json_string(body, "style", "ModernPBR");
+        if (preset == "PSXRetro" || preset == "psx") visual_style_ = VisualStylePreset::PsxRetro;
+        else if (preset == "StylizedAngola" || preset == "angola") visual_style_ = VisualStylePreset::StylizedAngola;
+        else visual_style_ = VisualStylePreset::ModernPbr;
+        return "{\"ok\":true,\"code\":\"OK\",\"visual_style\":\"" + std::string(visual_style_name(visual_style_)) +
+               "\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "claim_slot") {
+        std::string eid = extract_json_string(body, "entity_id", "");
+        auto res = slots_.reserve_slot(eid, "player_001", sim_time_, 3600.0);
+        if (res == ReserveResult::Success || res == ReserveResult::AlreadyReserved) {
+            res = slots_.occupy_slot(eid, "player_001");
+        }
+        if (res == ReserveResult::Success) {
+            bus_.emit("SLOT_OCCUPIED", sim_time_, "player_001", eid, "{}");
+            return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
+        }
+        return "{\"ok\":false,\"code\":\"SLOT_OCCUPIED\",\"message\":\"Objeto já ocupado por outro morador.\",\"state\":" + build_state_json_locked() + "}";
+    }
+    if (type == "release_slot") {
+        slots_.release_all_for_actor("player_001");
+        return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
+    }
+    return "{\"ok\":false,\"code\":\"UNKNOWN_ACTION\",\"message\":\"Unknown action type: " + json_escape(type) + "\"}";
+}
+
+void EngineServer::handle_client(int client_fd) {
+    // Set socket recv timeout (2s) so slow/stalled clients cannot hang the HTTP loop
+    timeval tv{2, 0};
+    ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    std::string req;
+    req.reserve(4096);
+    char buf[4096];
+    size_t hdr_end = std::string::npos;
+
+    while (req.size() <= kMaxPayloadBytes) {
+        ssize_t n = ::recv(client_fd, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        req.append(buf, static_cast<size_t>(n));
+        hdr_end = req.find("\r\n\r\n");
+        if (hdr_end != std::string::npos) break;
+    }
+    if (req.empty()) return;
+    if (req.size() > kMaxPayloadBytes) {
+        send_text(client_fd, 413, "Payload Too Large", "application/json",
+                  "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":65536}", config_.cors_origin);
+        return;
+    }
+
+    std::string head = (hdr_end != std::string::npos) ? req.substr(0, hdr_end) : req;
+    std::string body = (hdr_end != std::string::npos) ? req.substr(hdr_end + 4) : "";
+
+    size_t cl_pos = head.find("Content-Length:");
+    if (cl_pos == std::string::npos) cl_pos = head.find("content-length:");
+    if (cl_pos != std::string::npos) {
+        long cl_raw = std::atol(head.c_str() + cl_pos + 15);
+        if (cl_raw < 0 || static_cast<size_t>(cl_raw) > kMaxPayloadBytes) {
+            send_text(client_fd, 413, "Payload Too Large", "application/json",
+                      "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":65536}", config_.cors_origin);
+            return;
+        }
+        size_t cl = static_cast<size_t>(cl_raw);
+        while (body.size() < cl) {
+            ssize_t m = ::recv(client_fd, buf, sizeof(buf), 0);
+            if (m <= 0) break;
+            body.append(buf, static_cast<size_t>(m));
+            if (body.size() > kMaxPayloadBytes) {
+                send_text(client_fd, 413, "Payload Too Large", "application/json",
+                          "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"max_bytes\":65536}", config_.cors_origin);
+                return;
+            }
+        }
+    }
+
+    std::istringstream line_ss(head);
+    std::string method, raw_path;
+    line_ss >> method >> raw_path;
+
+    if (method != "GET" && method != "POST" && method != "OPTIONS") {
+        send_text(client_fd, 405, "Method Not Allowed", "application/json",
+                  "{\"ok\":false,\"code\":\"METHOD_NOT_ALLOWED\"}", config_.cors_origin);
+        return;
+    }
+
+    std::string path = raw_path;
+    std::string query;
+    if (size_t q = raw_path.find('?'); q != std::string::npos) {
+        path = raw_path.substr(0, q);
+        query = raw_path.substr(q + 1);
+    }
+
+    // Path traversal / malformed request guard (BUG-008)
+    if (path.empty() || path[0] != '/' || path.find("..") != std::string::npos || path.find('\\') != std::string::npos) {
+        send_text(client_fd, 400, "Bad Request", "application/json",
+                  "{\"ok\":false,\"code\":\"INVALID_PATH\"}", config_.cors_origin);
+        return;
+    }
+
+    if (method == "OPTIONS") {
+        send_text(client_fd, 204, "No Content", "text/plain", "", config_.cors_origin);
+        return;
+    }
+
+    // Viewer HTML & modular ES6 JS files
+    if (method == "GET" && (path == "/" || path == "/index.html")) {
+        std::string html;
+        if (read_file_str(config_.repo_root + "/engine/viewer/index.html", html)) {
+            send_text(client_fd, 200, "OK", "text/html; charset=utf-8", html, config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "text/plain", "viewer/index.html not found", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path == "/renderer.js") {
+        std::string js;
+        if (read_file_str(config_.repo_root + "/engine/viewer/renderer.js", js)) {
+            send_text(client_fd, 200, "OK", "application/javascript; charset=utf-8", js, config_.cors_origin);
+        } else {
+            send_text(client_fd, 404, "Not Found", "text/plain", "renderer.js not found", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path.rfind("/js/", 0) == 0) {
+        std::string fname = path.substr(4);
+        if (!is_safe_js_filename(fname)) {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"code\":\"INVALID_MODULE_NAME\"}", config_.cors_origin);
+            return;
+        }
+        std::string js;
+        if (read_file_str(config_.repo_root + "/engine/viewer/js/" + fname, js)) {
+            send_text(client_fd, 200, "OK", "application/javascript; charset=utf-8", js, config_.cors_origin);
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json",
+                      "{\"ok\":false,\"code\":\"MODULE_NOT_FOUND\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    // Procedural BMP textures
+    if (method == "GET" && path.rfind("/api/tex/", 0) == 0 && path.size() > 13 &&
+        path.substr(path.size() - 4) == ".bmp") {
+        std::string mat = path.substr(9, path.size() - 13);
+        std::vector<uint8_t> bmp;
+        if (TextureBaker::bake_bmp(mat, bmp)) {
+            send_http(client_fd, 200, "OK", "image/bmp", bmp.data(), bmp.size(), config_.cors_origin, "public, max-age=3600");
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json", "{\"error\":\"unknown_material\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    // BUG-004: Real embedded/external GLB PBR baseColor & emissive textures!
+    if (method == "GET" && (path.rfind("/api/glb-tex/", 0) == 0 || path.rfind("/api/glb-emissive/", 0) == 0)) {
+        const bool is_emissive = (path.rfind("/api/glb-emissive/", 0) == 0);
+        const std::string idx_str = path.substr(is_emissive ? 18 : 13);
+        int idx = -1;
+        try { idx = std::stoi(idx_str); } catch (...) { idx = -1; }
+        std::vector<uint8_t> bytes;
+        std::string mime;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            if (idx >= 0 && static_cast<size_t>(idx) < scene_.meshes.size()) {
+                const auto& pm = scene_.meshes[static_cast<size_t>(idx)].material;
+                if (is_emissive && pm.has_emissive_tex()) {
+                    bytes = pm.emissive_tex;
+                    mime = pm.emissive_mime.empty() ? "image/png" : pm.emissive_mime;
+                } else if (!is_emissive && pm.has_base_color_tex()) {
+                    bytes = pm.base_color_tex;
+                    mime = pm.base_color_mime.empty() ? "image/png" : pm.base_color_mime;
+                }
+            }
+        }
+        if (!bytes.empty()) {
+            send_http(client_fd, 200, "OK", mime, bytes.data(), bytes.size(), config_.cors_origin, "public, max-age=3600");
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json",
+                      "{\"ok\":false,\"code\":\"GLB_TEXTURE_NOT_FOUND\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path == "/api/scene") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = build_scene_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/audit") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = SceneAuditor::audit(scene_).to_json();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && (path == "/api/state" || path == "/api/sim/state")) {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = build_state_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    // Authoritative C++20 player input endpoint (BUG-001: NO client coordinate authority!)
+    if (method == "POST" && (path == "/api/sim/input" || path == "/api/input")) {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            apply_input_json_locked(body, path == "/api/input");
+            payload = build_state_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/sim/action") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = handle_action_json_locked(body);
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    // Synchronize gameplay economy/needs + bounded predicted player position for C++20 NPC awareness
+    if (method == "POST" && path == "/api/sync") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            const float px = extract_json_float(body, "x", player_.position.x);
+            const float py = extract_json_float(body, "y", player_.position.y);
+            const float pz = extract_json_float(body, "z", player_.position.z);
+            // Sanity-bounded validation (rejects out-of-world forged coordinates like 999)
+            if (px >= -19.5f && px <= 19.5f && pz >= -19.5f && pz <= 19.5f && py >= -0.2f && py <= 12.0f) {
+                player_.position = {px, py, pz};
+                player_.yaw = extract_json_float(body, "yaw", player_.yaw);
+                player_.pitch = clampf(extract_json_float(body, "pitch", player_.pitch), -1.42f, 1.42f);
+            }
+            const bool sprint = extract_json_bool(body, "sprint", false);
+            const bool resting = extract_json_bool(body, "resting", false);
+            const float dt = clampf(extract_json_float(body, "dt", 0.25f), 0.01f, 1.0f);
+            const int64_t bonus_kz = static_cast<int64_t>(extract_json_float(body, "bonus_kz", 0.0f));
+            CuandaGameplayState g{kwanza_balance_, wanted_level_, 0, {energy_, hunger_, hydration_, 100.0f, 100.0f}};
+            if (bonus_kz != 0) cuanda_rust_apply_transaction(&g, bonus_kz);
+            cuanda_rust_gameplay_tick(&g, dt, sprint ? 1u : 0u);
+            if (resting) g.needs.energy = std::min(100.0f, g.needs.energy + 6.5f * dt);
+            kwanza_balance_ = g.kwanza_balance;
+            energy_ = g.needs.energy;
+            hunger_ = g.needs.hunger;
+            hydration_ = g.needs.hydration;
+            payload = build_state_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/reset") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            handle_action_json_locked("{\"type\":\"reset_player\"}");
+            payload = build_state_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    // Engine AI / Developer Diagnostics API (/api/eai/*)
+    if (method == "GET" && path == "/api/eai/status") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = build_eai_status_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/eai/slots") {
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = build_eai_slots_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/eai/events") {
+        uint64_t since = 0;
+        if (size_t sp = query.find("since="); sp != std::string::npos) {
+            try { since = std::stoull(query.substr(sp + 6)); } catch (...) { since = 0; }
+        }
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            payload = bus_.history_to_json(since);
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    // Dev-tools gated endpoints (BUG-008)
+    if (method == "POST" && path == "/api/reload") {
+        if (!config_.dev_tools) {
+            send_text(client_fd, 403, "Forbidden", "application/json",
+                      "{\"ok\":false,\"code\":\"DEV_TOOLS_DISABLED\",\"hint\":\"Start server with --dev-tools\"}",
+                      config_.cors_origin);
+            return;
+        }
+        std::string payload;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            scene_ = WorldScene::build_phase0_test_grounds(config_.repo_root);
+            register_scene_slots_locked();
+            npcs_.init_test_grounds_npcs(scene_, &slots_);
+            bus_.emit("SCENE_RELOADED", sim_time_, "dev_tools", scene_.name, "{}");
+            payload = build_scene_json_locked();
+        }
+        send_text(client_fd, 200, "OK", "application/json", payload, config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/software.ppm") {
+        if (!config_.dev_tools) {
+            send_text(client_fd, 403, "Forbidden", "application/json",
+                      "{\"ok\":false,\"code\":\"DEV_TOOLS_DISABLED\",\"hint\":\"Start server with --dev-tools\"}",
+                      config_.cors_origin);
+            return;
+        }
+        std::ostringstream ppm;
+        {
+            std::lock_guard<std::mutex> lock(sim_mtx_);
+            SoftwareRasterizer rast(320, 180);
+            rast.render(scene_, player_);
+            ppm << "P6\n" << rast.width() << " " << rast.height() << "\n255\n";
+            const auto& rgb = rast.rgb_buffer();
+            ppm.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size()));
+        }
+        send_text(client_fd, 200, "OK", "image/x-portable-pixmap", ppm.str(), config_.cors_origin);
+        return;
+    }
+
+    send_text(client_fd, 404, "Not Found", "application/json",
+              "{\"ok\":false,\"code\":\"NOT_FOUND\"}", config_.cors_origin);
+}
+
+int EngineServer::run() {
+    ::signal(SIGPIPE, SIG_IGN);
+
+    int server_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (server_fd < 0) return 1;
+    int opt = 1;
+    ::setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(config_.port);
+    if (::inet_pton(AF_INET, config_.host.c_str(), &addr.sin_addr) <= 0) {
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    }
+    if (::bind(server_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        ::close(server_fd);
+        return 1;
+    }
+    if (::listen(server_fd, 64) < 0) {
+        ::close(server_fd);
+        return 1;
+    }
+
+    // Launch authoritative 60Hz C++20 simulation thread!
+    running_.store(true);
+    sim_thread_ = std::thread(&EngineServer::sim_loop, this);
+
+    AuditReport rep;
+    size_t npc_count = 0;
+    {
+        std::lock_guard<std::mutex> lock(sim_mtx_);
+        rep = SceneAuditor::audit(scene_);
+        npc_count = npcs_.agents().size();
+    }
+
+    std::cout << "[CUANDA][ENGINE] Cúanda Engine v0.4 (C++20 Authoritative 60Hz) em http://"
+              << config_.host << ":" << config_.port << "\n"
+              << "[CUANDA][ENGINE] Cena: " << scene_.name
+              << " | Entidades: " << rep.entity_count
+              << " | GLB: " << rep.glb_mesh_count
+              << " | NPCs: " << npc_count
+              << " | DevTools: " << (config_.dev_tools ? "ON" : "OFF")
+              << " | CORS: " << (config_.cors_origin.empty() ? "same-origin" : config_.cors_origin)
+              << " | Auditoria: " << (rep.passed() ? "APROVADA" : "COM ERROS")
+              << std::endl;
+
+    while (running_.load()) {
+        int client_fd = ::accept(server_fd, nullptr, nullptr);
+        if (client_fd < 0) continue;
+        handle_client(client_fd);
+        ::close(client_fd);
+    }
+
+    ::close(server_fd);
+    return 0;
+}
+
+} // namespace cuanda
