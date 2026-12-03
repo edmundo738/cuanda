@@ -495,9 +495,19 @@ export function selectVertsInSphere(mesh, center, radius) {
 }
 
 export function selectConnectedIsland(mesh, seedTri) {
+  const pos = mesh.positions;
   const idx = mesh.indices;
   const nT = idx.length / 3;
-  const nV = mesh.positions.length / 3;
+  const nV = pos.length / 3;
+  // Spatial weld map bridges UV-seam split vertices so entire 3D floating pieces select in 1 click!
+  const posKey = (v) => `${Math.round(pos[v*3]*1e4)}_${Math.round(pos[v*3+1]*1e4)}_${Math.round(pos[v*3+2]*1e4)}`;
+  const keyToVerts = new Map();
+  for (let v = 0; v < nV; v++) {
+    const k = posKey(v);
+    let arr = keyToVerts.get(k);
+    if (!arr) { arr = []; keyToVerts.set(k, arr); }
+    arr.push(v);
+  }
   const vToT = Array.from({ length: nV }, () => []);
   for (let t = 0; t < nT; t++) {
     vToT[idx[t*3]].push(t);
@@ -510,11 +520,15 @@ export function selectConnectedIsland(mesh, seedTri) {
   const vertSet = new Set();
   while (queue.length > 0) {
     const t = queue.pop();
-    const vs = [idx[t*3], idx[t*3+1], idx[t*3+2]];
-    for (const v of vs) {
+    for (let k = 0; k < 3; k++) {
+      const v = idx[t*3 + k];
       vertSet.add(v);
-      for (const nt of vToT[v]) {
-        if (!visitedT[nt]) { visitedT[nt] = 1; queue.push(nt); }
+      const siblings = keyToVerts.get(posKey(v)) || [v];
+      for (const sv of siblings) {
+        vertSet.add(sv);
+        for (const nt of vToT[sv]) {
+          if (!visitedT[nt]) { visitedT[nt] = 1; queue.push(nt); }
+        }
       }
     }
   }
