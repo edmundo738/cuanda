@@ -17,6 +17,12 @@ import {
   stepNpcsLocalPhysics,
   stepNpcsProceduralAnimation,
 } from '/js/npc_locomotion.js?v=4.1';
+import {
+  createCharacterAnimState,
+  stepRetargetedAnimation,
+  computeGroundedRigSkinMatrices,
+  evaluateSimpleRigFromPack,
+} from '/js/animation_runtime.js?v=4.2';
 
 (() => {
   'use strict';
@@ -108,14 +114,34 @@ import {
     shadowMap: gl.getUniformLocation(skinMainProg, 'u_shadow_map'),
   };
 
-  // Hardware-skinned rigged GLB characters (mapped by NPC id: 2 = Ana)
+  // Hardware-skinned rigged GLB characters (mapped by NPC id: 2 = Ana) + Real CC0 Retargeted Animation Packs
   const riggedNpcModels = {};
+  let anaAnimPack = null;
+  let simpleAnimPack = null;
   loadRiggedGLB(gl, '/api/studio/model/ana_rigged.glb?v=3.8')
     .then((model) => {
       riggedNpcModels[2] = model;
       console.log(`[CUANDA] Rigged GLB loaded for Ana: ${model.vertCount} verts, ${model.indexCount / 3} tris, ${model.joints.length} bones`);
     })
     .catch((err) => console.warn('[CUANDA] Fallback procedural rig for Ana:', err.message));
+  fetch('/api/anim-pack/ana_animations.json?v=4.2')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((pack) => {
+      if (pack && pack.clips) {
+        anaAnimPack = pack;
+        console.log(`[CUANDA] Loaded retargeted animation pack for Ana: ${Object.keys(pack.clips).length} real CC0 clips`);
+      }
+    })
+    .catch(() => {});
+  fetch('/api/anim-pack/simple_rig_animations.json?v=4.2')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((pack) => {
+      if (pack && pack.clips) {
+        simpleAnimPack = pack;
+        console.log(`[CUANDA] Loaded retargeted animation pack for Mateus/Kito: ${Object.keys(pack.clips).length} real CC0 clips`);
+      }
+    })
+    .catch(() => {});
 
   // ---------- 2048x2048 Depth Shadow Map ----------
   const SHADOW_RES = 2048;
@@ -736,12 +762,22 @@ import {
         const carrier = npcs.find((n) => n.actor_id === e.carrier_actor_id);
         if (carrier) {
           const sinY = Math.sin(carrier.yaw), cosY = Math.cos(carrier.yaw);
-          const fwdX = sinY, fwdZ = -cosY;
-          const rgtX = cosY, rgtZ = sinY;
-          const handY = carrier.seated ? 0.72 : (0.94 + Math.cos((carrier.walkPhase || 0) * 2) * 0.015);
-          const tx = carrier.x + rgtX * 0.28 + fwdX * 0.34;
-          const ty = carrier.y + handY;
-          const tz = carrier.z + rgtZ * 0.28 + fwdZ * 0.34;
+          let tx, ty, tz;
+          // Use true right-hand bone socket (bone 12 = rHand) when rigged character world matrices are available!
+          if (carrier.rigWorldMats && carrier.rigWorldMats[12]) {
+            const hm = carrier.rigWorldMats[12];
+            const lx = hm[12], ly = hm[13], lz = hm[14];
+            tx = carrier.x + lx * cosY - lz * sinY;
+            ty = carrier.y + ly;
+            tz = carrier.z + lx * sinY + lz * cosY;
+          } else {
+            const fwdX = sinY, fwdZ = -cosY;
+            const rgtX = cosY, rgtZ = sinY;
+            const handY = carrier.seated ? 0.72 : (0.94 + Math.cos((carrier.walkPhase || 0) * 2) * 0.015);
+            tx = carrier.x + rgtX * 0.28 + fwdX * 0.34;
+            ty = carrier.y + handY;
+            tz = carrier.z + rgtZ * 0.28 + fwdZ * 0.34;
+          }
           e.pos[0] += (tx - e.pos[0]) * propAlpha;
           e.pos[1] += (ty - e.pos[1]) * propAlpha;
           e.pos[2] += (tz - e.pos[2]) * propAlpha;
@@ -934,8 +970,10 @@ import {
 
   function updateNpcSkin(npc, dt = 0.016) {
     if (!npc.loco) npc.loco = createLocomotionController(npc.id * 1.9);
+    if (!npc.animState) npc.animState = createCharacterAnimState();
     const sitting = Boolean(npc.seated && !npc.lying);
     const lying = Boolean(npc.lying);
+    const postureExiting = (npc.postureExitTimer || 0) > 0;
     const holding = Boolean(npc.heldEntityId);
     const interacting = (npc.reachTimer || 0) > 0.05;
     const talking = (npc.state === 'socializing' || npc.state === 'react_player');
@@ -945,6 +983,32 @@ import {
     // 1. Hardware-skinned 19-bone GLB character path (e.g. Ana — ana_rigged.glb)
     const rigModel = riggedNpcModels[npc.id];
     if (rigModel) {
+      if (anaAnimPack) {
+        // Real CC0 Retargeted Clips (Idle -> Walk -> Jog -> Run -> Stop + Postures + Layers)
+        // + Per-Foot Ground Probing + World-Space Foot Locking + Two-Bone Leg IK + Pelvis Compensation!
+        const sample = stepRetargetedAnimation(npc.animState, anaAnimPack, {
+          speed: npc.loco.smoothSpeed || npc.localSpeed || 0,
+          sitting,
+          lying,
+          postureExiting,
+          greeting,
+          carrying: holding,
+          interacting,
+          lookYaw: npc.loco.lookYaw || 0,
+          lookPitch: npc.loco.lookPitch || 0,
+          turnLean: npc.loco.turnLean || 0,
+        }, dt);
+        const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, npc.animState, {
+          x: npc.x, y: npc.y, z: npc.z, yaw: npc.yaw,
+          dt, sceneData, sitting, lying,
+          enableIK: !sitting && !lying && !postureExiting,
+        });
+        npc.rigSkinFlat = res.skinFlat;
+        npc.rigWorldMats = res.world; // Fixed: property name is res.world
+        return;
+      }
+
+      // Safe fallback while animation pack is loading
       const target = evaluateNaturalTargetPose({
         loco: npc.loco,
         sitting,
@@ -962,19 +1026,27 @@ import {
       }
       const res = computeRigSkinMatrices(rigModel.joints, npc.rigPose);
       npc.rigSkinFlat = res.skinFlat;
-      npc.rigWorldMats = res.worldMats;
+      npc.rigWorldMats = res.world; // Fixed: property name is res.world
       return;
     }
 
-    // 2. Unified AAA biomechanical locomotion for procedural single-mesh NPCs (Mateus, Kito)
+    // 2. Existing procedural single-mesh NPCs (Mateus, Kito — 12-bone rig driven by real retargeted clips!)
     const inst = ensureNpcSkinInstance(npc);
-    const targetPose = evaluateSimpleRigPose(npc.loco, {
-      sitting,
-      lying,
-      greeting,
-      carrying: holding,
-      interacting,
-    });
+    const targetPose = simpleAnimPack
+      ? evaluateSimpleRigFromPack(npc.animState, simpleAnimPack, npc.loco, {
+          sitting,
+          lying,
+          greeting,
+          carrying: holding,
+          interacting,
+        }, dt)
+      : evaluateSimpleRigPose(npc.loco, {
+          sitting,
+          lying,
+          greeting,
+          carrying: holding,
+          interacting,
+        });
     if (!npc.simplePose) {
       npc.simplePose = { ...targetPose };
     } else {

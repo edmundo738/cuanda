@@ -1,0 +1,719 @@
+// Cúanda Engine — Real Retargeted Animation Runtime + Ground Probing + World-Space Foot Locking
+//                 + Two-Bone Analytical Leg IK + Pelvis Compensation
+// Drives existing Cúanda characters (Ana 19-bone GLB + Mateus/Kito 12-bone procedural mesh)
+// using real CC0 retargeted animations (Quaternius UAL + KayKit Rig_Medium) without replacing rigs.
+
+import { mat4, entityAABB, rampHeightAt } from './math.js?v=4.0';
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const smoothstep = (e0, e1, x) => {
+  const t = clamp((x - e0) / (e1 - e0), 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+// ---------------------------------------------------------------------------
+// Fast Quaternion Math (allocated lightly for 60-144 FPS runtime)
+// ---------------------------------------------------------------------------
+function qNorm(q) {
+  const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
+}
+function qMul(a, b) {
+  return [
+    a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1],
+    a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0],
+    a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3],
+    a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2],
+  ];
+}
+function qSlerp(a, b, t) {
+  let bx = b[0], by = b[1], bz = b[2], bw = b[3];
+  let dot = a[0]*bx + a[1]*by + a[2]*bz + a[3]*bw;
+  if (dot < 0) { dot = -dot; bx = -bx; by = -by; bz = -bz; bw = -bw; }
+  if (dot > 0.999) {
+    return qNorm([
+      a[0] + (bx - a[0]) * t,
+      a[1] + (by - a[1]) * t,
+      a[2] + (bz - a[2]) * t,
+      a[3] + (bw - a[3]) * t,
+    ]);
+  }
+  const theta = Math.acos(clamp(dot, -1, 1));
+  const sinT = Math.sin(theta);
+  const w0 = Math.sin((1 - t) * theta) / sinT;
+  const w1 = Math.sin(t * theta) / sinT;
+  return [a[0]*w0 + bx*w1, a[1]*w0 + by*w1, a[2]*w0 + bz*w1, a[3]*w0 + bw*w1];
+}
+function qAxisAngle(ax, ay, az, rad) {
+  const half = rad * 0.5;
+  const s = Math.sin(half);
+  const l = Math.hypot(ax, ay, az) || 1;
+  return [(ax / l) * s, (ay / l) * s, (az / l) * s, Math.cos(half)];
+}
+function qRotateVec(q, v) {
+  const [qx, qy, qz, qw] = q;
+  const [vx, vy, vz] = v;
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  return [
+    vx + qw * tx + (qy * tz - qz * ty),
+    vy + qw * ty + (qz * tx - qx * tz),
+    vz + qw * tz + (qx * ty - qy * tx),
+  ];
+}
+function qFromTo(u, v) {
+  const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+  const vl = Math.hypot(v[0], v[1], v[2]) || 1;
+  const ux = u[0]/ul, uy = u[1]/ul, uz = u[2]/ul;
+  const vx = v[0]/vl, vy = v[1]/vl, vz = v[2]/vl;
+  const dot = clamp(ux*vx + uy*vy + uz*vz, -1, 1);
+  if (dot > 0.99995) return [0, 0, 0, 1];
+  if (dot < -0.99995) {
+    // 180 deg around orthogonal axis
+    let ax = Math.abs(ux) < 0.8 ? 1 : 0;
+    let ay = Math.abs(ux) < 0.8 ? 0 : 1;
+    let az = 0;
+    const cx = uy*az - uz*ay, cy = uz*ax - ux*az, cz = ux*ay - uy*ax;
+    const cl = Math.hypot(cx, cy, cz) || 1;
+    return [cx/cl, cy/cl, cz/cl, 0];
+  }
+  const cx = uy*vz - uz*vy;
+  const cy = uz*vx - ux*vz;
+  const cz = ux*vy - uy*vx;
+  return qNorm([cx, cy, cz, 1 + dot]);
+}
+function mat4FromPosQuat(pos, q) {
+  const [x, y, z, w] = q;
+  const xx = x*x, yy = y*y, zz = z*z;
+  const xy = x*y, xz = x*z, yz = y*z;
+  const wx = w*x, wy = w*y, wz = w*z;
+  const m = new Float32Array(16);
+  m[0]  = 1 - 2*(yy + zz); m[1]  = 2*(xy + wz);     m[2]  = 2*(xz - wy);     m[3]  = 0;
+  m[4]  = 2*(xy - wz);     m[5]  = 1 - 2*(xx + zz); m[6]  = 2*(yz + wx);     m[7]  = 0;
+  m[8]  = 2*(xz + wy);     m[9]  = 2*(yz - wx);     m[10] = 1 - 2*(xx + yy); m[11] = 0;
+  m[12] = pos[0];          m[13] = pos[1];          m[14] = pos[2];          m[15] = 1;
+  return m;
+}
+
+// ---------------------------------------------------------------------------
+// Clip Sampler (samples 19-bone local quaternions, pelvis delta & foot contacts)
+// ---------------------------------------------------------------------------
+export function sampleRetargetedClip(clip, normalizedPhase) {
+  const frames = clip.frames;
+  const N = frames.length;
+  if (N === 0) return null;
+  let u = normalizedPhase;
+  if (clip.loop) {
+    u = ((u % 1) + 1) % 1;
+  } else {
+    u = clamp(u, 0, 1);
+  }
+  const fFloat = clip.loop ? u * N : u * (N - 1);
+  const f0 = Math.floor(fFloat) % N;
+  const f1 = clip.loop ? (f0 + 1) % N : Math.min(N - 1, f0 + 1);
+  const frac = fFloat - Math.floor(fFloat);
+
+  const a = frames[f0], b = frames[f1];
+  const pelvis = [
+    a.p[0] + (b.p[0] - a.p[0]) * frac,
+    a.p[1] + (b.p[1] - a.p[1]) * frac,
+    a.p[2] + (b.p[2] - a.p[2]) * frac,
+  ];
+  const quats = new Array(19);
+  for (let i = 0; i < 19; i++) {
+    const o = i * 4;
+    quats[i] = qSlerp(
+      [a.q[o], a.q[o+1], a.q[o+2], a.q[o+3]],
+      [b.q[o], b.q[o+1], b.q[o+2], b.q[o+3]],
+      frac
+    );
+  }
+  const contactL = a.c[0] + (b.c[0] - a.c[0]) * frac;
+  const contactR = a.c[1] + (b.c[1] - a.c[1]) * frac;
+  return { pelvis, quats, contactL, contactR };
+}
+
+function blendSamples(sA, sB, w) {
+  if (w <= 0.001) return sA;
+  if (w >= 0.999) return sB;
+  const quats = new Array(19);
+  for (let i = 0; i < 19; i++) quats[i] = qSlerp(sA.quats[i], sB.quats[i], w);
+  return {
+    pelvis: [
+      sA.pelvis[0] + (sB.pelvis[0] - sA.pelvis[0]) * w,
+      sA.pelvis[1] + (sB.pelvis[1] - sA.pelvis[1]) * w,
+      sA.pelvis[2] + (sB.pelvis[2] - sA.pelvis[2]) * w,
+    ],
+    quats,
+    contactL: sA.contactL + (sB.contactL - sA.contactL) * w,
+    contactR: sA.contactR + (sB.contactR - sA.contactR) * w,
+  };
+}
+
+// Mask-blend only upper body or right arm (for walking while waving / carrying / interacting!)
+function overlayBones(base, overlay, boneIndices, weight) {
+  if (!overlay || weight <= 0.001) return base;
+  const quats = base.quats.slice();
+  for (const idx of boneIndices) {
+    quats[idx] = qSlerp(base.quats[idx], overlay.quats[idx], weight);
+  }
+  return { ...base, quats };
+}
+
+const UPPER_BODY_BONES = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+const RIGHT_ARM_BONES = [9, 10, 11, 12];
+
+// ---------------------------------------------------------------------------
+// Per-Character Real Animation State Machine + Velocity Blend Tree + Foot Lock State
+// ---------------------------------------------------------------------------
+export function createCharacterAnimState() {
+  return {
+    locoPhase: 0,      // Normalized [0..1) phase shared across Walk / Jog / Run for phase-locked blending!
+    idleTime: 0,
+    postureMode: 'standing', // 'standing' | 'sit_enter' | 'sit_idle' | 'sit_exit' | 'lie_down' | 'lie_idle' | 'lie_exit'
+    postureTime: 0,
+    overlayTime: 0,
+    prevSample: null,  // Smoothed 19-bone pose for cross-fade continuity
+    // Foot Locking & Pelvis Compensation state
+    pelvisCompY: 0,
+    footLockL: { locked: false, wx: 0, wy: 0, wz: 0, weight: 0 },
+    footLockR: { locked: false, wx: 0, wy: 0, wz: 0, weight: 0 },
+    activeClipName: 'idle',
+    lastIkDiag: null,
+  };
+}
+
+/**
+ * Steps the real retargeted animation blend tree (Idle -> Walk -> Jog -> Run -> Stop + Postures + Layers).
+ */
+export function stepRetargetedAnimation(animState, pack, ctx, dt) {
+  const safeDt = clamp(dt || (1 / 60), 0.001, 0.05);
+  const clips = pack.clips;
+  animState.idleTime += safeDt;
+  animState.overlayTime += safeDt;
+
+  const speed = Math.max(0, ctx.speed || 0);
+  const sitting = Boolean(ctx.sitting);
+  const lying = Boolean(ctx.lying);
+  const postureExiting = Boolean(ctx.postureExiting);
+  const wasSitting = animState.postureMode.startsWith('sit');
+  const wasLying = animState.postureMode.startsWith('lie');
+
+  // 1. Posture state transitions (Sit Down -> Sit Idle -> Stand Up; Lie Down -> Lie Idle -> Get Up)
+  if (sitting) {
+    if (!wasSitting || animState.postureMode === 'sit_exit') {
+      animState.postureMode = 'sit_enter';
+      animState.postureTime = 0;
+    } else if (animState.postureMode === 'sit_enter') {
+      animState.postureTime += safeDt;
+      if (animState.postureTime >= (clips.sit_enter?.duration || 1.2)) {
+        animState.postureMode = 'sit_idle';
+        animState.postureTime = 0;
+      }
+    } else {
+      animState.postureTime += safeDt;
+    }
+  } else if (lying) {
+    if (!wasLying || animState.postureMode === 'lie_exit') {
+      animState.postureMode = 'lie_down';
+      animState.postureTime = 0;
+    } else if (animState.postureMode === 'lie_down') {
+      animState.postureTime += safeDt;
+      if (animState.postureTime >= (clips.lie_down?.duration || 2.5)) {
+        animState.postureMode = 'lie_idle';
+        animState.postureTime = 0;
+      }
+    } else {
+      animState.postureTime += safeDt;
+    }
+  } else if (postureExiting || (wasSitting && animState.postureMode !== 'sit_exit') || (wasLying && animState.postureMode !== 'lie_exit')) {
+    if (wasSitting && animState.postureMode !== 'sit_exit') {
+      animState.postureMode = 'sit_exit';
+      animState.postureTime = 0;
+    } else if (wasLying && animState.postureMode !== 'lie_exit') {
+      animState.postureMode = 'lie_exit';
+      animState.postureTime = 0;
+    } else {
+      animState.postureTime += safeDt;
+      const dur = animState.postureMode === 'sit_exit'
+        ? (clips.sit_exit?.duration || 0.85)
+        : (clips.lie_exit?.duration || 1.1);
+      if (animState.postureTime >= dur && !postureExiting) {
+        animState.postureMode = 'standing';
+        animState.postureTime = 0;
+      }
+    }
+  } else {
+    animState.postureMode = 'standing';
+  }
+
+  // 2. Sample Base Layer (Posture OR Velocity-Driven Locomotion Blend Tree!)
+  let sample = null;
+  if (animState.postureMode !== 'standing' && clips[animState.postureMode]) {
+    const clip = clips[animState.postureMode];
+    const u = clip.loop
+      ? (animState.postureTime / clip.duration) % 1
+      : clamp(animState.postureTime / clip.duration, 0, 1);
+    sample = sampleRetargetedClip(clip, u);
+    animState.activeClipName = animState.postureMode;
+  } else if (ctx.overrideClip && clips[ctx.overrideClip]) {
+    // Explicit clip playback (e.g. jump_start, jump_loop, jump_land, hit, death, crouch_walk)
+    const clip = clips[ctx.overrideClip];
+    const u = ctx.overridePhase != null ? ctx.overridePhase : ((animState.idleTime / clip.duration) % 1);
+    sample = sampleRetargetedClip(clip, u);
+    animState.activeClipName = ctx.overrideClip;
+  } else {
+    // === Velocity-Driven Locomotion Blend Tree: Idle -> Walk -> Jog -> Run -> Stop ===
+    const idleClip = clips.idle;
+    const walkClip = clips.walk;
+    const jogClip  = clips.jog;
+    const runClip  = clips.run;
+
+    // Reference speeds calibrated to Ana's leg length (legLen = 0.4616 m):
+    // Walk ~ 1.45 m/s, Jog ~ 2.35 m/s, Run ~ 3.35 m/s
+    const WALK_REF = 1.45;
+    const JOG_REF  = 2.35;
+    const RUN_REF  = 3.35;
+
+    const idleSample = sampleRetargetedClip(idleClip, (animState.idleTime / idleClip.duration) % 1);
+
+    if (speed < 0.06) {
+      sample = idleSample;
+      animState.activeClipName = 'idle';
+    } else {
+      // Phase-synchronized cycle frequency matched smoothly to current ground speed!
+      let cycleDur = walkClip.duration;
+      if (speed > WALK_REF) {
+        const tWJ = clamp((speed - WALK_REF) / (JOG_REF - WALK_REF), 0, 1);
+        const tJR = clamp((speed - JOG_REF) / (RUN_REF - JOG_REF), 0, 1);
+        cycleDur = walkClip.duration * (1 - tWJ) + jogClip.duration * tWJ;
+        if (speed > JOG_REF) cycleDur = jogClip.duration * (1 - tJR) + runClip.duration * tJR;
+      }
+      // Scale stride rate proportionally to speed (clamped so very slow starts don't freeze and sprints stay crisp)
+      const speedRef = speed < WALK_REF ? WALK_REF : (speed < JOG_REF ? JOG_REF : RUN_REF);
+      const rateScale = clamp(speed / Math.max(0.5, speedRef), 0.45, 1.35);
+      animState.locoPhase = (animState.locoPhase + (safeDt * rateScale) / Math.max(0.25, cycleDur)) % 1;
+
+      const walkS = sampleRetargetedClip(walkClip, animState.locoPhase);
+      if (speed <= 0.45) {
+        const wWalk = smoothstep(0.06, 0.45, speed);
+        sample = blendSamples(idleSample, walkS, wWalk);
+        animState.activeClipName = wWalk > 0.5 ? 'walk' : 'idle->walk';
+      } else if (speed <= WALK_REF + 0.20) {
+        sample = walkS;
+        animState.activeClipName = 'walk';
+      } else if (speed <= JOG_REF + 0.15) {
+        const wJog = smoothstep(WALK_REF + 0.10, JOG_REF, speed);
+        const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
+        sample = blendSamples(walkS, jogS, wJog);
+        animState.activeClipName = wJog > 0.55 ? 'jog' : 'walk->jog';
+      } else {
+        const wRun = smoothstep(JOG_REF + 0.05, RUN_REF, speed);
+        const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
+        const runS = sampleRetargetedClip(runClip, animState.locoPhase);
+        sample = blendSamples(jogS, runS, wRun);
+        animState.activeClipName = wRun > 0.55 ? 'run' : 'jog->run';
+      }
+    }
+  }
+
+  // 3. Upper-Body Layered Animations (Wave while walking, Carry prop, Interact!)
+  if (ctx.interacting && clips.interact) {
+    const intS = sampleRetargetedClip(clips.interact, (animState.overlayTime / clips.interact.duration) % 1);
+    sample = overlayBones(sample, intS, RIGHT_ARM_BONES, 0.85);
+  } else if (ctx.carrying && clips.carry_hold) {
+    const holdS = sampleRetargetedClip(clips.carry_hold, (animState.overlayTime / clips.carry_hold.duration) % 1);
+    sample = overlayBones(sample, holdS, RIGHT_ARM_BONES, 0.88);
+  } else if (ctx.greeting && clips.wave) {
+    const waveS = sampleRetargetedClip(clips.wave, (animState.overlayTime / clips.wave.duration) % 1);
+    sample = overlayBones(sample, waveS, UPPER_BODY_BONES, 0.78);
+  }
+
+  // 4. Additive Look-At Gaze & Turn Banking (blended cleanly onto head/neck/pelvis)
+  if (ctx.lookYaw || ctx.lookPitch) {
+    const qHead = qMul(
+      qAxisAngle(0, 1, 0, clamp(ctx.lookYaw || 0, -0.75, 0.75) * 0.60),
+      qAxisAngle(1, 0, 0, clamp(ctx.lookPitch || 0, -0.35, 0.35) * 0.60)
+    );
+    const qNeck = qMul(
+      qAxisAngle(0, 1, 0, clamp(ctx.lookYaw || 0, -0.75, 0.75) * 0.35),
+      qAxisAngle(1, 0, 0, clamp(ctx.lookPitch || 0, -0.35, 0.35) * 0.35)
+    );
+    sample.quats[3] = qNorm(qMul(sample.quats[3], qNeck));
+    sample.quats[4] = qNorm(qMul(sample.quats[4], qHead));
+  }
+  if (ctx.turnLean && animState.postureMode === 'standing') {
+    const qBank = qAxisAngle(0, 0, 1, clamp(ctx.turnLean, -0.18, 0.18));
+    sample.quats[1] = qNorm(qMul(sample.quats[1], qBank));
+  }
+
+  // 5. Cross-fade smoothing across clip/state switches (eliminates any pose snap!)
+  if (!animState.prevSample) {
+    animState.prevSample = sample;
+  } else {
+    const alpha = 1 - Math.exp(-14.0 * safeDt);
+    animState.prevSample = blendSamples(animState.prevSample, sample, alpha);
+  }
+  return animState.prevSample;
+}
+
+// ---------------------------------------------------------------------------
+// Ground Probing per Foot (Flats, Ramps, Sidewalks, Stairs!)
+// ---------------------------------------------------------------------------
+export function probeGroundAt(sceneData, wx, wz, refY = 0) {
+  let bestY = 0;
+  let nx = 0, ny = 1, nz = 0;
+  if (!sceneData || !Array.isArray(sceneData.entities)) {
+    return { y: 0, nx: 0, ny: 1, nz: 0 };
+  }
+  const pad = 0.06;
+  for (const e of sceneData.entities) {
+    const b = entityAABB(e);
+    if (wx < b[0] - pad || wx > b[3] + pad || wz < b[2] - pad || wz > b[5] + pad) continue;
+    if (e.kind === 4 || e.kind === 'ramp' || e.tag === 'ramp') {
+      const ry = rampHeightAt(e, wx, wz);
+      if (ry > bestY && ry <= refY + 0.65) {
+        bestY = ry;
+        // Finite-difference surface normal for ramp ankle alignment!
+        const eps = 0.08;
+        const dhdx = (rampHeightAt(e, wx + eps, wz) - rampHeightAt(e, wx - eps, wz)) / (2 * eps);
+        const dhdz = (rampHeightAt(e, wx, wz + eps) - rampHeightAt(e, wx, wz - eps)) / (2 * eps);
+        const l = Math.hypot(-dhdx, 1, -dhdz) || 1;
+        nx = -dhdx / l; ny = 1 / l; nz = -dhdz / l;
+      }
+    } else if (e.solid && (e.tag === 'sidewalk' || e.tag === 'road' ||
+                           e.tag === 'stairs' || e.tag === 'stairs_top' || e.tag === 'climb_pad')) {
+      if (b[4] <= refY + 0.55 && b[4] > bestY) {
+        bestY = b[4];
+        nx = 0; ny = 1; nz = 0;
+      }
+    }
+  }
+  return { y: bestY, nx, ny, nz };
+}
+
+// ---------------------------------------------------------------------------
+// Two-Bone Analytical Leg IK (Law of Cosines) + World-Space Foot Locking + Pelvis Compensation
+// ---------------------------------------------------------------------------
+function solveTwoBoneLegIK(wPos, wRot, hipIdx, kneeIdx, ankleIdx, targetAnkleLocal, poleForwardLocal) {
+  const H = wPos[hipIdx];
+  const K = wPos[kneeIdx];
+  const A = wPos[ankleIdx];
+
+  const aVec = [K[0] - H[0], K[1] - H[1], K[2] - H[2]];
+  const bVec = [A[0] - K[0], A[1] - K[1], A[2] - K[2]];
+  const aLen = Math.hypot(aVec[0], aVec[1], aVec[2]) || 0.21;
+  const bLen = Math.hypot(bVec[0], bVec[1], bVec[2]) || 0.25;
+
+  const toT = [targetAnkleLocal[0] - H[0], targetAnkleLocal[1] - H[1], targetAnkleLocal[2] - H[2]];
+  const rawDist = Math.hypot(toT[0], toT[1], toT[2]) || 1e-4;
+  const minDist = Math.abs(aLen - bLen) + 0.025;
+  const maxDist = (aLen + bLen) * 0.992;
+  const cLen = clamp(rawDist, minDist, maxDist);
+
+  const dir = [toT[0] / rawDist, toT[1] / rawDist, toT[2] / rawDist];
+  const clampedTarget = [H[0] + dir[0] * cLen, H[1] + dir[1] * cLen, H[2] + dir[2] * cLen];
+
+  // Law of Cosines: angle at hip between thigh and H->Target line
+  const cosHip = clamp((aLen * aLen + cLen * cLen - bLen * bLen) / (2 * aLen * cLen), -1, 1);
+  const sinHip = Math.sqrt(Math.max(0, 1 - cosHip * cosHip));
+
+  // Build orthogonal bend plane using anterior pole vector (knees ALWAYS bend forward toward -Z!)
+  const dotP = poleForwardLocal[0]*dir[0] + poleForwardLocal[1]*dir[1] + poleForwardLocal[2]*dir[2];
+  let bendX = poleForwardLocal[0] - dir[0] * dotP;
+  let bendY = poleForwardLocal[1] - dir[1] * dotP;
+  let bendZ = poleForwardLocal[2] - dir[2] * dotP;
+  let bendL = Math.hypot(bendX, bendY, bendZ);
+  if (bendL < 1e-4) { bendX = 0; bendY = 0; bendZ = -1; bendL = 1; }
+  bendX /= bendL; bendY /= bendL; bendZ /= bendL;
+
+  const newKnee = [
+    H[0] + (dir[0] * cosHip + bendX * sinHip) * aLen,
+    H[1] + (dir[1] * cosHip + bendY * sinHip) * aLen,
+    H[2] + (dir[2] * cosHip + bendZ * sinHip) * aLen,
+  ];
+
+  const newThighDir = [newKnee[0] - H[0], newKnee[1] - H[1], newKnee[2] - H[2]];
+  const dqThigh = qFromTo(aVec, newThighDir);
+  wRot[hipIdx] = qNorm(qMul(dqThigh, wRot[hipIdx]));
+  wPos[kneeIdx] = newKnee;
+
+  // Apply thigh delta to shin orientation first, then rotate shin cleanly to exact target ankle!
+  const rotBVec = qRotateVec(dqThigh, bVec);
+  const newShinDir = [clampedTarget[0] - newKnee[0], clampedTarget[1] - newKnee[1], clampedTarget[2] - newKnee[2]];
+  const dqShin = qFromTo(rotBVec, newShinDir);
+  wRot[kneeIdx] = qNorm(qMul(dqShin, qMul(dqThigh, wRot[kneeIdx])));
+  wPos[ankleIdx] = clampedTarget;
+
+  // Update foot rotation conservatively so sole tracks shin without twisting
+  wRot[ankleIdx] = qNorm(qMul(dqShin, qMul(dqThigh, wRot[ankleIdx])));
+}
+
+/**
+ * Evaluates full 19-bone FK + Ground Probing + Foot Locking + Pelvis Compensation + Two-Bone Leg IK!
+ * Returns { world: Float32Array[19], skinFlat: Float32Array(19*16), diag }.
+ */
+export function computeGroundedRigSkinMatrices(joints, parents, sample, animState, worldCtx = {}) {
+  const enableIK = worldCtx.enableIK !== false && !worldCtx.sitting && !worldCtx.lying && !worldCtx.airborne;
+  const npcX = worldCtx.x || 0;
+  const npcY = worldCtx.y || 0;
+  const npcZ = worldCtx.z || 0;
+  const yaw  = worldCtx.yaw || 0;
+  const dt   = clamp(worldCtx.dt || (1 / 60), 0.001, 0.05);
+  const sceneData = worldCtx.sceneData || null;
+
+  // Character-local <-> World transform (matches renderer.js rotateY(-yaw): local -Z is forward (sin(yaw), 0, -cos(yaw)))
+  const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+  const localToWorld = (p) => [
+    npcX + p[0] * cosY - p[2] * sinY,
+    npcY + p[1],
+    npcZ + p[0] * sinY + p[2] * cosY,
+  ];
+  const worldToLocal = (w) => {
+    const dx = w[0] - npcX, dy = w[1] - npcY, dz = w[2] - npcZ;
+    return [
+      dx * cosY + dz * sinY,
+      dy,
+      -dx * sinY + dz * cosY,
+    ];
+  };
+
+  // Pass 1: Pure FK from retargeted local quaternions + pelvis delta
+  function runFK(pelvisOffsetY) {
+    const wPos = new Array(19);
+    const wRot = new Array(19);
+    wPos[0] = [
+      joints[0][0] + sample.pelvis[0],
+      joints[0][1] + sample.pelvis[1] + pelvisOffsetY,
+      joints[0][2] + sample.pelvis[2],
+    ];
+    wRot[0] = sample.quats[0];
+    for (let b = 1; b < 19; b++) {
+      const p = parents[b];
+      const rel = [
+        joints[b][0] - joints[p][0],
+        joints[b][1] - joints[p][1],
+        joints[b][2] - joints[p][2],
+      ];
+      const r = qRotateVec(wRot[p], rel);
+      wPos[b] = [wPos[p][0] + r[0], wPos[p][1] + r[1], wPos[p][2] + r[2]];
+      wRot[b] = qNorm(qMul(wRot[p], sample.quats[b]));
+    }
+    return { wPos, wRot };
+  }
+
+  let fk = runFK(0);
+  const ankleRestY = joints[15][1]; // ~0.0848m sole-to-ankle height
+  const thighLen = Math.hypot(joints[14][0]-joints[13][0], joints[14][1]-joints[13][1], joints[14][2]-joints[13][2]);
+  const shinLen  = Math.hypot(joints[15][0]-joints[14][0], joints[15][1]-joints[14][1], joints[15][2]-joints[14][2]);
+  const maxReach = (thighLen + shinLen) * 0.985;
+
+  let diag = { ikActive: false, pelvisCompY: 0, lGroundY: npcY, rGroundY: npcY, lLocked: false, rLocked: false };
+
+  if (enableIK && animState) {
+    // Pass 2: Ground Probing independently under Left Foot (15) and Right Foot (18)
+    const lFkWorld = localToWorld(fk.wPos[15]);
+    const rFkWorld = localToWorld(fk.wPos[18]);
+    const probeL = probeGroundAt(sceneData, lFkWorld[0], lFkWorld[2], npcY);
+    const probeR = probeGroundAt(sceneData, rFkWorld[0], rFkWorld[2], npcY);
+
+    // Compute world-space Foot Locking targets for stance feet!
+    const updateFootLock = (lock, fkWorld, probe, contactW, hipWorld) => {
+      const wantLock = contactW >= 0.55;
+      if (wantLock) {
+        const driftFromFk = lock.locked ? Math.hypot(lock.wx - fkWorld[0], lock.wz - fkWorld[2]) : 0;
+        // Re-anchor cleanly if entering stance OR if FK diverged beyond anatomical step slack (e.g. abrupt stop/turn)
+        if (!lock.locked || driftFromFk > 0.42) {
+          lock.locked = true;
+          lock.wx = fkWorld[0];
+          lock.wz = fkWorld[2];
+        }
+        // Re-probe ground directly under locked world XZ so foot tracks slopes/steps cleanly!
+        const pLock = probeGroundAt(sceneData, lock.wx, lock.wz, npcY);
+        lock.wy = pLock.y + ankleRestY;
+
+        // Release/drag lock slightly if character walked beyond anatomical leg reach!
+        const horizToHip = Math.hypot(lock.wx - hipWorld[0], lock.wz - hipWorld[2]);
+        const maxHoriz = maxReach * 0.85;
+        if (horizToHip > maxHoriz) {
+          const s = maxHoriz / horizToHip;
+          lock.wx = hipWorld[0] + (lock.wx - hipWorld[0]) * s;
+          lock.wz = hipWorld[2] + (lock.wz - hipWorld[2]) * s;
+          lock.wy = probeGroundAt(sceneData, lock.wx, lock.wz, npcY).y + ankleRestY;
+        }
+        lock.weight = Math.min(1, lock.weight + dt * 18.0);
+      } else {
+        lock.locked = false;
+        lock.weight = Math.max(0, lock.weight - dt * 14.0);
+      }
+
+      // Target ankle world position: blend between locked stance anchor and FK swing trajectory
+      const contactGroundY = probe.y + ankleRestY;
+      const swingTargetY = contactW > 0.65
+        ? contactGroundY
+        : Math.max(fkWorld[1], contactGroundY + 0.004);
+      const tx = fkWorld[0] + (lock.wx - fkWorld[0]) * lock.weight;
+      const tz = fkWorld[2] + (lock.wz - fkWorld[2]) * lock.weight;
+      const ty = swingTargetY + (lock.wy - swingTargetY) * lock.weight;
+      return { world: [tx, ty, tz], probe: lock.locked ? probeGroundAt(sceneData, tx, tz, npcY) : probe };
+    };
+
+    const lHipWorld0 = localToWorld(fk.wPos[13]);
+    const rHipWorld0 = localToWorld(fk.wPos[16]);
+    const lTarget = updateFootLock(animState.footLockL, lFkWorld, probeL, sample.contactL, lHipWorld0);
+    const rTarget = updateFootLock(animState.footLockR, rFkWorld, probeR, sample.contactR, rHipWorld0);
+
+    // Pass 3: Pelvis Compensation — drop pelvis smoothly if either foot needs to reach lower terrain (ramps/stairs)!
+    const lLocalT0 = worldToLocal(lTarget.world);
+    const rLocalT0 = worldToLocal(rTarget.world);
+    const lDist0 = Math.hypot(lLocalT0[0]-fk.wPos[13][0], lLocalT0[1]-fk.wPos[13][1], lLocalT0[2]-fk.wPos[13][2]);
+    const rDist0 = Math.hypot(rLocalT0[0]-fk.wPos[16][0], rLocalT0[1]-fk.wPos[16][1], rLocalT0[2]-fk.wPos[16][2]);
+    const lNeedDrop = Math.max(0, lDist0 - maxReach * 0.94);
+    const rNeedDrop = Math.max(0, rDist0 - maxReach * 0.94);
+    const lowestDelta = Math.min(lTarget.probe.y - npcY, rTarget.probe.y - npcY, 0);
+    // Give slight natural knee flex margin (0.015m) whenever terrain differs so lower foot plants flush without over-extending
+    const terrainDiff = Math.abs(lTarget.probe.y - rTarget.probe.y);
+    const flexMargin = terrainDiff > 0.02 ? 0.018 : 0.0;
+    const rawPelvisTarget = Math.min(lowestDelta - flexMargin, -Math.max(lNeedDrop, rNeedDrop));
+    const targetPelvisComp = clamp(rawPelvisTarget, -0.32, 0.04);
+    animState.pelvisCompY += (targetPelvisComp - animState.pelvisCompY) * (1 - Math.exp(-24.0 * dt));
+
+    if (Math.abs(animState.pelvisCompY) > 1e-4) {
+      fk = runFK(animState.pelvisCompY);
+    }
+
+    // Pass 4: Two-Bone Analytical Leg IK on Left & Right Legs!
+    const lTargetLocal = worldToLocal(lTarget.world);
+    const rTargetLocal = worldToLocal(rTarget.world);
+    solveTwoBoneLegIK(fk.wPos, fk.wRot, 13, 14, 15, lTargetLocal, [-0.08, 0.08, -1.0]);
+    solveTwoBoneLegIK(fk.wPos, fk.wRot, 16, 17, 18, rTargetLocal, [ 0.08, 0.08, -1.0]);
+
+    // Pass 5: Foot surface-normal alignment during stance (keeps shoes parallel to ramps!)
+    const alignFootToGround = (footIdx, probe, contactW) => {
+      if (contactW < 0.35) return;
+      // Rotate world normal into character local space
+      const lnx = probe.nx * cosY + probe.nz * sinY;
+      const lny = probe.ny;
+      const lnz = -probe.nx * sinY + probe.nz * cosY;
+      const qSlope = qFromTo([0, 1, 0], [lnx, lny, lnz]);
+      fk.wRot[footIdx] = qNorm(qSlerp(fk.wRot[footIdx], qMul(qSlope, [0, 0, 0, 1]), contactW * 0.75));
+    };
+    alignFootToGround(15, lTarget.probe, sample.contactL);
+    alignFootToGround(18, rTarget.probe, sample.contactR);
+
+    diag = {
+      ikActive: true,
+      pelvisCompY: animState.pelvisCompY,
+      lGroundY: lTarget.probe.y,
+      rGroundY: rTarget.probe.y,
+      lAnkleWorld: localToWorld(fk.wPos[15]),
+      rAnkleWorld: localToWorld(fk.wPos[18]),
+      lLocked: animState.footLockL.locked,
+      rLocked: animState.footLockR.locked,
+    };
+    animState.lastIkDiag = diag;
+  }
+
+  // Build final 19 world matrices and GPU skinning matrices (world * invBind)
+  const world = new Array(19);
+  const skinFlat = new Float32Array(19 * 16);
+  for (let b = 0; b < 19; b++) {
+    const wm = mat4FromPosQuat(fk.wPos[b], fk.wRot[b]);
+    world[b] = wm;
+    const sk = mat4.mul(wm, mat4.translate(-joints[b][0], -joints[b][1], -joints[b][2]));
+    skinFlat.set(sk, b * 16);
+  }
+  return { world, skinFlat, diag };
+}
+
+// ---------------------------------------------------------------------------
+// Simple 12-Bone Rig Clip Player (for existing characters Mateus & Kito!)
+// ---------------------------------------------------------------------------
+export function sampleSimpleRigClip(clip, u) {
+  const frames = clip.frames;
+  const N = frames.length;
+  const uu = clip.loop ? (((u % 1) + 1) % 1) : clamp(u, 0, 1);
+  const fFloat = clip.loop ? uu * N : uu * (N - 1);
+  const f0 = Math.floor(fFloat) % N;
+  const f1 = clip.loop ? (f0 + 1) % N : Math.min(N - 1, f0 + 1);
+  const frac = fFloat - Math.floor(fFloat);
+  const a = frames[f0], b = frames[f1];
+  const lerp = (k) => (a[k] || 0) + ((b[k] || 0) - (a[k] || 0)) * frac;
+  return {
+    hipDY: lerp('hipDY'),
+    pelvisYaw: lerp('pelvisYaw'),
+    spinePitch: lerp('spinePitch'),
+    chestYaw: lerp('chestYaw'),
+    headYaw: lerp('headYaw'),
+    lUpperX: lerp('lUpperX'),
+    rUpperX: lerp('rUpperX'),
+    lElbowX: lerp('lElbowX'),
+    rElbowX: lerp('rElbowX'),
+    lThighX: lerp('lThighX'),
+    rThighX: lerp('rThighX'),
+    lKneeX: lerp('lKneeX'),
+    rKneeX: lerp('rKneeX'),
+    lSplayZ: 0.04,
+    rSplayZ: 0.04,
+  };
+}
+
+export function evaluateSimpleRigFromPack(animState, pack, loco, ctx, dt) {
+  const safeDt = clamp(dt || (1 / 60), 0.001, 0.05);
+  const clips = pack.clips;
+  animState.idleTime += safeDt;
+  animState.overlayTime += safeDt;
+
+  const speed = loco ? loco.smoothSpeed : (ctx.speed || 0);
+  let pose;
+  if (ctx.sitting && clips.sit_idle) {
+    pose = sampleSimpleRigClip(clips.sit_idle, (animState.idleTime / clips.sit_idle.duration) % 1);
+    pose.hipDY = -0.22;
+    pose.lThighX = 1.48; pose.rThighX = 1.48;
+    pose.lKneeX = -1.44; pose.rKneeX = -1.44;
+  } else if (ctx.lying) {
+    pose = { hipDY: 0, pelvisYaw: 0, spinePitch: 0, chestYaw: 0, headYaw: 0.1, lUpperX: 0.05, rUpperX: 0.05, lElbowX: 0.25, rElbowX: 0.25, lThighX: 0.06, rThighX: 0.04, lKneeX: -0.1, rKneeX: -0.08, lSplayZ: 0.06, rSplayZ: 0.06 };
+  } else {
+    const idleP = sampleSimpleRigClip(clips.idle, (animState.idleTime / clips.idle.duration) % 1);
+    if (speed < 0.08) {
+      pose = idleP;
+    } else {
+      const cycleDur = speed > 2.3 ? clips.run.duration : (speed > 1.6 ? clips.jog.duration : clips.walk.duration);
+      const refSpd = speed > 2.3 ? 3.3 : (speed > 1.6 ? 2.3 : 1.5);
+      animState.locoPhase = (animState.locoPhase + (safeDt * clamp(speed / refSpd, 0.45, 1.35)) / Math.max(0.25, cycleDur)) % 1;
+      const walkP = sampleSimpleRigClip(clips.walk, animState.locoPhase);
+      const lerpObj = (a, b, w) => {
+        const out = {};
+        for (const k of Object.keys(a)) out[k] = a[k] + (b[k] - a[k]) * w;
+        return out;
+      };
+      if (speed < 0.45) {
+        pose = lerpObj(idleP, walkP, smoothstep(0.08, 0.45, speed));
+      } else if (speed < 1.65) {
+        pose = walkP;
+      } else if (speed < 2.45) {
+        const jogP = sampleSimpleRigClip(clips.jog, animState.locoPhase);
+        pose = lerpObj(walkP, jogP, smoothstep(1.55, 2.35, speed));
+      } else {
+        const jogP = sampleSimpleRigClip(clips.jog, animState.locoPhase);
+        const runP = sampleSimpleRigClip(clips.run, animState.locoPhase);
+        pose = lerpObj(jogP, runP, smoothstep(2.35, 3.30, speed));
+      }
+    }
+  }
+
+  if (ctx.carrying || ctx.interacting) {
+    pose.rUpperX = 0.58;
+    pose.rElbowX = 0.78;
+  } else if (ctx.greeting && clips.wave) {
+    const wP = sampleSimpleRigClip(clips.wave, (animState.overlayTime / clips.wave.duration) % 1);
+    pose.rUpperX = wP.rUpperX;
+    pose.rElbowX = wP.rElbowX;
+    pose.rSplayZ = 0.25;
+  }
+  if (loco) {
+    pose.headYaw = clamp((loco.lookYaw || 0) - (loco.smoothAngVel || 0) * 0.12, -0.75, 0.75);
+  }
+  return pose;
+}

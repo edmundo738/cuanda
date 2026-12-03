@@ -822,6 +822,27 @@ void EngineServer::handle_client(int client_fd) {
         return;
     }
 
+    if (method == "GET" && path.rfind("/api/anim-pack/", 0) == 0) {
+        std::string fn = path.substr(15);
+        bool safe = !fn.empty() && fn.size() <= 80 && fn.size() > 5 && fn.substr(fn.size() - 5) == ".json";
+        for (char c : fn) {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-' && c != '.') safe = false;
+        }
+        if (!safe || fn.find("..") != std::string::npos) {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"code\":\"INVALID_ANIM_PACK\"}", config_.cors_origin);
+            return;
+        }
+        std::string json;
+        if (read_file_str(config_.repo_root + "/assets/animation_library/integrated/" + fn, json)) {
+            send_http(client_fd, 200, "OK", "application/json", json.data(), json.size(), config_.cors_origin, "no-store");
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json",
+                      "{\"ok\":false,\"code\":\"ANIM_PACK_NOT_FOUND\"}", config_.cors_origin);
+        }
+        return;
+    }
+
     if (method == "GET" && path.rfind("/api/studio/model/", 0) == 0) {
         std::string fn = path.substr(18);
         if (!is_safe_model_filename(fn)) {

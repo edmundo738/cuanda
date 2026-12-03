@@ -30,6 +30,14 @@ engine/rust/cuanda_gameplay/target/
 tools/godot/
 tools/blender/
 tools/nsambo_cache/
+tools/anim_sources/
+# Keep raw third-party animation binaries & duplicate retargeted staging out of main Git history
+# (production baked packs live in assets/animation_library/integrated/ and INVENTORY.json is tracked)
+assets/animation_library/kaykit/*.glb
+assets/animation_library/nolimitnexus/*.glb
+assets/animation_library/quaternius/*.gltf
+assets/animation_library/quaternius/*.bin
+assets/animation_library/retargeted/*.json
 .venv/
 __pycache__/
 *.pyc

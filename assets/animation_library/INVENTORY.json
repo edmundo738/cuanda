@@ -1,0 +1,144 @@
+{
+  "generated_at": "2026-12-03T19:32:08.428Z",
+  "packages": [
+    {
+      "name": "Quaternius Universal Animation Library (Standard Free)",
+      "origin": "https://github.com/J-Ponzo/gltf-universal-animation-library (mirror of https://quaternius.itch.io/universal-animation-library)",
+      "local_path": "assets/animation_library/quaternius/AnimationLibrary_Godot_Standard.gltf",
+      "license": "CC0-1.0",
+      "format": "glTF 2.0 (.gltf + .bin)",
+      "animation_count": 46,
+      "source_skeleton": "Rigify DEF-* Humanoid (53 bones, +Z front, legLen=0.828m)",
+      "compatibility": "Full world-delta quaternion retargeting to Ana (19 bones) & Mateus/Kito (12 bones)",
+      "target_characters": [
+        "npc_ana",
+        "npc_mateus",
+        "npc_kito"
+      ],
+      "integration_status": "INTEGRATED (19 clips baked & active in runtime)"
+    },
+    {
+      "name": "KayKit Character Animations (via NoLimitNexus/game-models)",
+      "origin": "https://github.com/NoLimitNexus/game-models",
+      "local_path": "assets/animation_library/kaykit/ & assets/animation_library/nolimitnexus/",
+      "license": "CC0-1.0 (Kay Lousberg + NoLimitNexus)",
+      "format": "GLB (9 packs: MovementBasic, MovementAdvanced, General, Simulation, Tools, CombatMelee, CombatRanged, Special, Ours)",
+      "animation_count": 142,
+      "source_skeleton": "KayKit Rig_Medium (23 bones, +Z front, legLen=0.374m)",
+      "compatibility": "Full world-delta quaternion retargeting to Ana (19 bones) & Mateus/Kito (12 bones)",
+      "target_characters": [
+        "npc_ana",
+        "npc_mateus",
+        "npc_kito"
+      ],
+      "integration_status": "INTEGRATED (6 clips baked for Lie_Down/Idle/StandUp, Waving, Holding_A, Walking_A, Running_A)"
+    },
+    {
+      "name": "KinemiQ — Free Game Animations",
+      "origin": "https://github.com/KinemiQ/free-game-animations",
+      "local_path": "tools/anim_sources/KinemiQ (git clone; release ZIP blocked by sandbox allowlist)",
+      "license": "CC0-1.0",
+      "format": "GitHub Release ZIP (FBX + GLB) — hosted on release-assets.githubusercontent.com",
+      "animation_count": 35,
+      "source_skeleton": "Humanoid (unverified binary due to release-assets.githubusercontent.com egress block)",
+      "compatibility": "Blocked in sandbox network allowlist; ready to drop into assets/animation_library/kinemiq/ on unrestricted host",
+      "target_characters": [
+        "npc_ana"
+      ],
+      "integration_status": "BLOCKED_BY_SANDBOX_EGRESS (release-assets.githubusercontent.com)"
+    },
+    {
+      "name": "MightyBubble/Ludots-Assets",
+      "origin": "https://github.com/MightyBubble/Ludots-Assets",
+      "local_path": "tools/anim_sources/Ludots-Assets (git LFS pointers only)",
+      "license": "CC0-1.0",
+      "format": "Git LFS ZIP archives (KayKit + Quaternius UAL 1 & 2)",
+      "animation_count": 0,
+      "source_skeleton": "LFS blobs unavailable (git-lfs not installed & objects.githubusercontent.com outside allowlist; satisfied directly via Quaternius UAL + NoLimitNexus KayKit above)",
+      "compatibility": "Superseded by non-LFS Quaternius UAL + KayKit GLBs above",
+      "target_characters": [],
+      "integration_status": "SUPERSEDED_BY_DIRECT_GLTF_GLB"
+    },
+    {
+      "name": "Ara 3D Gen (olatunde85/3d-gen)",
+      "origin": "https://github.com/olatunde85/3d-gen",
+      "local_path": "Inspected via GitHub API (208 MB web generator repo; no standalone CC0 GLB animation pack)",
+      "license": "MIT",
+      "format": "Procedural Web Generator + JSON character presets",
+      "animation_count": 0,
+      "source_skeleton": "N/A",
+      "compatibility": "Inspected; no standalone animation clip pack required",
+      "target_characters": [],
+      "integration_status": "AUDITED_NOT_REQUIRED"
+    },
+    {
+      "name": "AnimStudio (Sheggyb/AnimStudio)",
+      "origin": "https://github.com/Sheggyb/AnimStudio",
+      "local_path": "tools/anim_sources/AnimStudio (git cloned)",
+      "license": "AGPL-3.0-or-later (kept strictly as external tool in tools/ — zero AGPL code copied into Cúanda engine)",
+      "format": "Browser Node/Three.js animation studio tool",
+      "animation_count": 0,
+      "source_skeleton": "Tool for Mixamo/Quaternius GLB inspection",
+      "compatibility": "Cloned locally for reference; Cúanda uses its own clean MIT/original retargeter scripts/tools/retarget_animations.mjs",
+      "target_characters": [],
+      "integration_status": "CLONED_EXTERNAL_TOOL_ONLY"
+    }
+  ],
+  "integrated_runtime_packs": [
+    {
+      "file": "assets/animation_library/integrated/ana_animations.json",
+      "target": "npc_ana (19-bone ana_rigged.glb)",
+      "clips": [
+        "idle",
+        "idle_talk",
+        "walk",
+        "walk_formal",
+        "jog",
+        "run",
+        "kay_walk",
+        "kay_run",
+        "sit_enter",
+        "sit_idle",
+        "sit_exit",
+        "lie_down",
+        "lie_idle",
+        "lie_exit",
+        "crouch_idle",
+        "crouch_walk",
+        "jump_start",
+        "jump_loop",
+        "jump_land",
+        "hit",
+        "death",
+        "pickup",
+        "interact",
+        "wave",
+        "carry_hold"
+      ],
+      "clip_count": 25,
+      "size_kb": 555.8
+    },
+    {
+      "file": "assets/animation_library/integrated/simple_rig_animations.json",
+      "target": "npc_mateus, npc_kito (12-bone character_mesh.js)",
+      "clips": [
+        "idle",
+        "walk",
+        "jog",
+        "run",
+        "sit_enter",
+        "sit_idle",
+        "sit_exit",
+        "jump_start",
+        "jump_loop",
+        "jump_land",
+        "hit",
+        "pickup",
+        "interact",
+        "wave"
+      ],
+      "clip_count": 14,
+      "size_kb": 113.7
+    }
+  ]
+}
