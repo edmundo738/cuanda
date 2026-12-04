@@ -94,13 +94,13 @@
     }
 
     #controls-bar {
-      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+      position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%);
       background: rgba(14, 19, 25, 0.88);
       border: 1px solid rgba(255,255,255,0.16);
-      border-radius: 8px; padding: 6px 12px;
+      border-radius: 8px; padding: 5px 10px;
       font-size: 11px; color: #d5dde6;
-      display: flex; gap: 9px; align-items: center; flex-wrap: nowrap;
-      white-space: nowrap; max-width: 96vw; overflow-x: auto;
+      display: flex; gap: 7px; row-gap: 5px; align-items: center; flex-wrap: wrap;
+      justify-content: center; max-width: 97vw;
       z-index: 10;
     }
     kbd {
@@ -201,6 +201,6 @@
     </div>
   </div>
 
-  <script type="module" src="/renderer.js?v=6.1"></script>
+  <script type="module" src="/renderer.js?v=6.2"></script>
 </body>
 </html>

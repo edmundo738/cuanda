@@ -294,14 +294,24 @@ await runTest('SHADER-01: Shaders Anime-Realista Tunable + Sky Dome + Estúdio [
     'MAIN_FS must expose live tunable exposure, celStrength and outlineStrength uniforms');
   assert.ok(shSrc.includes('warmTerminator') && shSrc.includes('coolShadowTint'), 'MAIN_FS must include warm terminator + cool anime shadows');
   assert.ok(pbrSrc.includes('UNPACK_FLIP_Y_WEBGL') && pbrSrc.includes('flipY: true'), 'pbr_materials.js must upload paintings right-side up with flipY=true');
-  assert.ok(DEFAULT_SHADER_CONFIG.exposure <= 0.95 && DEFAULT_SHADER_CONFIG.sunIntensity <= 0.90,
-    'Default exposure & sunIntensity must stay balanced (no whiteout glare)');
+  assert.equal(DEFAULT_SHADER_CONFIG.exposure, 1.14, 'Official calibrated default exposure must be 1.14');
+  assert.equal(DEFAULT_SHADER_CONFIG.sunIntensity, 1.10, 'Official calibrated default sunIntensity must be 1.10');
+  assert.equal(DEFAULT_SHADER_CONFIG.ambientIntensity, 0.43, 'Official calibrated default ambientIntensity must be 0.43');
+  assert.equal(DEFAULT_SHADER_CONFIG.skyBrightness, 0.81, 'Official calibrated default skyBrightness must be 0.81');
+  assert.equal(DEFAULT_SHADER_CONFIG.vibrance, 0.02, 'Official calibrated default vibrance must be 0.02');
+  assert.equal(DEFAULT_SHADER_CONFIG.contrast, 1.04, 'Official calibrated default contrast must be 1.04');
+  assert.equal(DEFAULT_SHADER_CONFIG.celStrength, 0.24, 'Official calibrated default celStrength must be 0.24');
+  assert.equal(DEFAULT_SHADER_CONFIG.outlineStrength, 0.72, 'Official calibrated default outlineStrength must be 0.72');
+  assert.equal(DEFAULT_SHADER_CONFIG.rimStrength, 0.16, 'Official calibrated default rimStrength must be 0.16');
+  assert.equal(DEFAULT_SHADER_CONFIG.warmth, 0.40, 'Official calibrated default warmth must be 0.40');
+  assert.equal(DEFAULT_SHADER_CONFIG.fogStrength, 1.00, 'Official calibrated default fogStrength must be 1.00');
+  assert.equal(DEFAULT_SHADER_CONFIG.psxDither, false, 'Official calibrated default psxDither must be false');
   assert.ok(Object.keys(SHADER_PRESETS).length >= 5, 'Shader Studio must provide >= 5 curated anime/PBR presets');
-  for (const url of ['/', '/renderer.js?v=6.1', '/js/shaders.js?v=6.1', '/js/shader_studio_ui.js?v=6.1', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.0', '/js/sics_kernel.js']) {
+  for (const url of ['/', '/renderer.js?v=6.2', '/js/shaders.js?v=6.1', '/js/shader_studio_ui.js?v=6.2', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.0', '/js/sics_kernel.js']) {
     const r = await fetch(`${BASE_URL}${url}`);
     assert.equal(r.status, 200, `Expected HTTP 200 for ${url}, got ${r.status}`);
   }
-  return `Tunable Anime-Realistic PBR-Cel shader + Sky Dome + [F3] Studio (${Object.keys(SHADER_PRESETS).length} presets) verified HTTP 200`;
+  return `Official calibrated Anime-Realistic shader default + Sky Dome + [F3] Studio (${Object.keys(SHADER_PRESETS).length} presets) verified HTTP 200`;
 });
 
 const passed = results.filter((r) => r.pass).length;

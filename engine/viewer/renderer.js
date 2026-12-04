@@ -69,7 +69,7 @@ import {
 import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
-import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.1';
+import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 
 (() => {
   'use strict';

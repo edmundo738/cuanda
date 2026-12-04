@@ -10,23 +10,23 @@
  */
 
 export const DEFAULT_SHADER_CONFIG = Object.freeze({
-  exposure: 0.90,
-  sunIntensity: 0.84,
-  ambientIntensity: 0.46,
-  vibrance: 0.12,
-  contrast: 1.06,
-  celStrength: 0.58,
+  exposure: 1.14,
+  sunIntensity: 1.10,
+  ambientIntensity: 0.43,
+  skyBrightness: 0.81,
+  vibrance: 0.02,
+  contrast: 1.04,
+  celStrength: 0.24,
   outlineStrength: 0.72,
-  rimStrength: 0.34,
-  warmth: 0.42,
-  fogStrength: 0.44,
-  skyBrightness: 0.86,
+  rimStrength: 0.16,
+  warmth: 0.40,
+  fogStrength: 1.00,
   psxDither: false,
 });
 
 export const SHADER_PRESETS = {
   anime_balanced: {
-    label: '✨ Anime Realista (Padrão)',
+    label: '✨ Cúanda Oficial (Padrão)',
     cfg: { ...DEFAULT_SHADER_CONFIG },
   },
   ghibli_soft: {
@@ -67,7 +67,7 @@ export const SHADER_PRESETS = {
   },
 };
 
-const STORAGE_KEY = 'cuanda_anime_shader_cfg_v1';
+const STORAGE_KEY = 'cuanda_anime_shader_cfg_v2';
 
 export function loadSavedShaderConfig() {
   try {
