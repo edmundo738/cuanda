@@ -175,8 +175,8 @@ export function computePlacementSpot(ent, player, sceneData, probeGroundFn = pro
   const sz = ent.size || [0.3, 0.3, 0.3];
   const reach = isHeavyCarryEntity(ent) ? (0.72 + Math.max(sz[0], sz[2]) * 0.45) : 0.78;
 
-  const tx = Math.max(-19.0, Math.min(19.0, player.x + sinY * reach));
-  const tz = Math.max(-19.0, Math.min(19.0, player.z - cosY * reach));
+  const tx = Math.max(-19.0, Math.min(96.0, player.x + sinY * reach));
+  const tz = Math.max(-34.0, Math.min(36.0, player.z - cosY * reach));
   const ty = probePlacementHeight(tx, tz, player.y || 0, sceneData, ent.id, probeGroundFn);
 
   return {
@@ -188,7 +188,8 @@ export function computePlacementSpot(ent, player, sceneData, probeGroundFn = pro
 }
 
 /**
- * Steps entities thrown by the player with smooth gravity arc & clean surface landing.
+ * Steps entities thrown by the player with smooth gravity arc, solid-wall bounce,
+ * and clean surface landing (never tunnels through walls or rubber-bands!).
  */
 export function stepThrownEntities(thrownList, dt, sceneData, onLand = null) {
   if (!thrownList || !thrownList.length) return;
@@ -200,21 +201,68 @@ export function stepThrownEntities(thrownList, dt, sceneData, onLand = null) {
       continue;
     }
     t.vy -= 14.5 * dt;
-    ent.pos[0] = Math.max(-19.2, Math.min(19.2, ent.pos[0] + t.vx * dt));
-    ent.pos[1] += t.vy * dt;
-    ent.pos[2] = Math.max(-19.2, Math.min(19.2, ent.pos[2] + t.vz * dt));
+    const prevX = ent.pos[0];
+    const prevZ = ent.pos[2];
+    let nextX = Math.max(-19.2, Math.min(96.0, prevX + t.vx * dt));
+    let nextZ = Math.max(-34.0, Math.min(36.0, prevZ + t.vz * dt));
+    const nextY = ent.pos[1] + t.vy * dt;
+
+    // Horizontal solid-wall bounce check so thrown objects never clip through walls!
+    if (sceneData && Array.isArray(sceneData.entities)) {
+      const r = 0.14;
+      for (const wall of sceneData.entities) {
+        if (!wall || wall.disabled || !wall.solid || wall.id === ent.id) continue;
+        if (wall.kind === 4 || (wall.kind === 2 && wall.state_open)) continue;
+        if (wall.tag === 'ground' || wall.tag === 'road' || wall.tag === 'sidewalk') continue;
+        const b = entityAABB(wall);
+        if (nextY + 0.16 <= b[1] || nextY >= b[4] - 0.04) continue;
+        if (nextX + r > b[0] && nextX - r < b[3] && nextZ + r > b[2] && nextZ - r < b[5]) {
+          const hitX = !(prevX + r > b[0] && prevX - r < b[3]);
+          if (hitX) {
+            nextX = prevX;
+            t.vx *= -0.35;
+            t.vz *= 0.65;
+          } else {
+            nextZ = prevZ;
+            t.vz *= -0.35;
+            t.vx *= 0.65;
+          }
+          break;
+        }
+      }
+    }
+
+    ent.pos[0] = nextX;
+    ent.pos[1] = nextY;
+    ent.pos[2] = nextZ;
+    ent.targetPos = null; // Never let old server targetPos pull a thrown object backward!
     ent.rotation_y = (ent.rotation_y || 0) + t.spin * dt;
 
     const surfaceY = probePlacementHeight(ent.pos[0], ent.pos[2], ent.pos[1], sceneData, ent.id);
     if (ent.pos[1] <= surfaceY) {
       ent.pos[1] = surfaceY;
-      ent.targetPos = [ent.pos[0], ent.pos[1], ent.pos[2]];
-      ent.targetRotY = ent.rotation_y;
+      ent.targetPos = null;
+      ent.targetRotY = undefined;
       if (t.restoreSolid) ent.solid = true;
       thrownList.splice(i, 1);
       if (onLand) onLand(ent);
     }
   }
+}
+
+/**
+ * Guard deciding whether an incoming server `world_objects` snapshot should update
+ * a client entity's position/carrier. Prevents throw/drop rubber-banding (object flying
+ * back to player's hand and out again due to in-flight `/api/sync` snapshots!).
+ */
+export function shouldAcceptServerObjectSync(ent, wo, player, thrownList, nowMs) {
+  if (!ent || !wo) return false;
+  if (player && player.heldEntity === ent) return false;
+  if (thrownList && thrownList.some((t) => t.entity === ent)) return false;
+  if (ent._localControlUntil && nowMs < ent._localControlUntil) return false;
+  // Never accept a stale snapshot claiming player_001 still holds an entity the player already released!
+  if (wo.carrier_actor_id === 'player_001') return false;
+  return true;
 }
 
 /**

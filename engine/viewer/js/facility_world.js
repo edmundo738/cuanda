@@ -31,6 +31,7 @@ export const FACILITY_ZONES = [
   { id: 'nav_lab',      name: 'Zone C: Navigation Arena',  pos: [71.0, 0.03, -18.5], yaw: Math.PI * 0.5 },
   { id: 'ground_lab',   name: 'Zone D: Ground Contact Lab', pos: [41.0, 0.03, 25.0], yaw: Math.PI * 0.5 },
   { id: 'physics_lab',  name: 'Zone E: Physics & Combat Lab', pos: [68.0, 0.03, 25.0], yaw: Math.PI * 0.5 },
+  { id: 'parkour',      name: 'Parkour & High-Wall Course', pos: [9.5, 0.0, 12.5], yaw: Math.PI * 0.5 },
 ];
 
 export const FACILITY_WORLD_BOUNDS = {
@@ -407,6 +408,15 @@ export function buildFacilityExpansion(startId = 1000) {
   addDynamicProp('Prop_Sphere_Gold', 'sphere', [74.5, 0.04, 26.5], [0.36, 0.36, 0.36], [0.98, 0.78, 0.26], 0.5);
   addDynamicProp('Prop_Sphere_Mint', 'sphere', [76.2, 0.04, 26.8], [0.36, 0.36, 0.36], [0.34, 0.90, 0.66], 0.5);
   addDynamicProp('Prop_Ball_Heavy',  'sphere', [78.0, 0.04, 26.5], [0.46, 0.46, 0.46], [0.76, 0.48, 0.96], 1.5);
+
+  // =========================================================================
+  // PARKOUR & HIGH-WALL CLIMBING COURSE (SE Courtyard — immediately visible on spawn!)
+  // Escalating heights: 1.05m Vault Wall -> 1.85m Climb Wall -> 2.55m High Wall -> 3.05m Tower!
+  // =========================================================================
+  addBox('Parkour_Vault_Wall_1.05m', 'parkour_wall', 'brick',    [11.8, 0.0, 11.2], [0.45, 1.05, 3.6], [0.95, 0.62, 0.38], { zone: 'parkour' });
+  addBox('Parkour_Climb_Wall_1.85m', 'parkour_wall', 'concrete', [14.6, 0.0, 11.2], [1.90, 1.85, 3.6], [0.84, 0.88, 0.94], { zone: 'parkour' });
+  addBox('Parkour_High_Wall_2.55m',  'parkour_wall', 'brick',    [14.6, 0.0, 15.6], [2.10, 2.55, 3.4], [0.90, 0.54, 0.36], { zone: 'parkour' });
+  addBox('Parkour_Tower_Wall_3.05m', 'parkour_wall', 'sandstone',[10.6, 0.0, 16.0], [2.20, 3.05, 3.2], [0.94, 0.84, 0.64], { zone: 'parkour' });
 
   return { entities, signs, dynamicProps, nextId };
 }

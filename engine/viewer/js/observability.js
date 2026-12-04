@@ -55,6 +55,9 @@ export function formatEventNarration(ev) {
     case 'PLAYER_USE_HELD':
       lines.push(`[FACT] Jogador (${ent}) usou '${d.object_name || 'UNKNOWN'}' na mão: ${d.detail || 'ação executada'}.`);
       break;
+    case 'PLAYER_PARKOUR':
+      lines.push(`[FACT] Jogador (${ent}) executou manobra de parkour '${d.maneuver || 'UNKNOWN'}' em ${fmtPos(ev.position)} (muro: ${d.wall || 'UNKNOWN'}, altura: ${d.ledge_y != null ? Number(d.ledge_y).toFixed(2) + 'm' : 'UNKNOWN'}).`);
+      break;
     case 'PLAYER_STATE_CHANGE':
       lines.push(`[FACT] Jogador (${ent}) mudou estado: ${d.from || 'UNKNOWN'} -> ${d.to || 'UNKNOWN'} em ${fmtPos(ev.position)}.`);
       break;

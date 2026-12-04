@@ -30,7 +30,7 @@ import {
   stepAnimationGallery,
   stepDynamicProps,
   createSignTexture,
-} from '/js/facility_world.js?v=5.2';
+} from '/js/facility_world.js?v=5.5';
 import {
   createPlayerControllerState,
   triggerPlayerAction,
@@ -38,7 +38,7 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=5.4';
+} from '/js/player_controller.js?v=5.5';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
@@ -47,7 +47,7 @@ import {
 } from '/js/facility_npcs.js?v=5.2';
 import { initDeveloperMenu } from '/js/dev_menu.js?v=5.3';
 import { WorldClock } from '/js/world_clock.js?v=5.3';
-import { CuandaObservability } from '/js/observability.js?v=5.4';
+import { CuandaObservability } from '/js/observability.js?v=5.5';
 import { initUserReportUI } from '/js/user_report_ui.js?v=5.3';
 import {
   isEntityCarryable,
@@ -55,12 +55,17 @@ import {
   computeEntityCarryTransform,
   computePlacementSpot,
   stepThrownEntities,
+  shouldAcceptServerObjectSync,
   findBestWorldEntityTarget,
   formatEntityPrompt,
   formatHeldEntityPrompt,
   useHeldWorldEntity,
   canNpcVisuallyHoldEntity,
-} from '/js/carry_system.js?v=5.4';
+} from '/js/carry_system.js?v=5.5';
+import {
+  createParkourState,
+  stepPlayerParkour,
+} from '/js/parkour_system.js?v=5.5';
 
 (() => {
   'use strict';
@@ -558,10 +563,11 @@ import {
     const spot = computePlacementSpot(ent, player, sceneData);
     ent.pos[0] = spot.x; ent.pos[1] = spot.y; ent.pos[2] = spot.z;
     ent.rotation_y = spot.rotation_y;
-    ent.targetPos = [spot.x, spot.y, spot.z];
-    ent.targetRotY = spot.rotation_y;
+    ent.targetPos = null;
+    ent.targetRotY = undefined;
     ent.carrier_actor_id = '';
     ent._lastVisualCarrier = '';
+    ent._localControlUntil = performance.now() + 2000;
     if (ent._origSolid !== undefined) ent.solid = ent._origSolid;
     player.heldEntity = null;
     player.lastEvent = `Pousaste ${ent.name} suavemente (${spot.y > 0.2 ? 'na superfície' : 'no chão'}).`;
@@ -590,7 +596,7 @@ import {
     return true;
   }
 
-  function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed, grabPressed = false) {
+  function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed, grabPressed = false, crouchPressed = false) {
     if (!sceneData) return;
 
     // Smooth hinge animations for Door (kind=2) and Chest lid (kind=8)
@@ -634,25 +640,6 @@ import {
       return;
     }
 
-    if (player.mantleT > 0) {
-      player.mantleT = Math.max(0, player.mantleT - dt);
-      const t = 1 - player.mantleT / PHYS.MANTLE_T;
-      const ease = t * t * (3 - 2 * t);
-      player.x = player.mStart[0] + (player.mEnd[0] - player.mStart[0]) * ease;
-      player.y = player.mStart[1] + (player.mEnd[1] - player.mStart[1]) * Math.sin(t * Math.PI * 0.5);
-      player.z = player.mStart[2] + (player.mEnd[2] - player.mStart[2]) * ease;
-      if (player.mantleT === 0) {
-        player.x = player.mEnd[0]; player.y = player.mEnd[1]; player.z = player.mEnd[2];
-        player.grounded = true; player.posture = 'standing';
-      }
-      return;
-    }
-
-    if (player.grounded) player.coyote = PHYS.COYOTE;
-    else player.coyote = Math.max(0, player.coyote - dt);
-    if (jumpPressed) player.jbuf = PHYS.JBUF;
-    else player.jbuf = Math.max(0, player.jbuf - dt);
-
     // Use camera yaw for movement direction so Third Person feels like a true AAA character controller!
     const moveYaw = (player.camMode === 'third_person') ? player.camYaw : player.yaw;
     const fx = Math.sin(moveYaw), fz = -Math.cos(moveYaw);
@@ -660,6 +647,41 @@ import {
     let wx = fx * fIn + rx * rIn, wz = fz * fIn + rz * rIn;
     const wl = Math.hypot(wx, wz);
     if (wl > 1) { wx /= wl; wz /= wl; }
+
+    // Parkour & High-Wall Climbing System (Vault, Quick Mantle, Vertical Wall-Run, Ledge Hang/Shimmy, Wall-Jump!)
+    const pkRes = stepPlayerParkour(player, sceneData, {
+      fIn,
+      rIn,
+      jumpPressed,
+      jumpHeld: keys.has('Space'),
+      crouchPressed,
+      moveDirX: wx,
+      moveDirZ: wz,
+    }, dt);
+    if (pkRes.event && typeof cors !== 'undefined' && cors) {
+      cors.recordEvent({
+        event_type: 'PLAYER_PARKOUR',
+        severity: 'info',
+        entity_id: 'player_ana',
+        subsystem: 'player',
+        position: [player.x, player.y, player.z],
+        event_data: {
+          maneuver: pkRes.event,
+          wall: (player.parkour && player.parkour.wallName) || 'UNKNOWN',
+          ledge_y: (player.parkour && player.parkour.ledgeY) || null,
+        },
+      });
+    }
+    if (pkRes.handled) {
+      player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0;
+      player.focusLabel = pkRes.prompt || '';
+      return;
+    }
+
+    if (player.grounded) player.coyote = PHYS.COYOTE;
+    else player.coyote = Math.max(0, player.coyote - dt);
+    if (jumpPressed) player.jbuf = PHYS.JBUF;
+    else player.jbuf = Math.max(0, player.jbuf - dt);
 
     // Smoothly turn Ana's body toward her travel direction in Third Person!
     if (player.camMode === 'third_person' && wl > 0.08 && !player.blocking) {
@@ -1018,6 +1040,11 @@ import {
       }
     }
 
+    // Show contextual Parkour wall/vault prompt when no interactable item is focused
+    if (!player.focusLabel && pkRes && pkRes.prompt) {
+      player.focusLabel = pkRes.prompt;
+    }
+
     // Spatial volume attenuation for radio (follows Radio_01 even when carried in Ana's hand!)
     if (radio.isPlaying() && sceneData) {
       const rad = sceneData.entities.find((e) => e.kind === 9);
@@ -1034,19 +1061,22 @@ import {
   // Sync live world object states (Radio ON/OFF, Chest/Door open, and carried/moved portable objects!)
   function applyWorldObjects(worldObjs) {
     if (!sceneData || !Array.isArray(worldObjs)) return;
+    const nowMs = performance.now();
     for (const wo of worldObjs) {
       const ent = sceneData.entities.find((e) => e.id === wo.id);
       if (!ent) continue;
-      // Never let stale server snapshot yank an entity out of Ana's hand or mid-throw flight!
       const isHeldByPlayer = (player.heldEntity === ent);
-      const isInFlight = thrownEntities.some((t) => t.entity === ent);
       if (ent.kind === 2 || ent.kind === 8 || ent.kind === 9) {
         if (!isHeldByPlayer && ent.kind === 9 && ent.state_open !== wo.state_open) {
           setRadioAudio(wo.state_open);
         }
         if (!isHeldByPlayer) ent.state_open = wo.state_open;
       }
-      if (isHeldByPlayer || isInFlight) continue;
+      // Strict anti-rubberband guard: never let an in-flight /api/sync snapshot yank a thrown or
+      // just-dropped object back to the player's old hand position!
+      if (!shouldAcceptServerObjectSync(ent, wo, player, thrownEntities, nowMs)) {
+        continue;
+      }
 
       const syncPos = wo.pos && (ent.tag === 'nsambo_prop' || ent.tag === 'domestic' || ent.tag === 'furniture' || Boolean(wo.carrier_actor_id));
       if (syncPos) {
@@ -1635,7 +1665,7 @@ import {
 
   // ---------- Input ----------
   const keys = new Set();
-  let queuedJump = false, queuedInteract = false, queuedGrab = false;
+  let queuedJump = false, queuedInteract = false, queuedGrab = false, queuedCrouch = false;
 
   function performPlayerThrow() {
     const cp = Math.cos(player.camPitch);
@@ -1658,15 +1688,29 @@ import {
       const ent = player.heldEntity;
       ent.carrier_actor_id = '';
       ent._lastVisualCarrier = '';
+      ent.targetPos = null;
+      ent.targetRotY = undefined;
+      ent._localControlUntil = performance.now() + 2600;
       player.heldEntity = null;
       thrownEntities.push({
         entity: ent,
-        vx: fx * 6.8,
-        vy: Math.max(2.2, fy * 5.2 + 2.8),
-        vz: fz * 6.8,
+        vx: fx * 7.2,
+        vy: Math.max(2.4, fy * 5.2 + 3.0),
+        vz: fz * 7.2,
         spin: 3.2,
         restoreSolid: Boolean(ent._origSolid),
       });
+      // Immediately clear carrier ownership on C++20 server so no in-flight sync can pull it back to hand!
+      fetch('/api/sim/action', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          type: 'drop_object',
+          entity_id: ent.entity_id || '',
+          id: ent.id,
+          x: ent.pos[0], y: ent.pos[1], z: ent.pos[2],
+          rotation_y: ent.rotation_y || 0,
+        }),
+      }).catch(() => {});
       triggerPlayerAction(player, 'throw', anaAnimPack, { duration: 0.55, eventText: `Ana lançou ${ent.name}!` });
       if (typeof cors !== 'undefined' && cors) {
         cors.recordEvent({
@@ -1873,8 +1917,12 @@ import {
       if (b) b.textContent = m === 'third_person' ? 'Câmara: 3P' : (m === 'first_person' ? 'Câmara: 1P' : 'Câmara: Free');
     }
     if (code === 'KeyC' && !keys.has('KeyC') && player.camMode !== 'free_cam') {
-      player.crouching = !player.crouching;
-      player.lastEvent = player.crouching ? 'Postura: Agachada (Crouch)' : 'Postura: Em pé';
+      if (player.parkour && player.parkour.state === 'ledge_hang') {
+        queuedCrouch = true;
+      } else {
+        player.crouching = !player.crouching;
+        player.lastEvent = player.crouching ? 'Postura: Agachada (Crouch)' : 'Postura: Em pé';
+      }
     }
     if (code === 'KeyZ' && !keys.has('KeyZ') && player.grounded && player.posture === 'standing') {
       const sf = Math.sin(player.yaw), cf = -Math.cos(player.yaw);
@@ -2033,6 +2081,7 @@ import {
       player.x = sceneData.spawn[0]; player.y = sceneData.spawn[1]; player.z = sceneData.spawn[2];
       player.vx = player.vy = player.vz = 0; player.yaw = sceneData.spawn_yaw || 0; player.camYaw = player.yaw; player.camPitch = -0.22;
       player.posture = 'standing'; player.crouching = false; player.activeFurnitureId = 0;
+      player.parkour = createParkourState();
       if (player.heldProp) { player.heldProp.heldBy = null; player.heldProp = null; }
       if (player.heldEntity) {
         player.heldEntity.carrier_actor_id = '';
@@ -2185,16 +2234,16 @@ import {
 
       if (player.camMode === 'free_cam') {
         stepFreeCamera(player, dt, fIn, rIn, upIn, sprint);
-        queuedJump = false; queuedInteract = false; queuedGrab = false;
+        queuedJump = false; queuedInteract = false; queuedGrab = false; queuedCrouch = false;
       }
 
       physAcc += dt;
       while (physAcc >= FIXED_DT) {
         if (player.camMode !== 'free_cam') {
-          stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract, queuedGrab);
+          stepPhysics(FIXED_DT, fIn, rIn, sprint, queuedJump, queuedInteract, queuedGrab, queuedCrouch);
         }
         stepNpcsLocalPhysics(npcs, FIXED_DT, sceneData, player);
-        queuedJump = false; queuedInteract = false; queuedGrab = false;
+        queuedJump = false; queuedInteract = false; queuedGrab = false; queuedCrouch = false;
         physAcc -= FIXED_DT;
         ticksThisFrame++;
       }
@@ -2202,6 +2251,9 @@ import {
       updatePlayerAnaAnimation(player, anaAnimPack, anaRigModel, sceneData, dt, handleMeleeHitCheck);
       stepDynamicProps(dynamicProps, dt, sceneData, player, player.handWorldPos);
       stepThrownEntities(thrownEntities, dt, sceneData, (landed) => {
+        landed._localControlUntil = performance.now() + 1800;
+        landed.targetPos = null;
+        landed.targetRotY = undefined;
         fetch('/api/sim/action', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

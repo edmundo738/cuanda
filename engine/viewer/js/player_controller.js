@@ -17,6 +17,10 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
 } from './animation_runtime.js';
+import {
+  createParkourState,
+  evaluateParkourAnimSample,
+} from './parkour_system.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -43,6 +47,7 @@ export function createPlayerControllerState(spawn = [0, 0, 8.8], spawnYaw = 0) {
     savedStandPos: null,
     heldProp: null,      // Reference to dynamicProp currently held in right hand
     heldEntity: null,    // Reference to world entity (Nsambo prop, Radio, furniture, etc.) held by Ana
+    parkour: createParkourState(), // Parkour & Wall-Climbing state machine
 
     // One-shot / timed action overlay
     actionClip: null,
@@ -314,7 +319,10 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
   const lying = p.posture === 'lying';
   const actionPhase = p.actionClip ? clamp(p.actionTimer / Math.max(0.15, p.actionDuration), 0, 1) : 0;
 
-  const sample = stepRetargetedAnimation(p.animState, anaAnimPack, {
+  const parkourActive = Boolean(p.parkour && p.parkour.state && p.parkour.state !== 'none');
+  const parkourSample = parkourActive ? evaluateParkourAnimSample(p.parkour, anaAnimPack) : null;
+
+  const sample = parkourSample || stepRetargetedAnimation(p.animState, anaAnimPack, {
     speed: p.horizSpeed,
     sitting,
     lying,
@@ -337,21 +345,21 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
     lookPitch: clamp(p.camPitch, -0.35, 0.35) * 0.5,
   }, dt);
 
-  const ikEnabled = !sitting && !lying && p.grounded &&
+  const ikEnabled = !parkourActive && !sitting && !lying && p.grounded &&
     !['roll', 'kick', 'death', 'recover'].includes(p.actionClip) &&
     !(overrideClip && ['sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit', 'roll', 'kick', 'death', 'recover', 'jump_start', 'jump_loop'].includes(overrideClip));
 
   const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, p.animState, {
     x: p.x, y: p.y + p.stepSmooth, z: p.z, yaw: p.yaw,
     speed: p.horizSpeed,
-    allowFootLock: !p.actionClip && !overrideClip && !p.crouching && p.horizSpeed >= 0.25,
-    dt, sceneData, sitting, lying, airborne: !p.grounded,
+    allowFootLock: !parkourActive && !p.actionClip && !overrideClip && !p.crouching && p.horizSpeed >= 0.25,
+    dt, sceneData, sitting, lying, airborne: parkourActive || !p.grounded,
     enableIK: ikEnabled,
   });
 
   p.rigSkinFlat = res.skinFlat;
   p.rigWorldMats = res.world;
-  p.activeClip = p.animState.activeClipName || 'idle';
+  p.activeClip = parkourActive ? `parkour_${p.parkour.state}` : (p.animState.activeClipName || 'idle');
 
   // Compute exact world-space position of Ana's Right Hand bone (bone 12 = rHand)!
   if (res.world && res.world[12]) {

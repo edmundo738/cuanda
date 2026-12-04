@@ -781,17 +781,22 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
         if (!ent) {
             return "{\"ok\":false,\"code\":\"OBJECT_NOT_FOUND\",\"message\":\"Objeto não encontrado.\"}";
         }
-        if (ent->carrier_actor_id == "player_001") {
+        // Allow both initial release (carrier == player_001) AND landing sync (carrier already cleared by throw)
+        // while still protecting items actively carried by an NPC!
+        if (ent->carrier_actor_id == "player_001" || ent->carrier_actor_id.empty()) {
+            const bool was_held = (ent->carrier_actor_id == "player_001");
             ent->carrier_actor_id.clear();
-            const float dx = clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 19.2f);
-            const float dy = clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 12.0f);
-            const float dz = clampf(extract_json_float(body, "z", ent->position.z), -19.2f, 19.2f);
+            const float dx = clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 96.0f);
+            const float dy = clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 16.0f);
+            const float dz = clampf(extract_json_float(body, "z", ent->position.z), -34.0f, 36.0f);
             ent->position = {dx, dy, dz};
             ent->rotation_y = extract_json_float(body, "rotation_y", ent->rotation_y);
-            if (ent->kind == EntityKind::Chair || ent->kind == EntityKind::Bed) {
+            if (was_held && (ent->kind == EntityKind::Chair || ent->kind == EntityKind::Bed)) {
                 slots_.release_slot(ent->entity_id, "player_001");
             }
-            bus_.emit("PLAYER_DROPPED_OBJECT", sim_time_, "player_001", ent->entity_id, "{}");
+            if (was_held) {
+                bus_.emit("PLAYER_DROPPED_OBJECT", sim_time_, "player_001", ent->entity_id, "{}");
+            }
         }
         return "{\"ok\":true,\"code\":\"OK\",\"state\":" + build_state_json_locked() + "}";
     }
@@ -802,9 +807,9 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
         if (!ent && num_id > 0) ent = scene_.find_by_id(num_id);
         if (ent && ent->carrier_actor_id == "player_001") {
             ent->position = {
-                clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 19.2f),
-                clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 12.0f),
-                clampf(extract_json_float(body, "z", ent->position.z), -19.2f, 19.2f),
+                clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 96.0f),
+                clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 16.0f),
+                clampf(extract_json_float(body, "z", ent->position.z), -34.0f, 36.0f),
             };
             ent->rotation_y = extract_json_float(body, "rotation_y", ent->rotation_y);
         }
