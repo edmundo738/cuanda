@@ -196,6 +196,7 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
   const speed = Math.max(0, ctx.speed || 0);
   const sitting = Boolean(ctx.sitting);
   const lying = Boolean(ctx.lying);
+  if (!ctx.kneeling) animState.kneelTime = 0;
   const postureExiting = Boolean(ctx.postureExiting);
   const wasSitting = animState.postureMode.startsWith('sit');
   const wasLying = animState.postureMode.startsWith('lie');
@@ -312,36 +313,24 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
       : ((animState.idleTime / jClip.duration) % 1);
     sample = sampleRetargetedClip(jClip, u);
     animState.activeClipName = jClip === clips.jump_start ? 'jump_start' : 'jump_loop';
-  } else if (ctx.kneeling) {
-    // Cinematic emotional kneeling pose (used in Noir Dream "VIVA!" finale!):
-    // Both knees bent deeply to the wet cobblestones, torso bowed slightly holding the letter, head tilted down.
-    const base = sampleRetargetedClip(clips.idle, (animState.idleTime / clips.idle.duration) % 1);
-    const breath = Math.sin(animState.idleTime * 1.9) * 0.015;
-    const quats = base.quats.map((q) => [q[0], q[1], q[2], q[3]]);
-    quats[0]  = qAxisAngle(1, 0, 0, 0.14);                    // pelvis slight forward tilt
-    quats[1]  = qAxisAngle(1, 0, 0, 0.22 + breath);           // spine bowed gently
-    quats[2]  = qAxisAngle(1, 0, 0, 0.18 + breath);           // chest bowed
-    quats[3]  = qAxisAngle(1, 0, 0, 0.26);                    // neck tilted toward letter
-    quats[4]  = qAxisAngle(1, 0, 0, 0.24);                    // head looking down at "VIVA!"
-    // Arms brought gently forward/down toward hands holding the letter
-    quats[6]  = qMul(qAxisAngle(1, 0, 0, -0.78), qAxisAngle(0, 0, 1, -0.22));
-    quats[7]  = qAxisAngle(1, 0, 0, -0.72);
-    quats[10] = qMul(qAxisAngle(1, 0, 0, -0.78), qAxisAngle(0, 0, 1,  0.22));
-    quats[11] = qAxisAngle(1, 0, 0, -0.72);
-    // Kneeling legs: thighs angled down/slightly forward, knees folded back cleanly onto cobblestones!
-    quats[13] = qAxisAngle(1, 0, 0, -0.35);
-    quats[14] = qAxisAngle(1, 0, 0,  1.88);
-    quats[15] = qAxisAngle(1, 0, 0,  0.42);
-    quats[16] = qAxisAngle(1, 0, 0, -0.28);
-    quats[17] = qAxisAngle(1, 0, 0,  1.82);
-    quats[18] = qAxisAngle(1, 0, 0,  0.42);
-    sample = {
-      pelvis: [0, -0.24 + breath * 0.2, 0.02],
-      quats,
-      contactL: 1.0,
-      contactR: 1.0,
-    };
-    animState.activeClipName = 'kneel';
+  } else if (ctx.kneeling && clips.kneel) {
+    // Real CC0 Quaternius UAL kneeling sequence (`Fixing_Kneeling`):
+    // 1) Smooth 1.0s standing -> grounded kneeling descent (`kneel_enter`)
+    // 2) Serene grounded kneeling hold (`kneel` ping-pong loop — zero inverted knees, never stands back up!)
+    animState.kneelTime = (animState.kneelTime || 0) + safeDt;
+    const enterClip = clips.kneel_enter;
+    if (enterClip && animState.kneelTime < enterClip.duration) {
+      const u = clamp(animState.kneelTime / Math.max(0.1, enterClip.duration), 0, 1);
+      sample = sampleRetargetedClip(enterClip, u);
+      animState.activeClipName = 'kneel';
+    } else {
+      const kClip = clips.kneel;
+      const holdT = Math.max(0, animState.kneelTime - (enterClip ? enterClip.duration : 0));
+      const cyc = ((holdT * 0.42) / Math.max(0.2, kClip.duration)) % 2;
+      const u = cyc <= 1 ? cyc : (2 - cyc);
+      sample = sampleRetargetedClip(kClip, u);
+      animState.activeClipName = 'kneel';
+    }
   } else if (ctx.blocking && clips.block) {
     const bClip = clips.block;
     const bBase = sampleRetargetedClip(bClip, (animState.idleTime / bClip.duration) % 1);

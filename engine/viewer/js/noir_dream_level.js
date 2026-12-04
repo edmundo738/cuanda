@@ -36,8 +36,17 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   const steamVents = []; // Cold fog / ground steam emitters (animated translucent rising mist columns!)
   const lightCones = []; // Volumetric amber/cyan streetlight cones!
   const doors = [];
+  const glbProps = []; // Genuine CC0 Poly Haven 3D models (street lamps, wall lamps, manholes, trash cans, bags, barrels, aircons, shutters, crates!)
+
+  const addGlbProp = (modelKey, x, y, z, scale = 1.0, rotY = 0, tint = [0.76, 0.79, 0.83]) => {
+    glbProps.push({ modelKey, pos: [x, y, z], scale, rotY, tint });
+  };
 
   const mkBox = (name, tag, pbrMat, pos, size, color = [1, 1, 1], opts = {}) => {
+    // Automatically upgrade generic PBR materials to genuine CC0 AmbientCG 1K Noir PBR maps!
+    let resolvedMat = pbrMat || 'pbr_noir_concrete';
+    if (resolvedMat === 'pbr_brick') resolvedMat = 'pbr_noir_brick';
+    else if (resolvedMat === 'pbr_concrete') resolvedMat = 'pbr_noir_concrete';
     const e = {
       id: nextId++,
       entity_id: name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + (nextId - startId),
@@ -50,7 +59,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
       solid: opts.solid !== undefined ? opts.solid : true,
       disabled: false,
       emissive: opts.emissive || 0,
-      pbrMat: pbrMat || 'pbr_stone',
+      pbrMat: resolvedMat,
       isGlass: Boolean(opts.isGlass),
       alpha: opts.alpha ?? 1.0,
       dynamic: Boolean(opts.dynamic),
@@ -65,18 +74,24 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   };
 
   // Helper: industrial tall building block with recessed dark windows & optional yellow/rust pipes!
-  const addBuilding = (name, cx, cz, w, d, h = 14.5, tint = [0.22, 0.24, 0.27], mat = 'pbr_brick') => {
+  const addBuilding = (name, cx, cz, w, d, h = 14.5, tint = [0.22, 0.24, 0.27], mat = 'pbr_noir_brick') => {
     mkBox(name, 'wall', mat, [cx, 0, cz], [w, h, d], tint);
     // Rooftop parapet trim
-    mkBox(`${name}_Trim`, 'wall', 'pbr_concrete', [cx, h, cz], [w + 0.14, 0.28, d + 0.14], [0.16, 0.18, 0.21]);
+    mkBox(`${name}_Trim`, 'wall', 'pbr_noir_concrete', [cx, h, cz], [w + 0.14, 0.28, d + 0.14], [0.16, 0.18, 0.21]);
   };
 
-  // Helper: Noir streetlight with glowing lamp head + dynamic point light + soft volumetric cone!
+  // Helper: Noir streetlight with real Poly Haven 3D lamp model + glowing emitter + dynamic point light + soft volumetric cone!
   const addStreetLamp = (name, x, y, z, color = [1.0, 0.54, 0.20], intensity = 2.6, radius = 12.5, poleSideX = 0) => {
     if (poleSideX !== 0) {
-      mkBox(`${name}_Bracket`, 'decor', 'pbr_metal', [x + poleSideX * 0.35, y + 0.08, z], [0.75, 0.08, 0.08], [0.14, 0.15, 0.17], { solid: false });
+      // Real CC0 Poly Haven industrial wall sconce mounted on alley wall!
+      const wallX = x + poleSideX * 0.58;
+      const rotY = poleSideX < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
+      addGlbProp('noir_wall_lamp', wallX, y + 0.05, z, 1.45, rotY, [0.85, 0.82, 0.78]);
+    } else if (y >= 3.8 && y <= 5.2) {
+      // Real CC0 Poly Haven freestanding Noir street lamp!
+      addGlbProp('noir_street_lamp', x, 0.0, z, y / 3.87, 0.0, [0.74, 0.76, 0.80]);
     }
-    mkBox(`${name}_Bulb`, 'decor', 'pbr_metal', [x, y, z], [0.34, 0.12, 0.22], color, { solid: false, emissive: 1.8 });
+    mkBox(`${name}_Bulb`, 'decor', 'pbr_metal', [x, y, z], [0.24, 0.10, 0.20], color, { solid: false, emissive: 2.1 });
     // Soft volumetric light haze cone descending from fixture
     const cone = mkBox(`${name}_Cone`, 'decor', 'pbr_glass', [x, Math.max(0.1, y - 2.6), z], [1.45, 2.55, 1.45], color, {
       solid: false, isGlass: true, alpha: 0.075, emissive: 0.45, noirCone: true, dynamic: true,
@@ -85,9 +100,9 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     pointLights.push({ name, pos: [x, y - 0.12, z], radius, color, intensity });
   };
 
-  // Helper: Cold-weather steam vent on cobblestones or pipe!
+  // Helper: Cold-weather steam vent rising from real Poly Haven cast-iron manhole cover!
   const addSteamVent = (name, x, y, z) => {
-    mkBox(`${name}_Grate`, 'decor', 'pbr_metal', [x, y + 0.01, z], [0.72, 0.03, 0.48], [0.12, 0.13, 0.15], { solid: false });
+    addGlbProp('noir_manhole', x, y + 0.015, z, 1.15, (x * 1.3 + z * 0.7) % 6.28, [0.58, 0.60, 0.64]);
     const puffs = [];
     for (let k = 0; k < 3; k++) {
       const p = mkBox(`${name}_Steam_${k}`, 'decor', 'pbr_glass', [x, y + 0.3 + k * 0.8, z], [0.55 + k * 0.22, 0.65, 0.55 + k * 0.22], [0.68, 0.78, 0.86], {
@@ -98,9 +113,9 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     steamVents.push({ x, y, z, puffs });
   };
 
-  // Helper: Pushable industrial metal dumpster (with wheels, lid rim, handles)
+  // Helper: Pushable industrial rusted metal dumpster (real CC0 AmbientCG Rust PBR!)
   const addDumpster = (name, x, z, bounds) => {
-    const ent = mkBox(name, 'sokoban_box', 'pbr_metal', [x, 0.02, z], [1.22, 1.12, 1.22], [0.22, 0.29, 0.26], {
+    const ent = mkBox(name, 'sokoban_box', 'pbr_noir_rust', [x, 0.02, z], [1.22, 1.12, 1.22], [0.40, 0.48, 0.44], {
       kind: 13, solid: true, dynamic: true, noirDumpster: true,
     });
     const obj = {
@@ -118,9 +133,9 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   };
 
   // =========================================================================
-  // 0. WET COBBLESTONE GROUND PLANE (Covers entire Noir Dream city footprint!)
+  // 0. WET COBBLESTONE GROUND PLANE (Real CC0 AmbientCG PavingStones005 PBR!)
   // =========================================================================
-  mkBox('Noir_Cobblestone_Ground', 'ground', 'pbr_stone', [0, -0.5, -18], [54, 0.5, 92], [0.24, 0.27, 0.31]);
+  mkBox('Noir_Cobblestone_Ground', 'ground', 'pbr_noir_cobble', [0, -0.5, -18], [54, 0.5, 92], [0.46, 0.50, 0.54]);
 
   // =========================================================================
   // ACT 1 — CLAUSTROPHOBIC STARTING ALLEY (X: -3.2..+3.2, Z: +2.6..+20.5)
@@ -153,12 +168,48 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   // Visual subtle concrete ledge accent along the climbable roof edge (Z=+5.5..+11.2, X=+3.2)
   mkBox('Noir_RoofEdge_Trim', 'decor', 'pbr_metal', [3.22, 2.04, 8.3], [0.14, 0.10, 6.8], [0.42, 0.36, 0.28], { solid: false });
 
-  // CORRUGATED ZINC SHEETS & INDUSTRIAL DEBRIS BLOCKING THE ALLEY AT Z = +2.8!
-  mkBox('Noir_ZincSheet_1', 'wall', 'pbr_metal', [-1.55, 0, 2.9], [3.3, 3.6, 0.24], [0.30, 0.27, 0.25], { rotY: 0.06 });
-  mkBox('Noir_ZincSheet_2', 'wall', 'pbr_metal', [ 1.65, 0, 2.7], [3.2, 3.3, 0.24], [0.26, 0.28, 0.31], { rotY: -0.05 });
-  mkBox('Noir_Debris_Beam', 'wall', 'pbr_dark_wood', [0.0, 0, 3.25], [2.4, 1.35, 0.72], [0.22, 0.18, 0.16]);
+  // CORRUGATED ZINC SHEETS (Real CC0 AmbientCG CorrugatedSteel005 PBR!) & INDUSTRIAL DEBRIS BLOCKING ALLEY AT Z=+2.8!
+  mkBox('Noir_ZincSheet_1', 'wall', 'pbr_noir_zinc', [-1.55, 0, 2.9], [3.3, 3.6, 0.24], [0.58, 0.56, 0.54], { rotY: 0.06 });
+  mkBox('Noir_ZincSheet_2', 'wall', 'pbr_noir_zinc', [ 1.65, 0, 2.7], [3.2, 3.3, 0.24], [0.52, 0.56, 0.60], { rotY: -0.05 });
+  mkBox('Noir_Debris_Beam', 'wall', 'pbr_noir_rust', [0.0, 0, 3.25], [2.4, 1.35, 0.72], [0.42, 0.36, 0.32]);
   // Closed overhead bridge / fire escape framing the blocked passage
-  mkBox('Noir_Alley1_Overhead', 'wall', 'pbr_metal', [0, 5.2, 3.0], [6.6, 0.45, 2.4], [0.15, 0.17, 0.19]);
+  mkBox('Noir_Alley1_Overhead', 'wall', 'pbr_noir_rust', [0, 5.2, 3.0], [6.6, 0.45, 2.4], [0.24, 0.26, 0.29]);
+
+  // Genuine CC0 Poly Haven 3D Urban Noir Dressing — Act 1 Alley!
+  addGlbProp('noir_rollershutter', -3.05, 0.0, 13.8, 1.25,  Math.PI * 0.5, [0.68, 0.66, 0.64]);
+  addGlbProp('noir_rollershutter', -3.05, 0.0,  7.4, 1.15,  Math.PI * 0.5, [0.58, 0.62, 0.66]);
+  addGlbProp('noir_aircon',        -2.98, 4.6, 15.2, 1.10,  Math.PI * 0.5, [0.70, 0.72, 0.76]);
+  addGlbProp('noir_aircon',        -2.98, 5.1,  9.2, 1.05,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
+  addGlbProp('noir_aircon',         3.02, 4.8, 14.4, 1.10, -Math.PI * 0.5, [0.68, 0.70, 0.74]);
+  addGlbProp('noir_trash_can',     -2.55, 0.07, 16.4, 1.05, 0.4,          [0.72, 0.75, 0.78]);
+  addGlbProp('noir_trashbag',      -2.45, 0.00, 15.5, 1.15, 0.9,          [0.45, 0.48, 0.52]);
+  addGlbProp('noir_trashbag',      -2.38, 0.00, 14.8, 0.95, 2.1,          [0.42, 0.45, 0.48]);
+  addGlbProp('noir_barrel',         2.45, 0.00, 15.4, 1.08, 0.3,          [0.64, 0.60, 0.56]);
+  addGlbProp('noir_barrel',         2.55, 0.00, 14.6, 1.02, 1.7,          [0.58, 0.62, 0.66]);
+  addGlbProp('noir_wooden_crate',  -2.30, 0.00,  4.5, 1.15, 0.25,         [0.64, 0.58, 0.52]);
+  addGlbProp('noir_trash_can',      2.45, 0.07,  4.4, 1.00, -0.5,         [0.66, 0.68, 0.72]);
+  // Low roof industrial dressing (aircon unit + crate beside open window)
+  addGlbProp('noir_aircon',         9.42, 2.55,  8.6, 1.15, -Math.PI * 0.5, [0.68, 0.70, 0.74]);
+  addGlbProp('noir_wooden_crate',   8.65, 2.10, 10.6, 1.10,  0.4,          [0.62, 0.58, 0.54]);
+  // Act 4 Courtyard industrial dressing
+  addGlbProp('noir_rollershutter', -5.05, 0.0, -14.8, 1.20,  Math.PI * 0.5, [0.62, 0.64, 0.68]);
+  addGlbProp('noir_aircon',        -4.98, 4.4, -12.6, 1.10,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
+  addGlbProp('noir_barrel',         3.45, 0.0, -17.8, 1.08,  0.8,           [0.64, 0.60, 0.56]);
+  addGlbProp('noir_trash_can',     -4.45, 0.07, -17.4, 1.05, 0.2,           [0.68, 0.70, 0.74]);
+  addGlbProp('noir_trashbag',      -4.20, 0.00, -16.6, 1.10, 1.5,           [0.44, 0.46, 0.50]);
+  addGlbProp('noir_wooden_crate',   3.20, 0.00, -16.6, 1.15, -0.3,          [0.62, 0.56, 0.50]);
+  // Act 5 & 6 Claustrophobic Labyrinth & Finale Alley real 3D props!
+  addGlbProp('noir_aircon',         3.35, 4.2, -24.5, 1.10, -Math.PI * 0.5, [0.66, 0.68, 0.72]);
+  addGlbProp('noir_aircon',        -2.75, 4.7, -33.8, 1.10,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
+  addGlbProp('noir_rollershutter', -2.85, 0.0, -31.2, 1.15,  Math.PI * 0.5, [0.58, 0.60, 0.64]);
+  addGlbProp('noir_barrel',        -2.20, 0.0, -25.4, 1.05,  1.1,           [0.60, 0.58, 0.54]);
+  addGlbProp('noir_trashbag',      -2.10, 0.0, -26.2, 1.10,  0.4,           [0.44, 0.46, 0.50]);
+  addGlbProp('noir_trash_can',      2.90, 0.07, -28.4, 1.02, -0.6,          [0.68, 0.70, 0.74]);
+  addGlbProp('noir_barrel',        -7.40, 0.0, -45.6, 1.05,  0.5,           [0.60, 0.58, 0.54]);
+  addGlbProp('noir_trashbag',      -7.35, 0.0, -46.5, 1.05,  2.2,           [0.44, 0.46, 0.50]);
+  addGlbProp('noir_aircon',        -7.65, 4.5, -48.0, 1.12,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
+  // Iconic solitary Noir streetlamp illuminating the "VIVA!" letter at the dead-end!
+  addGlbProp('noir_street_lamp',   -3.85, 0.0, -50.8, 1.14, -Math.PI * 0.5, [0.76, 0.78, 0.82]);
 
   // DUMPSTER #1 (Push to right wall X ≈ +2.55, Z ∈ [+5.6..+10.8] -> climb onto roof y=2.10m!)
   addDumpster('Noir_Dumpster_1', -1.55, 10.6, { minX: -2.48, maxX: 2.55, minZ: 4.35, maxZ: 15.8 });
@@ -679,6 +730,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     steamVents,
     lightCones,
     doors,
+    glbProps,
     letterEnt,
     state,
     spawn: NOIR_SPAWN,

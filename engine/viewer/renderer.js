@@ -26,7 +26,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=7.5';
+} from '/js/animation_runtime.js?v=7.6';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -71,7 +71,7 @@ import {
   createParkourState,
   stepPlayerParkour,
 } from '/js/parkour_system.js?v=6.7';
-import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=7.0';
+import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=7.6';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
@@ -82,7 +82,7 @@ import {
   createNoirAmbientAudio,
   initNoirDreamUI,
   NOIR_OBJECTIVES,
-} from '/js/noir_dream_level.js?v=7.5';
+} from '/js/noir_dream_level.js?v=7.6';
 import {
   FrustumCuller,
   SpatialHashGrid2D,
@@ -370,6 +370,23 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       .then((m) => staticGlbModels.set(name, m))
       .catch((err) => console.warn(`[CUANDA][GLB] ${name}:`, err.message));
   }
+
+  // Genuine CC0 Poly Haven 1K 3D Models for Standalone Noir Dream Level ("Beco Noir — VIVA!")
+  const noirGlbModels = new Map();
+  let noirGlbLoadStarted = false;
+  const NOIR_GLB_NAMES = [
+    'noir_street_lamp', 'noir_wall_lamp', 'noir_trash_can', 'noir_trashbag',
+    'noir_barrel', 'noir_wooden_crate', 'noir_aircon', 'noir_manhole', 'noir_rollershutter',
+  ];
+  function ensureNoirGlbModelsLoaded() {
+    if (noirGlbLoadStarted) return;
+    noirGlbLoadStarted = true;
+    for (const name of NOIR_GLB_NAMES) {
+      loadStaticGlb(gl, `/assets/house_pack/models/${name}.glb`)
+        .then((m) => noirGlbModels.set(name, m))
+        .catch((err) => console.warn(`[CUANDA][NOIR-GLB] ${name}:`, err.message));
+    }
+  }
   const diagFlags = { showRoutes: false, showFootContacts: false, showColliders: false };
   let facilityInjected = false;
   let nextDevSpawnId = 6000;
@@ -393,7 +410,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       console.log(`[CUANDA] Rigged GLB loaded for Ana (Player + Gallery + NPCs): ${model.vertCount} verts, ${model.indexCount / 3} tris, ${model.joints.length} bones`);
     })
     .catch((err) => console.warn('[CUANDA] Fallback procedural rig for Ana:', err.message));
-  fetch('/api/anim-pack/ana_animations.json?v=5.1')
+  fetch('/api/anim-pack/ana_animations.json?v=7.6')
     .then((r) => (r.ok ? r.json() : null))
     .then((pack) => {
       if (pack && pack.clips) {
@@ -1749,6 +1766,76 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       for (const pr of mdl.primitives) {
         if (pr.doubleSided) gl.disable(gl.CULL_FACE);
         gl.uniform3fv(mLoc.tint, pr.color);
+        if (pr.tex) {
+          gl.uniform1i(mLoc.useTex, 1);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pr.tex);
+        } else {
+          gl.uniform1i(mLoc.useTex, 0);
+        }
+        gl.bindVertexArray(pr.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, pr.count);
+        frameDrawMain++;
+        if (pr.doubleSided) gl.enable(gl.CULL_FACE);
+      }
+    }
+  }
+
+  function renderNoirGlbProps() {
+    if (!noirDreamActive || !noirDream || !noirDream.glbProps || noirDream.glbProps.length === 0) return;
+    const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
+    const maxDist = Math.min(apa.profile.maxDrawDist, activePass === 'shadow' ? 42 : 78);
+    const maxDistSq = maxDist * maxDist;
+    const cx = curEyePos[0], cy = curEyePos[1], cz = curEyePos[2];
+
+    for (let i = 0; i < noirDream.glbProps.length; i++) {
+      const item = noirDream.glbProps[i];
+      const mdl = noirGlbModels.get(item.modelKey);
+      if (!mdl || !mdl.primitives) continue;
+
+      const sc = item.scale || 1.0;
+      const rad = Math.max(1.4, sc * 2.5);
+      const px = item.pos[0], py = item.pos[1], pz = item.pos[2];
+      const dx = px - cx, dy = py - cy, dz = pz - cz;
+      if (activePass !== 'shadow' && (dx * dx + dy * dy + dz * dz) > maxDistSq) {
+        frameCulled++;
+        continue;
+      }
+      if (!culler.testSphere(px, py + rad * 0.4, pz, rad)) {
+        frameCulled++;
+        continue;
+      }
+      frameDrawn++;
+
+      let m = item._cachedMat;
+      if (!m) {
+        m = mat4.translate(px, py, pz);
+        if (item.rotY) m = mat4.mul(m, mat4.rotateY(item.rotY));
+        m = mat4.mul(m, mat4.scale(sc, sc, sc));
+        item._cachedMat = m;
+      }
+
+      if (activePass === 'shadow') {
+        gl.uniformMatrix4fv(sLoc.model, false, m);
+        for (const pr of mdl.primitives) {
+          if (pr.doubleSided) gl.disable(gl.CULL_FACE);
+          gl.bindVertexArray(pr.vao);
+          gl.drawArrays(gl.TRIANGLES, 0, pr.count);
+          frameDrawShadow++;
+          if (pr.doubleSided) gl.enable(gl.CULL_FACE);
+        }
+        continue;
+      }
+
+      gl.uniformMatrix4fv(mLoc.model, false, m);
+      gl.uniform2f(mLoc.uvScale, 1, 1);
+      gl.uniform1i(mLoc.uvMode, 1);
+      gl.uniform3f(mLoc.boxSize, 1, 1, 1);
+      gl.uniform1f(mLoc.highlight, 0);
+      gl.uniform1i(mLoc.usePbr, 0);
+      const itemTint = item.tint || [1, 1, 1];
+      for (const pr of mdl.primitives) {
+        if (pr.doubleSided) gl.disable(gl.CULL_FACE);
+        gl.uniform3f(mLoc.tint, pr.color[0] * itemTint[0], pr.color[1] * itemTint[1], pr.color[2] * itemTint[2]);
         if (pr.tex) {
           gl.uniform1i(mLoc.useTex, 1);
           gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pr.tex);
@@ -3220,6 +3307,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     if (!sceneData) return;
     savedMainSceneData = sceneData;
     savedMainPlayerPos = { x: player.x, y: player.y, z: player.z, yaw: player.yaw, camYaw: player.camYaw };
+    ensureNoirGlbModelsLoaded();
 
     if (!noirAudio) noirAudio = createNoirAmbientAudio();
     if (!noirUI) {
@@ -3742,7 +3830,9 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
           ? instBoxRenderer.nonInstanced
           : sceneData.entities;
         for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
-        if (!noirDreamActive) {
+        if (noirDreamActive) {
+          renderNoirGlbProps();
+        } else {
           renderStaticGlbProps();
           renderDynamicProps();
           for (const n of npcs) {
@@ -3846,7 +3936,9 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         : sceneData.entities;
       for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
       for (let i = 0; i < focusedFallback.length; i++) renderEntity(focusedFallback[i]);
-      if (!noirDreamActive) {
+      if (noirDreamActive) {
+        renderNoirGlbProps();
+      } else {
         renderStaticGlbProps();
         renderDynamicProps();
         for (const n of npcs) {

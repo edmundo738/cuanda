@@ -320,5 +320,12 @@ export function createPbrMaterialLibrary(gl) {
   registerRemotePbr('pbr_paint_mountains', 'painting-mountains', { hasNormal: false, hasRough: false, roughness: 0.42, normalStrength: 0.12, repeat: false, flipY: true, uvScale: [1, 1] });
   registerRemotePbr('pbr_paint_ship',      'painting-ship',      { hasNormal: false, hasRough: false, roughness: 0.42, normalStrength: 0.12, repeat: false, flipY: true, uvScale: [1, 1] });
 
+  // Real CC0 AmbientCG 1K PBR textures for Standalone Noir Dream Level ("Beco Noir — VIVA!")
+  registerRemotePbr('pbr_noir_cobble',   'noir_cobble_diff',   { hasNormal: false, hasRough: false, roughness: 0.34, metallic: 0.04, normalStrength: 0.92, uvScale: [0.45, 0.45] });
+  registerRemotePbr('pbr_noir_zinc',     'noir_zinc_diff',     { hasNormal: false, hasRough: false, roughness: 0.42, metallic: 0.68, normalStrength: 0.96, uvScale: [0.55, 0.55], fallbackKind: 'metal' });
+  registerRemotePbr('pbr_noir_brick',    'noir_brick_diff',    { hasNormal: false, hasRough: false, roughness: 0.86, metallic: 0.00, normalStrength: 0.92, uvScale: [0.42, 0.42] });
+  registerRemotePbr('pbr_noir_concrete', 'noir_concrete_diff', { hasNormal: false, hasRough: false, roughness: 0.78, metallic: 0.02, normalStrength: 0.82, uvScale: [0.38, 0.38] });
+  registerRemotePbr('pbr_noir_rust',     'noir_rust_diff',     { hasNormal: false, hasRough: false, roughness: 0.56, metallic: 0.54, normalStrength: 0.94, uvScale: [0.60, 0.60], fallbackKind: 'metal' });
+
   return lib;
 }

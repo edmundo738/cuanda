@@ -205,13 +205,17 @@ await test('NOIR-07: "VIVA!" interaction -> Ana kneels ("kneel") + smooth cinema
   assert.equal(finaleStarted, true, 'onFinaleStart callback fired');
 
   const animState = createCharacterAnimState();
-  const pose = stepRetargetedAnimation(animState, animPack, {
-    speed: 0,
-    vx: 0,
-    vz: 0,
-    grounded: true,
-    kneeling: true,
-  }, 1 / 60);
+  let pose = null;
+  // Step 1.2s so Ana completes the smooth standing -> kneeling descent (`kneel_enter` -> `kneel`)
+  for (let kf = 0; kf < 72; kf++) {
+    pose = stepRetargetedAnimation(animState, animPack, {
+      speed: 0,
+      vx: 0,
+      vz: 0,
+      grounded: true,
+      kneeling: true,
+    }, 1 / 60);
+  }
   assert.equal(animState.activeClipName, 'kneel', `Animation clip name must be 'kneel', got '${animState.activeClipName}'`);
   assert.equal(pose.quats.length, 19, 'Kneel pose has all 19 rig bones');
   for (let b = 0; b < 19; b++) {
@@ -219,7 +223,7 @@ await test('NOIR-07: "VIVA!" interaction -> Ana kneels ("kneel") + smooth cinema
       assert.ok(Number.isFinite(pose.quats[b][k]), `Bone ${b} quat[${k}] finite`);
     }
   }
-  assert.ok(pose.pelvis[1] < 0.0, `Pelvis lowers smoothly during kneeling (got pelvis.y=${pose.pelvis[1].toFixed(3)})`);
+  assert.ok(pose.pelvis[1] < -0.20, `Pelvis lowers smoothly onto cobblestones during kneeling (got pelvis.y=${pose.pelvis[1].toFixed(3)})`);
 
   // Step 10 seconds of cinematic crane-up transition & verify monotonic smooth camera rise!
   const camStart = level.getCinematicCamera(player);
@@ -264,17 +268,80 @@ await test('NOIR-09: Standalone UI integration & Live HTTP 200 verification', as
   const rendJs = fs.readFileSync(path.join(REPO, 'engine/viewer/renderer.js'), 'utf8');
   assert.ok(idxHtml.includes('id="btn-noir"'), 'index.html includes #btn-noir switcher');
   assert.ok(idxHtml.includes('id="btn-noir-splash"'), 'index.html includes #btn-noir-splash direct dream launcher');
-  assert.ok(idxHtml.includes('/renderer.js?v=7.5'), 'index.html loads /renderer.js?v=7.5');
+  assert.ok(idxHtml.includes('/renderer.js?v=7.6'), 'index.html loads /renderer.js?v=7.6');
   assert.ok(rendJs.includes('function enterNoirDreamLevel()'), 'renderer.js defines enterNoirDreamLevel()');
   assert.ok(rendJs.includes('function exitNoirDreamLevel()'), 'renderer.js defines exitNoirDreamLevel()');
-  assert.ok(rendJs.includes("from '/js/noir_dream_level.js?v=7.5'"), 'renderer.js imports noir_dream_level.js?v=7.5');
+  assert.ok(rendJs.includes("from '/js/noir_dream_level.js?v=7.6'"), 'renderer.js imports noir_dream_level.js?v=7.6');
+  assert.ok(rendJs.includes('function renderNoirGlbProps()'), 'renderer.js renders real CC0 Poly Haven Noir GLB props');
 
-  const r1 = await httpGet('http://127.0.0.1:8080/js/noir_dream_level.js?v=7.5');
-  assert.equal(r1.status, 200, 'Live server serves /js/noir_dream_level.js?v=7.5');
+  const r1 = await httpGet('http://127.0.0.1:8080/js/noir_dream_level.js?v=7.6');
+  assert.equal(r1.status, 200, 'Live server serves /js/noir_dream_level.js?v=7.6');
   assert.ok(r1.body.includes('VIVA!'), 'Served noir_dream_level.js contains "VIVA!" finale');
 
-  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=7.5');
-  assert.equal(r2.status, 200, 'Live server serves /renderer.js?v=7.5');
+  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=7.6');
+  assert.equal(r2.status, 200, 'Live server serves /renderer.js?v=7.6');
+});
+
+await test('NOIR-10: Anatomical 3D knee-bend audit on real CC0 Quaternius UAL clips.kneel (zero inverted knees!)', () => {
+  const kClip = animPack.clips.kneel;
+  assert.ok(kClip, 'ana_animations.json contains real retargeted clips.kneel');
+  assert.equal(kClip.sourceClip, 'Fixing_Kneeling', 'clips.kneel comes from Quaternius UAL Fixing_Kneeling');
+  assert.equal(kClip.license, 'CC0-1.0', 'clips.kneel is CC0-1.0');
+
+  // Evaluate real 19-bone FK on ana_rigged.glb to verify shins bend BACKWARD (+Z when Ana faces -Z)!
+  const anaBuf = fs.readFileSync(path.join(REPO, 'assets/studio_models/ana_rigged.glb'));
+  const anaJson = JSON.parse(anaBuf.subarray(20, 20 + anaBuf.readUInt32LE(12)).toString('utf8'));
+  const { joints, parents } = anaJson.extras.cuandaRig;
+
+  const qMul = (a, b) => [
+    a[3]*b[0] + a[0]*b[3] + a[1]*b[2] - a[2]*b[1],
+    a[3]*b[1] - a[0]*b[2] + a[1]*b[3] + a[2]*b[0],
+    a[3]*b[2] + a[0]*b[1] - a[1]*b[0] + a[2]*b[3],
+    a[3]*b[3] - a[0]*b[0] - a[1]*b[1] - a[2]*b[2],
+  ];
+  const qRot = (q, v) => {
+    const [qx, qy, qz, qw] = q;
+    const [vx, vy, vz] = v;
+    const tx = 2 * (qy * vz - qz * vy), ty = 2 * (qz * vx - qx * vz), tz = 2 * (qx * vy - qy * vx);
+    return [vx + qw * tx + (qy * tz - qz * ty), vy + qw * ty + (qz * tx - qx * tz), vz + qw * tz + (qx * ty - qy * tx)];
+  };
+
+  for (let fi = 0; fi < kClip.frames.length; fi++) {
+    const fr = kClip.frames[fi];
+    const wPos = new Array(19);
+    const wRot = new Array(19);
+    wPos[0] = [joints[0][0] + fr.p[0], joints[0][1] + fr.p[1], joints[0][2] + fr.p[2]];
+    wRot[0] = [fr.q[0], fr.q[1], fr.q[2], fr.q[3]];
+    for (let b = 1; b < 19; b++) {
+      const p = parents[b];
+      const rel = [joints[b][0] - joints[p][0], joints[b][1] - joints[p][1], joints[b][2] - joints[p][2]];
+      const r = qRot(wRot[p], rel);
+      wPos[b] = [wPos[p][0] + r[0], wPos[p][1] + r[1], wPos[p][2] + r[2]];
+      wRot[b] = qMul(wRot[p], [fr.q[b*4], fr.q[b*4+1], fr.q[b*4+2], fr.q[b*4+3]]);
+    }
+    const lShinDz = wPos[15][2] - wPos[14][2]; // ankle.z - knee.z (> 0 means natural backward bend!)
+    const rShinDz = wPos[18][2] - wPos[17][2];
+    assert.ok(lShinDz > 0.04, `Frame ${fi}: Left shin must bend backward (ankle.z-knee.z=${lShinDz.toFixed(3)})`);
+    assert.ok(rShinDz > 0.15, `Frame ${fi}: Right kneeling shin must bend backward (ankle.z-knee.z=${rShinDz.toFixed(3)})`);
+    assert.ok(wPos[17][1] >= 0.04 && wPos[17][1] <= 0.16, `Frame ${fi}: Right knee grounded naturally (y=${wPos[17][1].toFixed(3)}m)`);
+  }
+});
+
+await test('NOIR-11: Genuine CC0 Poly Haven 3D models (9 GLBs) & AmbientCG PBR textures (5 JPGs) served live', async () => {
+  assert.ok(Array.isArray(level.glbProps) && level.glbProps.length >= 30, `Expected >=30 placed Poly Haven 3D props, got ${level.glbProps?.length}`);
+  const glbs = [
+    'noir_street_lamp', 'noir_wall_lamp', 'noir_trash_can', 'noir_trashbag',
+    'noir_barrel', 'noir_wooden_crate', 'noir_aircon', 'noir_manhole', 'noir_rollershutter',
+  ];
+  for (const g of glbs) {
+    const res = await httpGet(`http://127.0.0.1:8080/assets/house_pack/models/${g}.glb`);
+    assert.equal(res.status, 200, `Live server serves Poly Haven CC0 model /assets/house_pack/models/${g}.glb`);
+  }
+  const texs = ['noir_cobble_diff', 'noir_zinc_diff', 'noir_brick_diff', 'noir_concrete_diff', 'noir_rust_diff'];
+  for (const t of texs) {
+    const res = await httpGet(`http://127.0.0.1:8080/assets/house_pack/textures/${t}.jpg`);
+    assert.equal(res.status, 200, `Live server serves AmbientCG CC0 PBR texture /assets/house_pack/textures/${t}.jpg`);
+  }
 });
 
 console.log(`\n══════════════════════════════════════════════════════════════════`);
