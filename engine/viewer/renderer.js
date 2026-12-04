@@ -30,7 +30,7 @@ import {
   stepAnimationGallery,
   stepDynamicProps,
   createSignTexture,
-} from '/js/facility_world.js?v=5.7';
+} from '/js/facility_world.js?v=6.4';
 import {
   createPlayerControllerState,
   triggerPlayerAction,
@@ -71,6 +71,7 @@ import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
+import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.4';
 
 (() => {
   'use strict';
@@ -991,7 +992,8 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
     const overPlayableFloor =
       (player.x >= -20.0 && player.x <= 20.0 && player.z >= -20.0 && player.z <= 20.0) ||
       (player.x >= 18.0 && player.x <= 96.5 && player.z >= -34.5 && player.z <= 36.5) ||
-      (player.x >= -78.5 && player.x <= -33.6 && player.z >= -26.5 && player.z <= 22.5);
+      (player.x >= -78.5 && player.x <= -33.6 && player.z >= -26.5 && player.z <= 22.5) ||
+      (player.x >= -15.5 && player.x <= 15.5 && player.z >= 19.0 && player.z <= 52.0);
     if (overPlayableFloor && player.y < 0.0) {
       player.y = 0.0;
       if (player.vy < 0) player.vy = 0;
@@ -1136,8 +1138,20 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
         const d = Math.hypot(dx, dz);
         if (d < nearFurnD) { nearFurnD = d; nearFacFurn = e; }
       }
+      // 4b. Check nearby Pushable Sokoban Crate (kind = 13)
+      const nearSokobanCrate = sokobanSanctuary ? sokobanSanctuary.findNearbyCrate(player) : null;
 
-      if (nearProp) {
+      if (nearSokobanCrate) {
+        player.focusId = nearSokobanCrate.ent.id;
+        player.focusLabel = `${nearSokobanCrate.ent.name} [Andar contra ela ou E: Empurrar · Backspace: Desfazer]`;
+        if (interactPressed) {
+          const pushed = sokobanSanctuary.pushCrateByInteract(player, nearSokobanCrate.idx);
+          if (pushed) {
+            triggerPlayerAction(player, 'interact', anaAnimPack, { duration: 0.28, eventText: player.lastEvent });
+          }
+          return;
+        }
+      } else if (nearProp) {
         player.focusPropId = nearProp.id;
         player.focusLabel = `${nearProp.name} [E / G: Pegar com a mão]`;
         if (interactPressed || grabPressed) {
@@ -1343,6 +1357,14 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
     // Show contextual Parkour wall/vault prompt when no interactable item is focused
     if (!player.focusLabel && pkRes && pkRes.prompt) {
       player.focusLabel = pkRes.prompt;
+    }
+
+    // 3D Sokoban Puzzle Sanctuary tick (Walk-Push physics, smooth crate slides, glass reward gate & contextual HUD!)
+    if (sokobanSanctuary) {
+      sokobanSanctuary.update(dt, player, wx, wz);
+      if (sokobanHud) {
+        sokobanHud.setVisible(sokobanSanctuary.isPlayerInsideZone(player));
+      }
     }
 
     // Spatial volume attenuation for radio (follows Radio_01 even when carried in Ana's hand!)
@@ -1961,6 +1983,36 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
       return;
     }
 
+    // 8b. Pushable 3D Sokoban Puzzle Crate (kind = 13): hardwood crate, dark iron corner trims & glowing gem core!
+    if (e.kind === 13) {
+      const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
+      const [w, h, d] = e.size;
+      const bodyCol = e.onGoal ? [0.24, 0.78, 0.44] : (e.color || [0.84, 0.56, 0.24]);
+      const trimCol = e.onGoal ? [0.16, 0.44, 0.28] : [0.34, 0.24, 0.16];
+      const metalCol = e.onGoal ? [0.76, 0.96, 0.84] : [0.84, 0.70, 0.34];
+      // Main wooden core
+      drawPart(base, 0, 0.03, 0, w - 0.08, h - 0.06, d - 0.08, 'wood', bodyCol, hl, true, 'pbr_doorwood');
+      // 4 sturdy corner posts
+      const cx = w * 0.5 - 0.055, cz = d * 0.5 - 0.055;
+      drawPart(base, -cx, 0, -cz, 0.11, h, 0.11, 'wood', trimCol, hl, true, 'pbr_metal');
+      drawPart(base,  cx, 0, -cz, 0.11, h, 0.11, 'wood', trimCol, hl, true, 'pbr_metal');
+      drawPart(base, -cx, 0,  cz, 0.11, h, 0.11, 'wood', trimCol, hl, true, 'pbr_metal');
+      drawPart(base,  cx, 0,  cz, 0.11, h, 0.11, 'wood', trimCol, hl, true, 'pbr_metal');
+      // Top & bottom metallic/brass rims
+      drawPart(base, 0, 0.0,      0, w, 0.08, d, 'metal', trimCol, hl, true, 'pbr_metal');
+      drawPart(base, 0, h - 0.08, 0, w, 0.08, d, 'metal', trimCol, hl, true, 'pbr_metal');
+      // Side cross-bands
+      drawPart(base, 0, h * 0.46, 0, w + 0.015, 0.09, d * 0.34, 'metal', metalCol, hl, true, 'pbr_metal');
+      drawPart(base, 0, h * 0.46, 0, w * 0.34, 0.09, d + 0.015, 'metal', metalCol, hl, true, 'pbr_metal');
+      // Emissive rune/gem plate on top (shines vibrant emerald green when locked onto a goal pad!)
+      const gemEmissive = e.onGoal ? 0.88 : (e.emissive || 0.16);
+      const gemCol = e.onGoal ? [0.22, 1.0, 0.55] : [1.0, 0.78, 0.28];
+      if (activePass === 'main') gl.uniform1f(mLoc.emissive, gemEmissive);
+      drawPart(base, 0, h - 0.01, 0, w * 0.44, 0.055, d * 0.44, 'metal', gemCol, hl, false, null);
+      if (activePass === 'main') gl.uniform1f(mLoc.emissive, 0.0);
+      return;
+    }
+
     // 9. Standard Architectural Box (supports real PBR Normal+Roughness+AO materials & paintings!)
     const pm = e.pbrMat && pbrLib[e.pbrMat];
     const isPainting = e.pbrMat && e.pbrMat.startsWith('pbr_paint_');
@@ -1969,7 +2021,10 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
     let m = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
     if (e.rotation_y) m = mat4.mul(m, mat4.rotateY(e.rotation_y));
     m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
+    const useEmissive = (activePass === 'main' && e.emissive > 0);
+    if (useEmissive) gl.uniform1f(mLoc.emissive, e.emissive);
     drawVAO(unitBoxVAO, m, e.material, c, uvScale, uvMode, e.size, hl, true, null, false, e.pbrMat || null);
+    if (useEmissive) gl.uniform1f(mLoc.emissive, 0.0);
   }
 
   function ensureNpcSkinInstance(npc) {
@@ -2701,7 +2756,17 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
       triggerPlayerAction(player, 'hit_head', anaAnimPack, { eventText: 'Teste de Recuperação: Hit -> Queda -> Levantar!' });
     }
     if (code === 'KeyP') togglePsx();
-    if (code === 'KeyR') resetPlayer();
+    if (code === 'Backspace' && sokobanSanctuary && sokobanSanctuary.isPlayerInsideZone(player)) {
+      e.preventDefault();
+      sokobanSanctuary.undoMove();
+    }
+    if (code === 'KeyR') {
+      if (sokobanSanctuary && sokobanSanctuary.isPlayerInsideZone(player)) {
+        sokobanSanctuary.resetLevel(player);
+      } else {
+        resetPlayer();
+      }
+    }
     keys.add(code);
   });
   window.addEventListener('keyup', (e) => {
@@ -2806,6 +2871,8 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
 
   let houseSics = null;
   let houseSicsReport = null;
+  let sokobanSanctuary = null;
+  let sokobanHud = null;
 
   const sicsInspector = initSicsInspectorUI({
     getSics: () => houseSics,
@@ -2820,6 +2887,15 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
   if (btnShader) btnShader.addEventListener('click', () => shaderStudio.toggle());
   const btnSics = document.getElementById('btn-sics');
   if (btnSics) btnSics.addEventListener('click', () => sicsInspector.toggle());
+  const btnPuzzle = document.getElementById('btn-puzzle');
+  if (btnPuzzle) btnPuzzle.addEventListener('click', () => {
+    player.x = 0.0; player.y = 0.03; player.z = 23.2;
+    player.vx = player.vy = player.vz = 0;
+    player.yaw = Math.PI; player.camYaw = Math.PI;
+    player.posture = 'standing'; player.crouching = false;
+    player.lastEvent = '🧩 Bem-vinda ao Santuário Sokoban 3D! Empurra as caixas para os alvos dourados.';
+    if (sokobanHud) { sokobanHud.setVisible(true); sokobanHud.update(); }
+  });
   const btnReport = document.getElementById('btn-report');
   if (btnReport) btnReport.addEventListener('click', () => { pendingReportOpen = true; });
   const btnCam = document.getElementById('btn-cam');
@@ -2885,6 +2961,22 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
           });
         }
       }
+      // Open clean 6.0m South Portal at X in [-3.0 .. +3.0] in Arena_South_Wall so the Sokoban Sanctuary promenade connects seamlessly!
+      const sWall = sceneData.entities.find((e) => e.name === 'Arena_South_Wall');
+      if (sWall && sWall.size[0] > 30) {
+        // West segment: x in [-20.0 .. -3.0] (length 17.0m, center -11.5m)
+        sWall.pos[0] = -11.5;
+        sWall.size[0] = 17.0;
+        // East segment: x in [+3.0 .. +20.0] (length 17.0m, center +11.5m)
+        sceneData.entities.push({
+          ...sWall,
+          id: 993,
+          entity_id: 'arena_south_wall_east',
+          name: 'Arena_South_Wall_East',
+          pos: [11.5, sWall.pos[1], sWall.pos[2]],
+          size: [17.0, sWall.size[1], sWall.size[2]],
+        });
+      }
       const fac = buildFacilityExpansion(1000);
       for (const fe of fac.entities) sceneData.entities.push(fe);
       dynamicProps = fac.dynamicProps;
@@ -2895,6 +2987,22 @@ import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
       houseWfcInfo = house.wfc;
       houseSics = house.sics;
       houseSicsReport = house.sicsReport;
+
+      // 3D Sokoban Puzzle Sanctuary (South Zone: Z = +20..+48, 3 progressive A*-verified levels!)
+      sokobanSanctuary = createSokobanSanctuary(3400, {
+        onRewardKz: (kz) => { pendingBonusKz += kz; },
+        onEventMsg: (msg) => { player.lastEvent = msg; },
+        onStateChange: () => { if (sokobanHud) sokobanHud.update(); },
+      });
+      for (const se of sokobanSanctuary.entities) sceneData.entities.push(se);
+      for (const sg of sokobanSanctuary.signs) sceneData.entities.push(sg);
+      if (!sokobanHud) {
+        sokobanHud = initSokobanHudUI({
+          getSanctuary: () => sokobanSanctuary,
+          getPlayer: () => player,
+        });
+      }
+      sokobanHud.update();
 
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       maybeBuildGallery();
