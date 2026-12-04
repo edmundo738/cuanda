@@ -20,6 +20,7 @@ import {
 import {
   createParkourState,
   evaluateParkourAnimSample,
+  computeParkourHandIKTargets,
 } from './parkour_system.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -349,16 +350,59 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
     !['roll', 'kick', 'death', 'recover'].includes(p.actionClip) &&
     !(overrideClip && ['sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit', 'roll', 'kick', 'death', 'recover', 'jump_start', 'jump_loop'].includes(overrideClip));
 
+  // AAA Parkour & Climbing Hand-IK (Edges + Top Surface + Mid-Air Anticipatory Ledge Reach!)
+  const rawHandIK = (!sitting && !lying && !overrideClip)
+    ? computeParkourHandIKTargets(p, p.parkour, sceneData)
+    : null;
+  if (!p._handIkSmooth) {
+    p._handIkSmooth = { lW: 0, rW: 0, lPos: null, rPos: null, lNrm: [0, 1, 0], rNrm: [0, 1, 0], mode: '' };
+  }
+  const sm = p._handIkSmooth;
+  const blendPos = 1 - Math.exp(-26.0 * dt);
+  const blendWIn = 1 - Math.exp(-20.0 * dt);
+  const blendWOut = 1 - Math.exp(-16.0 * dt);
+  if (rawHandIK) {
+    sm.mode = rawHandIK.mode || 'parkour';
+    const updSide = (src, posKey, wKey, nrmKey) => {
+      if (src && src.pos && src.weight > 0.01) {
+        if (!sm[posKey] || sm[wKey] < 0.05) sm[posKey] = [...src.pos];
+        else {
+          sm[posKey][0] += (src.pos[0] - sm[posKey][0]) * blendPos;
+          sm[posKey][1] += (src.pos[1] - sm[posKey][1]) * blendPos;
+          sm[posKey][2] += (src.pos[2] - sm[posKey][2]) * blendPos;
+        }
+        sm[wKey] += (src.weight - sm[wKey]) * blendWIn;
+        if (src.normal) sm[nrmKey] = src.normal;
+      } else {
+        sm[wKey] += (0 - sm[wKey]) * blendWOut;
+      }
+    };
+    updSide(rawHandIK.left,  'lPos', 'lW', 'lNrm');
+    updSide(rawHandIK.right, 'rPos', 'rW', 'rNrm');
+  } else {
+    sm.lW *= Math.exp(-16.0 * dt);
+    sm.rW *= Math.exp(-16.0 * dt);
+    if (sm.lW < 0.01) sm.lW = 0;
+    if (sm.rW < 0.01) sm.rW = 0;
+  }
+  const activeHandIK = (sm.lW > 0.01 || sm.rW > 0.01) ? {
+    mode: sm.mode,
+    left:  sm.lPos && sm.lW > 0.01 ? { pos: sm.lPos, weight: sm.lW, normal: sm.lNrm } : null,
+    right: sm.rPos && sm.rW > 0.01 ? { pos: sm.rPos, weight: sm.rW, normal: sm.rNrm } : null,
+  } : null;
+
   const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, p.animState, {
     x: p.x, y: p.y + p.stepSmooth, z: p.z, yaw: p.yaw,
     speed: p.horizSpeed,
     allowFootLock: !parkourActive && !p.actionClip && !overrideClip && !p.crouching && p.horizSpeed >= 0.25,
     dt, sceneData, sitting, lying, airborne: parkourActive || !p.grounded,
     enableIK: ikEnabled,
+    handIK: activeHandIK,
   });
 
   p.rigSkinFlat = res.skinFlat;
   p.rigWorldMats = res.world;
+  p.lastHandIkDiag = res.diag;
   p.activeClip = parkourActive ? `parkour_${p.parkour.state}` : (p.animState.activeClipName || 'idle');
 
   // Compute exact world-space position of Ana's Right Hand bone (bone 12 = rHand)!

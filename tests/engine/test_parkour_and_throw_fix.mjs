@@ -24,7 +24,13 @@ import {
   probeWallAndLedge,
   stepPlayerParkour,
   evaluateParkourAnimSample,
+  detectLedgeTwoStepRaycast,
+  computeParkourHandIKTargets,
 } from '../../engine/viewer/js/parkour_system.js';
+import {
+  createCharacterAnimState,
+  computeGroundedRigSkinMatrices,
+} from '../../engine/viewer/js/animation_runtime.js';
 import {
   isInsideRampSolid,
   rampFootprintHeight,
@@ -371,6 +377,140 @@ await runTest('COLLIDE-03: Vault sobre corrimão elevado (Track1_Rail_S) solta n
   assert.equal(probe.vaultAirDrop, true, 'Elevated bridge railing drop must enable vaultAirDrop');
   assert.ok(probe.vaultLanding[1] >= 2.35, `Vault must release at deck height (${probe.vaultLanding[1].toFixed(2)}m), not snap 2.4m down`);
   return `collidesAt + frame guard verified; elevated railing vault releases cleanly at y=${probe.vaultLanding[1].toFixed(2)}m (airDrop=true)`;
+});
+
+// Helper: load Ana's real 19-bone skeleton from ana_rigged.glb + ana_animations.json
+function loadRealAnaRig() {
+  const buf = fs.readFileSync('assets/studio_models/ana_rigged.glb');
+  const jsonLen = buf.readUInt32LE(12);
+  const gltf = JSON.parse(buf.slice(20, 20 + jsonLen).toString('utf8'));
+  const animPack = JSON.parse(fs.readFileSync('assets/animation_library/integrated/ana_animations.json', 'utf8'));
+  return { joints: gltf.extras.cuandaRig.joints, parents: gltf.extras.cuandaRig.parents, animPack };
+}
+const realRig = loadRealAnaRig();
+
+function boneDist(worldMats, a, b) {
+  const ma = worldMats[a], mb = worldMats[b];
+  return Math.hypot(ma[12] - mb[12], ma[13] - mb[13], ma[14] - mb[14]);
+}
+
+await runTest('HANDIK-01: Two-Step Raycast Ledge Detection encontra parede, normal, face de cima e mãos pela largura dos ombros', async () => {
+  // Place Ana facing Climb_Wall_140cm (center x=6.4, z=0.6, size=[3.2, 1.4, 0.9] -> front +Z face at z=1.05, topY=1.40)
+  const p = makePlayer(6.4, 0.0, 1.55, 0.0); // yaw=0 faces -Z toward Climb_Wall_140cm
+  const det = detectLedgeTwoStepRaycast(p, fullScene, 1.05, 0.12);
+  assert.ok(det, 'Two-Step Raycast must detect Climb_Wall_140cm without manual tags');
+  assert.equal(det.entity.name, 'Climb_Wall_140cm');
+  assert.ok(Math.abs(det.wallNormal[2] - 1.0) < 0.01, `Wall normal must face +Z (got ${det.wallNormal})`);
+  assert.ok(Math.abs(det.topY - 1.40) < 0.02, `Downward top ray must find top face at y=1.40m (got ${det.topY})`);
+  assert.ok(Math.abs(det.topNormal[1] - 1.0) < 0.01, 'Top surface normal must point +Y');
+  const handSpan = Math.hypot(det.rightHandPos[0] - det.leftHandPos[0], det.rightHandPos[2] - det.leftHandPos[2]);
+  assert.ok(handSpan >= 0.30 && handSpan <= 0.44, `Left/Right hand spacing must match Ana shoulder width (~0.36m, got ${handSpan.toFixed(3)}m)`);
+  assert.ok(det.leftHandPos[2] < 1.05 && det.rightHandPos[2] < 1.05, 'Hand targets must sit inward onto top face past edge z=1.05');
+  return `Detected ${det.entity.name} topY=${det.topY.toFixed(2)}m, wallN=[${det.wallNormal}], span=${handSpan.toFixed(2)}m`;
+});
+
+await runTest('HANDIK-02: Two-Bone Arm IK crava ambas as mãos na borda (ledge_hang) e na face superior (climb_up) preservando tamanho dos ossos', async () => {
+  const { joints, parents, animPack } = realRig;
+  const restLUpper = Math.hypot(joints[7][0]-joints[6][0], joints[7][1]-joints[6][1], joints[7][2]-joints[6][2]);
+  const restLFore  = Math.hypot(joints[8][0]-joints[7][0], joints[8][1]-joints[7][1], joints[8][2]-joints[7][2]);
+  const restRUpper = Math.hypot(joints[11][0]-joints[10][0], joints[11][1]-joints[10][1], joints[11][2]-joints[10][2]);
+  const restRFore  = Math.hypot(joints[12][0]-joints[11][0], joints[12][1]-joints[11][1], joints[12][2]-joints[11][2]);
+
+  // Simulate Ledge Hang on High Wall (ledgeY=2.55, feet at y=2.55 - 1.28 = 1.27m — Ana's calibrated reach!)
+  const highWall = fullScene.entities.find((e) => e.name === 'Parkour_High_Wall_2.55m');
+  assert.ok(highWall, 'Parkour_High_Wall_2.55m must exist');
+  const wb = [
+    highWall.pos[0] - highWall.size[0]*0.5, highWall.pos[1], highWall.pos[2] - highWall.size[2]*0.5,
+    highWall.pos[0] + highWall.size[0]*0.5, highWall.pos[1] + highWall.size[1], highWall.pos[2] + highWall.size[2]*0.5,
+  ];
+  const p = makePlayer(wb[0] - 0.30, wb[4] - 1.28, highWall.pos[2], Math.PI * 0.5); // Facing +X toward west face of wall
+  p.grounded = false;
+  p.parkour.state = 'ledge_hang';
+  p.parkour.wallBox = wb;
+  p.parkour.wallName = highWall.name;
+  p.parkour.normalX = -1; p.parkour.normalZ = 0;
+  p.parkour.ledgeY = wb[4];
+
+  const handTargets = computeParkourHandIKTargets(p, p.parkour, fullScene);
+  assert.ok(handTargets && handTargets.mode === 'ledge_hang');
+  const sample = evaluateParkourAnimSample(p.parkour, animPack);
+  const animState = createCharacterAnimState();
+  const res = computeGroundedRigSkinMatrices(joints, parents, sample, animState, {
+    x: p.x, y: p.y, z: p.z, yaw: p.yaw, dt: 1/60, airborne: true, enableIK: false, handIK: handTargets,
+  });
+
+  assert.equal(res.diag.handIkActive, true, 'Hand IK must be active during ledge_hang');
+  assert.ok(Math.abs(res.diag.lHandWorld[1] - wb[4]) < 0.14, `Left hand must reach ledge height (y=${res.diag.lHandWorld[1].toFixed(2)} vs ledge=${wb[4]})`);
+  assert.ok(Math.abs(res.diag.rHandWorld[1] - wb[4]) < 0.14, `Right hand must reach ledge height (y=${res.diag.rHandWorld[1].toFixed(2)} vs ledge=${wb[4]})`);
+
+  // Verify ZERO arm bone stretching!
+  assert.ok(Math.abs(boneDist(res.world, 6, 7) - restLUpper) < 0.005, 'Left upper arm length must stay exact');
+  assert.ok(Math.abs(boneDist(res.world, 7, 8) - restLFore) < 0.005, 'Left forearm length must stay exact');
+  assert.ok(Math.abs(boneDist(res.world, 10, 11) - restRUpper) < 0.005, 'Right upper arm length must stay exact');
+  assert.ok(Math.abs(boneDist(res.world, 11, 12) - restRFore) < 0.005, 'Right forearm length must stay exact');
+
+  // Now check Climb-Up Phase 2 (u=0.65): hands advance firmly onto the TOP FACE (inward >= 0.24m)!
+  p.parkour.state = 'climb_up';
+  p.parkour.duration = 0.56;
+  p.parkour.timer = 0.36; // u ~ 0.64
+  const climbTargets = computeParkourHandIKTargets(p, p.parkour, fullScene);
+  assert.ok(climbTargets && climbTargets.mode === 'climb_up');
+  assert.ok(climbTargets.inwardDepth >= 0.22, `Climb-up Phase 2 must place hands flat ON TOP FACE (inward=${climbTargets.inwardDepth.toFixed(2)}m)`);
+  assert.ok(climbTargets.left.pos[0] > wb[0] + 0.18 && climbTargets.right.pos[0] > wb[0] + 0.18, 'Hands must plant on top face past edge');
+
+  return `Ledge-Hang hands y=[${res.diag.lHandWorld[1].toFixed(2)}, ${res.diag.rHandWorld[1].toFixed(2)}] on ${wb[4]}m ledge + Climb-Up top-face inward=${climbTargets.inwardDepth.toFixed(2)}m (0mm bone stretch)`;
+});
+
+await runTest('HANDIK-03: Vault apoia mãos na face superior do obstáculo com transição suave de IK Weight (0 -> 1 -> 0)', async () => {
+  const vaultWall = fullScene.entities.find((e) => e.name === 'Parkour_Vault_Wall_1.05m');
+  assert.ok(vaultWall, 'Parkour_Vault_Wall_1.05m must exist');
+  const wb = [
+    vaultWall.pos[0] - vaultWall.size[0]*0.5, vaultWall.pos[1], vaultWall.pos[2] - vaultWall.size[2]*0.5,
+    vaultWall.pos[0] + vaultWall.size[0]*0.5, vaultWall.pos[1] + vaultWall.size[1], vaultWall.pos[2] + vaultWall.size[2]*0.5,
+  ];
+  const p = makePlayer(vaultWall.pos[0], wb[4] - 0.55, vaultWall.pos[2], Math.PI * 0.5);
+  p.parkour.state = 'vault';
+  p.parkour.wallBox = wb;
+  p.parkour.wallName = vaultWall.name;
+  p.parkour.normalX = -1; p.parkour.normalZ = 0;
+  p.parkour.ledgeY = wb[4];
+  p.parkour.duration = 0.56;
+  p.parkour.midPos = [vaultWall.pos[0], wb[4] + 0.08, vaultWall.pos[2]];
+
+  // Start (u=0.05): fading in
+  p.parkour.timer = 0.028;
+  const tStart = computeParkourHandIKTargets(p, p.parkour, fullScene);
+  assert.ok(tStart && tStart.left.weight > 0.1 && tStart.left.weight < 0.85, 'Vault entry should blend IK weight smoothly');
+
+  // Mid-vault (u=0.40): full hand plant on TOP FACE!
+  p.parkour.timer = 0.224;
+  const tMid = computeParkourHandIKTargets(p, p.parkour, fullScene);
+  assert.ok(tMid && tMid.left.weight >= 0.99 && tMid.right.weight >= 0.99, 'Mid-vault must have full IK weight = 1.0');
+  assert.ok(Math.abs(tMid.left.pos[1] - (wb[4] + 0.025)) < 0.02, 'Vault hands must rest flush on top surface');
+
+  // Exit (u=0.96): released smoothly back to 0!
+  p.parkour.timer = 0.54;
+  const tEnd = computeParkourHandIKTargets(p, p.parkour, fullScene);
+  assert.equal(tEnd, null, 'Vault exit must smoothly release Hand-IK back to 0');
+  return `Vault IK weight ramp verified: entry=${tStart.left.weight.toFixed(2)} -> mid=${tMid.left.weight.toFixed(2)} (topY=${tMid.left.pos[1].toFixed(2)}m) -> exit=0.00`;
+});
+
+await runTest('HANDIK-04: Salto no ar perto de borda aciona alcance antecipatório (airborne_reach) para a quina do objeto', async () => {
+  // Ana jumps in mid-air near Climb_Wall_140cm (topY=1.40m, front +Z face at z=1.05m)
+  const p = makePlayer(6.4, 0.35, 1.50, 0.0); // airborne y=0.35, dist=0.45m from wall
+  p.grounded = false;
+  p.parkour.state = 'none';
+
+  const reach = computeParkourHandIKTargets(p, p.parkour, fullScene);
+  assert.ok(reach && reach.mode === 'airborne_reach', 'Jumping near climbable edge must trigger airborne_reach Hand-IK');
+  assert.ok(reach.left.weight > 0.40 && reach.right.weight > 0.40, `Reach IK weight should ramp up smoothly near edge (got ${reach.left.weight.toFixed(2)})`);
+  assert.ok(Math.abs(reach.ledgeY - 1.40) < 0.02, 'Reach target must lock onto object upper edge y=1.40m');
+
+  // Verify far away from any obstacle returns null (IK weight = 0)
+  const pFar = makePlayer(0.0, 0.50, 8.8, 0.0);
+  pFar.grounded = false;
+  assert.equal(computeParkourHandIKTargets(pFar, pFar.parkour, fullScene), null, 'Open-air jump far from walls must NOT trigger Hand-IK');
+  return `Mid-air reach locked onto ${reach.wallName} (ledgeY=${reach.ledgeY.toFixed(2)}m, weight=${reach.left.weight.toFixed(2)})`;
 });
 
 const passed = results.filter((r) => r.pass).length;

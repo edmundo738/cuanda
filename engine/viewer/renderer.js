@@ -22,7 +22,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=6.6';
+} from '/js/animation_runtime.js?v=6.7';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -38,7 +38,7 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=5.5';
+} from '/js/player_controller.js?v=6.7';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
@@ -65,7 +65,7 @@ import {
 import {
   createParkourState,
   stepPlayerParkour,
-} from '/js/parkour_system.js?v=6.5';
+} from '/js/parkour_system.js?v=6.7';
 import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';

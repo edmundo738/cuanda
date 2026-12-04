@@ -545,8 +545,115 @@ function solveTwoBoneLegIK(wPos, wRot, hipIdx, kneeIdx, ankleIdx, targetAnkleLoc
 }
 
 /**
+ * Analytical Two-Bone Arm IK for Ana's 19-bone rig (`lUpperArm(6)->lForearm(7)->lHand(8)` &
+ * `rUpperArm(10)->rForearm(11)->rHand(12)`).
+ * Places each hand accurately on parkour ledges, top surfaces, walls, or grab points while:
+ *  - Preserving exact anatomical upper-arm & forearm bone lengths (ZERO stretching!)
+ *  - Bending elbows naturally outward/downward/backward via a chest-relative anatomical pole vector
+ *  - Smoothly blending rotations & positions for pop-free entry/exit transitions!
+ */
+export function solveTwoBoneArmIK(wPos, wRot, shoulderIdx, elbowIdx, handIdx, targetLocal, elbowPoleLocal, ikWeight = 1.0, handNormalLocal = null) {
+  if (ikWeight <= 0.005) return;
+  const S = wPos[shoulderIdx];
+  const E = wPos[elbowIdx];
+  const H = wPos[handIdx];
+
+  const aVec = [E[0] - S[0], E[1] - S[1], E[2] - S[2]];
+  const bVec = [H[0] - E[0], H[1] - E[1], H[2] - E[2]];
+  const aLen = Math.hypot(aVec[0], aVec[1], aVec[2]);
+  const bLen = Math.hypot(bVec[0], bVec[1], bVec[2]);
+  if (aLen < 1e-4 || bLen < 1e-4) return;
+
+  const toT = [targetLocal[0] - S[0], targetLocal[1] - S[1], targetLocal[2] - S[2]];
+  const rawDist = Math.hypot(toT[0], toT[1], toT[2]);
+  if (rawDist < 1e-4) return;
+
+  const minDist = Math.max(Math.abs(aLen - bLen) + 0.045, (aLen + bLen) * 0.28);
+  const maxDist = (aLen + bLen) * 0.988;
+  const cLen = clamp(rawDist, minDist, maxDist);
+
+  const dir = [toT[0] / rawDist, toT[1] / rawDist, toT[2] / rawDist];
+  const clampedTarget = [S[0] + dir[0] * cLen, S[1] + dir[1] * cLen, S[2] + dir[2] * cLen];
+
+  // Law of Cosines: angle at shoulder between upper arm and S->Target axis
+  const cosSh = clamp((aLen * aLen + cLen * cLen - bLen * bLen) / (2 * aLen * cLen), -1, 1);
+  const sinSh = Math.sqrt(Math.max(0, 1 - cosSh * cosSh));
+
+  // Blend anatomical outward/down/back elbow pole with original FK elbow bend for natural twist-free arcs
+  const midSH = [(S[0] + H[0]) * 0.5, (S[1] + H[1]) * 0.5, (S[2] + H[2]) * 0.5];
+  const fkBend = [E[0] - midSH[0], E[1] - midSH[1], E[2] - midSH[2]];
+  const fkBendL = Math.hypot(fkBend[0], fkBend[1], fkBend[2]);
+  const poleX = elbowPoleLocal[0] * 0.78 + (fkBendL > 0.015 ? (fkBend[0] / fkBendL) * 0.22 : 0);
+  const poleY = elbowPoleLocal[1] * 0.78 + (fkBendL > 0.015 ? (fkBend[1] / fkBendL) * 0.22 : 0);
+  const poleZ = elbowPoleLocal[2] * 0.78 + (fkBendL > 0.015 ? (fkBend[2] / fkBendL) * 0.22 : 0);
+
+  // Project pole perpendicular to shoulder->target line
+  const dotP = poleX * dir[0] + poleY * dir[1] + poleZ * dir[2];
+  let bendX = poleX - dir[0] * dotP;
+  let bendY = poleY - dir[1] * dotP;
+  let bendZ = poleZ - dir[2] * dotP;
+  let bendL = Math.hypot(bendX, bendY, bendZ);
+  if (bendL < 1e-4) {
+    bendX = elbowPoleLocal[0]; bendY = elbowPoleLocal[1]; bendZ = elbowPoleLocal[2];
+    bendL = Math.hypot(bendX, bendY, bendZ) || 1;
+  }
+  bendX /= bendL; bendY /= bendL; bendZ /= bendL;
+
+  const ikElbow = [
+    S[0] + (dir[0] * cosSh + bendX * sinSh) * aLen,
+    S[1] + (dir[1] * cosSh + bendY * sinSh) * aLen,
+    S[2] + (dir[2] * cosSh + bendZ * sinSh) * aLen,
+  ];
+
+  const newUpperDir = [ikElbow[0] - S[0], ikElbow[1] - S[1], ikElbow[2] - S[2]];
+  const dqUpper = qFromTo(aVec, newUpperDir);
+  const rotBVec = qRotateVec(dqUpper, bVec);
+  const newForeDir = [clampedTarget[0] - ikElbow[0], clampedTarget[1] - ikElbow[1], clampedTarget[2] - ikElbow[2]];
+  const dqFore = qFromTo(rotBVec, newForeDir);
+
+  const ikShRot   = qNorm(qMul(dqUpper, wRot[shoulderIdx]));
+  const ikElbRot  = qNorm(qMul(dqFore, qMul(dqUpper, wRot[elbowIdx])));
+  let ikHandRot   = qNorm(qMul(dqFore, qMul(dqUpper, wRot[handIdx])));
+
+  // Optionally orient hand palm gently toward the contact surface normal (top face or wall face)
+  if (handNormalLocal) {
+    const nl = Math.hypot(handNormalLocal[0], handNormalLocal[1], handNormalLocal[2]);
+    if (nl > 0.1) {
+      const nrm = [handNormalLocal[0] / nl, handNormalLocal[1] / nl, handNormalLocal[2] / nl];
+      const curUp = qRotateVec(ikHandRot, [0, 1, 0]);
+      const qAlign = qFromTo(curUp, nrm);
+      ikHandRot = qNorm(qSlerp(ikHandRot, qMul(qAlign, ikHandRot), 0.45));
+    }
+  }
+
+  const w = clamp(ikWeight, 0, 1);
+  if (w >= 0.995) {
+    wRot[shoulderIdx] = ikShRot;
+    wRot[elbowIdx] = ikElbRot;
+    wRot[handIdx] = ikHandRot;
+    wPos[elbowIdx] = ikElbow;
+    wPos[handIdx] = clampedTarget;
+  } else {
+    // Slerp rotations and rebuild exact FK bone positions so limb length NEVER stretches mid-blend!
+    const origShInv = [-wRot[shoulderIdx][0], -wRot[shoulderIdx][1], -wRot[shoulderIdx][2], wRot[shoulderIdx][3]];
+    const origElbInv = [-wRot[elbowIdx][0], -wRot[elbowIdx][1], -wRot[elbowIdx][2], wRot[elbowIdx][3]];
+    const localA = qRotateVec(origShInv, aVec);
+    const localB = qRotateVec(origElbInv, bVec);
+
+    wRot[shoulderIdx] = qNorm(qSlerp(wRot[shoulderIdx], ikShRot, w));
+    wRot[elbowIdx] = qNorm(qSlerp(wRot[elbowIdx], ikElbRot, w));
+    wRot[handIdx] = qNorm(qSlerp(wRot[handIdx], ikHandRot, w));
+
+    const blA = qRotateVec(wRot[shoulderIdx], localA);
+    const blB = qRotateVec(wRot[elbowIdx], localB);
+    wPos[elbowIdx] = [S[0] + blA[0], S[1] + blA[1], S[2] + blA[2]];
+    wPos[handIdx] = [wPos[elbowIdx][0] + blB[0], wPos[elbowIdx][1] + blB[1], wPos[elbowIdx][2] + blB[2]];
+  }
+}
+
+/**
  * Evaluates full 19-bone FK + Ground Probing (always from pre-IK FK!) + Selective Foot Locking
- * + Pelvis Compensation + Conditional Two-Bone Leg IK!
+ * + Pelvis Compensation + Conditional Two-Bone Leg IK + Parkour/Climb Two-Bone Arm Hand-IK!
  * Returns { world: Float32Array[19], skinFlat: Float32Array(19*16), diag }.
  */
 export function computeGroundedRigSkinMatrices(joints, parents, sample, animState, worldCtx = {}) {
@@ -749,6 +856,44 @@ export function computeGroundedRigSkinMatrices(joints, parents, sample, animStat
     animState.footLockL.locked = false; animState.footLockL.weight = 0;
     animState.footLockR.locked = false; animState.footLockR.weight = 0;
     animState.pelvisCompY *= Math.exp(-15.0 * dt);
+  }
+
+  // Pass 6: Two-Bone Analytical Arm Hand-IK (Parkour Ledge-Grab, Top-Face Vault/Mantle & Mid-Air Reach!)
+  const handIK = worldCtx.handIK || null;
+  if (handIK) {
+    const chestRot = fk.wRot[2]; // Chest orientation for anatomical elbow pole directions
+    let appliedAny = false;
+    const applyOneArm = (sideSpec, shoulderIdx, elbowIdx, handIdx, sideSign) => {
+      if (!sideSpec || !sideSpec.pos || !(sideSpec.weight > 0.01)) return null;
+      const targetLocal = worldToLocal(sideSpec.pos);
+      const nrmLocal = sideSpec.normal
+        ? [
+            sideSpec.normal[0] * cosY + sideSpec.normal[2] * sinY,
+            sideSpec.normal[1],
+            -sideSpec.normal[0] * sinY + sideSpec.normal[2] * cosY,
+          ]
+        : null;
+      // Anatomical elbow pole: outward (sideSign * 0.72), slightly down (-0.48), and slightly back (+0.52)
+      const poleLocal = qRotateVec(chestRot, [sideSign * 0.72, -0.48, 0.52]);
+      solveTwoBoneArmIK(fk.wPos, fk.wRot, shoulderIdx, elbowIdx, handIdx, targetLocal, poleLocal, sideSpec.weight, nrmLocal);
+      appliedAny = true;
+      const solvedWorld = localToWorld(fk.wPos[handIdx]);
+      return {
+        world: solvedWorld,
+        err: Math.hypot(solvedWorld[0] - sideSpec.pos[0], solvedWorld[1] - sideSpec.pos[1], solvedWorld[2] - sideSpec.pos[2]),
+        weight: sideSpec.weight,
+      };
+    };
+
+    const resL = applyOneArm(handIK.left,  6,  7,  8, -1);
+    const resR = applyOneArm(handIK.right, 10, 11, 12,  1);
+    if (appliedAny) {
+      diag.handIkActive = true;
+      diag.handIkMode = handIK.mode || 'parkour';
+      if (resL) { diag.lHandWorld = resL.world; diag.lHandErr = resL.err; diag.lHandW = resL.weight; }
+      if (resR) { diag.rHandWorld = resR.world; diag.rHandErr = resR.err; diag.rHandW = resR.weight; }
+      if (animState) animState.lastIkDiag = diag;
+    }
   }
 
   // Build final 19 world matrices and GPU skinning matrices (world * invBind)

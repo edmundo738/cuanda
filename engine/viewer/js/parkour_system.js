@@ -38,7 +38,7 @@ export const PARKOUR_PARAMS = Object.freeze({
   WALL_RUN_DURATION: 0.46,     // Seconds of upward vertical wall-run impulse
   WALL_RUN_VY_START: 5.8,
   WALL_RUN_VY_END: 2.1,
-  HANG_HAND_OFFSET_Y: 1.54,    // Player feet placed (ledgeY - 1.54m) so raised hands sit ON ledge!
+  HANG_HAND_OFFSET_Y: 1.28,    // Calibrated to Ana's real 19-bone rig (shoulderY=1.045m, armReach=0.377m) so hands lock flush ON ledge!
   SHIMMY_SPEED: 1.35,          // m/s lateral shimmy along wall edge
   CLIMB_DURATION_HIGH: 0.56,   // 2-phase pull-up + top-out
   CLIMB_DURATION_LOW: 0.42,    // Quick mantle
@@ -778,3 +778,304 @@ export function evaluateParkourAnimSample(parkour, animPack) {
 
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// AAA Procedural Hand Placement — Two-Step Raycast Ledge Detection + Hand-IK!
+//
+// 3 Continuous Steps (same architecture as Assassin's Creed / Uncharted / TLOU):
+//   1. Two-Step Raycasting (`detectLedgeTwoStepRaycast`):
+//      a) Forward Chest Ray -> hits obstacle face + Wall Normal (nx, 0, nz)
+//      b) Downward Top-Surface Ray -> starts above head + slightly forward into
+//         obstacle, casting straight down to find exact top face & edge height (topY)
+//         and top surface normal!
+//   2. Shoulder-Width Dual Hand Targets (`SHOULDER_HALF_W = 0.22m`):
+//      Casts per-hand downward surface probes along the ledge tangent so Left & Right
+//      hands land on REAL geometry (never floating past corners or clipping walls!).
+//   3. Two-Bone Arm IK + Palm Alignment + Smooth IK Weight Blending (0.0 <-> 1.0)
+// ---------------------------------------------------------------------------
+export const ANA_SHOULDER_HALF_W = 0.18;
+
+/**
+ * Casts a vertical downward ray from `(x, topStartY, z)` down to `minY` against solid climbable
+ * geometry in `sceneData` (optionally preferring `targetEntity`). Returns `{ y, normal, entity }` or `null`.
+ */
+export function raycastTopSurfaceDown(x, topStartY, z, minY, sceneData, preferEntity = null) {
+  let bestY = -Infinity;
+  let bestEnt = null;
+  let bestNrm = [0, 1, 0];
+
+  const checkEnt = (e) => {
+    if (!e || e.disabled || !e.solid) return;
+    if (e.kind === 2 && e.state_open) return;
+    if (e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk') return;
+    const b = entityAABB(e);
+    if (x < b[0] - 0.005 || x > b[3] + 0.005 || z < b[2] - 0.005 || z > b[5] + 0.005) return;
+    let surfY = b[4];
+    let nrm = [0, 1, 0];
+    if (e.kind === 4) {
+      surfY = rampFootprintHeight(e, x, z, 0.02);
+      // Approximate slope normal for tilted ramp tops
+      const sx = rampFootprintHeight(e, x + 0.08, z, 0.02) - rampFootprintHeight(e, x - 0.08, z, 0.02);
+      const sz = rampFootprintHeight(e, x, z + 0.08, 0.02) - rampFootprintHeight(e, x, z - 0.08, 0.02);
+      const nl = Math.hypot(-sx, 0.16, -sz) || 1;
+      nrm = [-sx / nl, 0.16 / nl, -sz / nl];
+    }
+    if (surfY <= topStartY + 0.05 && surfY >= minY && surfY > bestY) {
+      bestY = surfY;
+      bestEnt = e;
+      bestNrm = nrm;
+    }
+  };
+
+  if (preferEntity) checkEnt(preferEntity);
+  if (sceneData && Array.isArray(sceneData.entities)) {
+    for (const e of sceneData.entities) {
+      if (e === preferEntity) continue;
+      if (!isClimbableWallEntity(e) && e.kind !== 4 && e.tag !== 'stairs') continue;
+      checkEnt(e);
+    }
+  }
+  return bestEnt ? { y: bestY, normal: bestNrm, entity: bestEnt } : null;
+}
+
+/**
+ * Dynamic Two-Step Raycast Ledge Detector — works automatically on ANY world object
+ * without manual tags or markers!
+ *  - Step 1 (Forward Chest Ray): from chest `(x, y + 1.15, z)` forward along facing direction
+ *    to detect wall contact point `(hitX, hitZ)` and outward wall normal `(nx, 0, nz)`.
+ *  - Step 2 (Vertical Top Ray): starts above head `(y + 2.55)` stepped slightly inward past
+ *    the wall face and casts straight downward to find the exact top face & edge `(topY, topNormal)`.
+ *  - Step 3 (Shoulder-Width Hand Probes): computes Left & Right hand targets using
+ *    `ANA_SHOULDER_HALF_W` and verifies each hand's exact top surface height & normal!
+ */
+export function detectLedgeTwoStepRaycast(player, sceneData, maxReach = 1.05, inwardDepth = 0.10) {
+  if (!player || !sceneData || !Array.isArray(sceneData.entities)) return null;
+  const fwdX = Math.sin(player.yaw);
+  const fwdZ = -Math.cos(player.yaw);
+  const chestY = player.y + 1.15;
+
+  // Step 1: Forward Chest Ray against every climbable solid obstacle
+  let bestHit = null;
+  for (const e of sceneData.entities) {
+    if (!isClimbableWallEntity(e)) continue;
+    const b = entityAABB(e);
+    // Obstacle must overlap vertical reach band around chest..head
+    if (b[4] < player.y + 0.42 || b[1] > player.y + 2.25) continue;
+    const hit = raySlab2D(player.x, player.z, fwdX, fwdZ, b[0], b[2], b[3], b[5], maxReach);
+    if (!hit) continue;
+    if (hit.nx * fwdX + hit.nz * fwdZ > -0.30) continue; // Must face front of wall
+    if (!bestHit || hit.t < bestHit.dist) {
+      bestHit = { entity: e, box: b, dist: hit.t, nx: hit.nx, nz: hit.nz };
+    }
+  }
+  if (!bestHit) return null;
+
+  const { entity, box, dist, nx, nz } = bestHit;
+  const hitX = player.x + fwdX * dist;
+  const hitZ = player.z + fwdZ * dist;
+  const alongX = Math.abs(nx) > Math.abs(nz);
+  const thickness = alongX ? (box[3] - box[0]) : (box[5] - box[2]);
+  const safeInward = Math.min(Math.max(0.03, inwardDepth), Math.max(0.05, thickness * 0.50));
+
+  // Step 2: Vertical Downward Ray above head + inward past wall face -> finds exact top face!
+  const probeCenterX = hitX - nx * safeInward;
+  const probeCenterZ = hitZ - nz * safeInward;
+  const downStartY = Math.max(player.y + 2.55, box[4] + 0.35);
+  const centerTop = raycastTopSurfaceDown(probeCenterX, downStartY, probeCenterZ, player.y + 0.40, sceneData, entity);
+  if (!centerTop) return null;
+
+  // Step 3: Shoulder-Width Left & Right hand targets along ledge tangent (right = fwd x up = (nz, 0, -nx))
+  const rx = nz, rz = -nx;
+  const [lxRaw, lzRaw] = clampHandPointOnBox(box, probeCenterX - rx * ANA_SHOULDER_HALF_W, probeCenterZ - rz * ANA_SHOULDER_HALF_W, 0.06);
+  const [rxRaw, rzRaw] = clampHandPointOnBox(box, probeCenterX + rx * ANA_SHOULDER_HALF_W, probeCenterZ + rz * ANA_SHOULDER_HALF_W, 0.06);
+  const leftTop  = raycastTopSurfaceDown(lxRaw, downStartY, lzRaw, player.y + 0.35, sceneData, entity) || centerTop;
+  const rightTop = raycastTopSurfaceDown(rxRaw, downStartY, rzRaw, player.y + 0.35, sceneData, entity) || centerTop;
+
+  return {
+    entity,
+    wallBox: box,
+    dist,
+    wallNormal: [nx, 0, nz],
+    hitPoint: [hitX, chestY, hitZ],
+    topY: centerTop.y,
+    topNormal: centerTop.normal,
+    leftHandPos:  [lxRaw, leftTop.y + 0.025, lzRaw],
+    rightHandPos: [rxRaw, rightTop.y + 0.025, rzRaw],
+    leftNormal:  leftTop.normal,
+    rightNormal: rightTop.normal,
+    inwardDepth: safeInward,
+  };
+}
+
+function clampHandPointOnBox(box, x, z, margin = 0.07) {
+  const minX = box[0] + margin, maxX = box[3] - margin;
+  const minZ = box[2] + margin, maxZ = box[5] - margin;
+  return [
+    minX <= maxX ? clamp(x, minX, maxX) : (box[0] + box[3]) * 0.5,
+    minZ <= maxZ ? clamp(z, minZ, maxZ) : (box[2] + box[5]) * 0.5,
+  ];
+}
+
+function buildEdgeHandPair(box, nx, nz, ledgeY, anchorX, anchorZ, inwardDepth, spread = ANA_SHOULDER_HALF_W, yOffset = 0.025, opts = {}) {
+  const alongX = Math.abs(nx) > Math.abs(nz);
+  const thickness = alongX ? (box[3] - box[0]) : (box[5] - box[2]);
+  const safeInward = Math.min(Math.max(0.01, inwardDepth), Math.max(0.04, thickness * 0.52));
+
+  // Front edge point on the exact face Ana is facing
+  const edgeX = alongX ? (nx > 0 ? box[3] : box[0]) : clamp(anchorX, box[0] + 0.08, box[3] - 0.08);
+  const edgeZ = alongX ? clamp(anchorZ, box[2] + 0.08, box[5] - 0.08) : (nz > 0 ? box[5] : box[2]);
+
+  // Right-handed tangent along the ledge when Ana faces (-nx, 0, -nz):
+  //   right = fwd x up = (nz, 0, -nx),  left = (-nz, 0, nx)
+  const rx = nz, rz = -nx;
+  const inX = -nx, inZ = -nz;
+
+  const lLat = -spread + (opts.leftLatShift || 0);
+  const rLat =  spread + (opts.rightLatShift || 0);
+  const lIn  = safeInward + (opts.leftInShift || 0);
+  const rIn  = safeInward + (opts.rightInShift || 0);
+
+  const [lx, lz] = clampHandPointOnBox(box, edgeX + rx * lLat + inX * lIn, edgeZ + rz * lLat + inZ * lIn, 0.06);
+  const [rxP, rzP] = clampHandPointOnBox(box, edgeX + rx * rLat + inX * rIn, edgeZ + rz * rLat + inZ * rIn, 0.06);
+
+  // Per-hand vertical downward surface probe if sceneData is supplied (handles uneven/stepped ledges!)
+  let lSurfY = ledgeY, rSurfY = ledgeY;
+  let lNrm = opts.normal || [0, 1, 0];
+  let rNrm = opts.normal || [0, 1, 0];
+  if (opts.sceneData && opts.leftY == null && opts.rightY == null) {
+    const pL = raycastTopSurfaceDown(lx, ledgeY + 0.35, lz, ledgeY - 0.40, opts.sceneData);
+    const pR = raycastTopSurfaceDown(rxP, ledgeY + 0.35, rzP, ledgeY - 0.40, opts.sceneData);
+    if (pL) { lSurfY = pL.y; lNrm = opts.normal || pL.normal; }
+    if (pR) { rSurfY = pR.y; rNrm = opts.normal || pR.normal; }
+  }
+
+  const lY = (opts.leftY ?? (lSurfY + yOffset)) + (opts.leftYShift || 0);
+  const rY = (opts.rightY ?? (rSurfY + yOffset)) + (opts.rightYShift || 0);
+
+  return {
+    left:  { pos: [lx, lY, lz],    weight: opts.leftWeight ?? opts.weight ?? 1.0,  normal: lNrm },
+    right: { pos: [rxP, rY, rzP],  weight: opts.rightWeight ?? opts.weight ?? 1.0, normal: rNrm },
+    inwardDepth: safeInward,
+    ledgeY,
+  };
+}
+
+/**
+ * Computes exact world-space 3D Left & Right Hand IK targets on the edges and top face
+ * of objects during ALL Parkour & Climbing maneuvers — plus Two-Step Raycast anticipatory
+ * mid-air ledge reach when jumping near ANY climbable edge in the world!
+ *
+ * Returns `null` when no hand contact/reach applies; otherwise:
+ *   `{ mode, left: { pos, weight, normal }, right: { pos, weight, normal }, ledgeY, wallName }`
+ */
+export function computeParkourHandIKTargets(player, parkour, sceneData = null) {
+  if (!player) return null;
+
+  // 1. Active Parkour states using exact locked wallBox geometry + per-hand downward top probes
+  if (parkour && parkour.state && parkour.state !== 'none' && parkour.wallBox) {
+    const box = parkour.wallBox;
+    const nx = parkour.normalX;
+    const nz = parkour.normalZ;
+    const ledgeY = parkour.ledgeY;
+    const u = clamp(parkour.timer / Math.max(0.05, parkour.duration || 1.0), 0, 1);
+
+    // A. LEDGE HANG: both hands locked directly onto the upper edge lip (+ alternating shimmy steps!)
+    if (parkour.state === 'ledge_hang') {
+      let leftLatShift = 0, rightLatShift = 0, leftYShift = 0, rightYShift = 0;
+      if (parkour.shimmyDir !== 0) {
+        const s = Math.sin(parkour.hangTime * 9.5);
+        const dir = parkour.shimmyDir;
+        leftLatShift  = Math.max(0, s) * 0.08 * dir;
+        leftYShift    = Math.max(0, s) * 0.055;
+        rightLatShift = Math.max(0, -s) * 0.08 * dir;
+        rightYShift   = Math.max(0, -s) * 0.055;
+      }
+      const pair = buildEdgeHandPair(box, nx, nz, ledgeY, player.x, player.z, 0.08, ANA_SHOULDER_HALF_W, 0.025, {
+        weight: 1.0,
+        leftLatShift, rightLatShift, leftYShift, rightYShift,
+        normal: [nx * 0.35, 0.94, nz * 0.35],
+        sceneData,
+      });
+      return { mode: 'ledge_hang', ...pair, wallName: parkour.wallName };
+    }
+
+    // B. CLIMB UP / MANTLE: hands grip edge first (pull-up), then plant flat ON TOP FACE to push up!
+    if (parkour.state === 'climb_up') {
+      const topBlend = smoothstep(0.38, 0.68, u);
+      const inward = 0.08 + topBlend * 0.20; // Slides from edge (0.08m) firmly onto TOP SURFACE (0.28m)!
+      const weight = u < 0.80 ? 1.0 : (1.0 - smoothstep(0.80, 0.98, u));
+      if (weight <= 0.02) return null;
+      const anchorX = parkour.startPos ? (parkour.startPos[0] * (1 - u * 0.45) + player.x * (u * 0.45)) : player.x;
+      const anchorZ = parkour.startPos ? (parkour.startPos[2] * (1 - u * 0.45) + player.z * (u * 0.45)) : player.z;
+      const pair = buildEdgeHandPair(box, nx, nz, ledgeY, anchorX, anchorZ, inward, ANA_SHOULDER_HALF_W + 0.02, 0.025, {
+        weight,
+        normal: [0, 1, 0], // Palms parallel to the top surface!
+        sceneData,
+      });
+      return { mode: 'climb_up', ...pair, wallName: parkour.wallName };
+    }
+
+    // C. VAULT: athletic hands planted directly ON THE TOP FACE of the obstacle while legs vault over!
+    if (parkour.state === 'vault') {
+      const fadeIn = smoothstep(0.0, 0.14, u);
+      const fadeOut = 1.0 - smoothstep(0.66, 0.94, u);
+      const weight = fadeIn * fadeOut;
+      if (weight <= 0.02) return null;
+      const anchorX = parkour.midPos ? parkour.midPos[0] : player.x;
+      const anchorZ = parkour.midPos ? parkour.midPos[2] : player.z;
+      const pair = buildEdgeHandPair(box, nx, nz, ledgeY, anchorX, anchorZ, 0.26, ANA_SHOULDER_HALF_W + 0.02, 0.025, {
+        weight,
+        rightInShift: 0.05, // Subtle athletic staggered parkour hand vault!
+        leftInShift: -0.02,
+        normal: [0, 1, 0],
+        sceneData,
+      });
+      return { mode: 'vault', ...pair, wallName: parkour.wallName };
+    }
+
+    // D. WALL RUN: hands climb alternating up the vertical wall face & reach directly for the top edge!
+    if (parkour.state === 'wall_run') {
+      const dyToLedge = ledgeY - player.y;
+      const nearTop = smoothstep(2.15, 1.45, dyToLedge);
+      const cyc = Math.sin(parkour.timer * 14.0);
+      const baseWallY = Math.min(ledgeY, player.y + 1.48);
+      const leftY  = baseWallY * (1 - nearTop) + (ledgeY + 0.025) * nearTop + (1 - nearTop) * Math.max(0, cyc) * 0.16;
+      const rightY = baseWallY * (1 - nearTop) + (ledgeY + 0.025) * nearTop + (1 - nearTop) * Math.max(0, -cyc) * 0.16;
+      const inward = 0.015 + nearTop * 0.07;
+      const pair = buildEdgeHandPair(box, nx, nz, ledgeY, player.x, player.z, inward, ANA_SHOULDER_HALF_W, 0.025, {
+        weight: 0.92,
+        leftY, rightY,
+        normal: nearTop > 0.5 ? [0, 1, 0] : [nx, 0.15, nz],
+      });
+      return { mode: 'wall_run', ...pair, wallName: parkour.wallName };
+    }
+  }
+
+  // 2. DYNAMIC TWO-STEP RAYCAST ANTICIPATORY REACH:
+  // When jumping in mid-air near ANY unmarked object/ledge, Two-Step Raycast (chest forward + top downward)
+  // finds the exact edge & top surface and smoothly blends Ana's hands toward it!
+  if (!player.grounded && player.posture === 'standing' && !player.heldProp && !player.heldEntity && sceneData) {
+    const det = detectLedgeTwoStepRaycast(player, sceneData, 1.05, 0.12);
+    if (det) {
+      const dy = det.topY - player.y;
+      if (dy >= 0.42 && dy <= 2.35 && det.dist <= 0.96) {
+        const proxW = smoothstep(0.96, 0.25, det.dist);
+        const heightW = 1.0 - smoothstep(1.98, 2.35, dy);
+        const weight = clamp(proxW * heightW * 0.92, 0, 0.92);
+        if (weight > 0.08) {
+          return {
+            mode: 'airborne_reach',
+            left:  { pos: det.leftHandPos,  weight, normal: det.leftNormal },
+            right: { pos: det.rightHandPos, weight, normal: det.rightNormal },
+            inwardDepth: det.inwardDepth,
+            ledgeY: det.topY,
+            wallName: det.entity.name,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
