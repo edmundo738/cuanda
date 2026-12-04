@@ -82,7 +82,9 @@ import {
   createNoirAmbientAudio,
   initNoirDreamUI,
   NOIR_OBJECTIVES,
-} from '/js/noir_dream_level.js?v=7.6';
+} from '/js/noir_dream_level.js?v=7.7';
+import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
+import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
   FrustumCuller,
   SpatialHashGrid2D,
@@ -243,6 +245,11 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   const noirPointColBuf = new Float32Array(8 * 4);
   let activeNoirLightCount = 0;
 
+  // CuandaVFX Pro v1.0 (3D Raymarched Volumetric Fire/Steam/Explosions + GPU Instanced Particles + Fractal Lightning!)
+  const vfxEngine = createVfxEngine(gl, linkProgram);
+  let noirArcTimer = 0;
+  let lastCombatVfxClip = '';
+
   function applyShaderConfigUniforms(loc) {
     gl.uniform1f(loc.exposure, noirDreamActive ? 1.06 : shaderCfg.exposure);
     gl.uniform1f(loc.sunIntensity, noirDreamActive ? 0.14 : shaderCfg.sunIntensity);
@@ -255,9 +262,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     gl.uniform1f(loc.warmth, noirDreamActive ? 0.15 : shaderCfg.warmth);
     gl.uniform1f(loc.fogStrength, noirDreamActive ? 1.35 : shaderCfg.fogStrength);
     if (loc.noirMode) gl.uniform1f(loc.noirMode, noirDreamActive ? 1.0 : 0.0);
-    if (loc.pointCount) gl.uniform1i(loc.pointCount, noirDreamActive ? activeNoirLightCount : 0);
-    if (loc.pointPos && noirDreamActive && activeNoirLightCount > 0) gl.uniform4fv(loc.pointPos, noirPointPosBuf);
-    if (loc.pointCol && noirDreamActive && activeNoirLightCount > 0) gl.uniform4fv(loc.pointCol, noirPointColBuf);
+    // Upload active dynamic HDR point lights (Noir streetlights + CuandaVFX explosions/fire/lightning in BOTH modes!)
+    if (loc.pointCount) gl.uniform1i(loc.pointCount, activeNoirLightCount);
+    if (loc.pointPos && activeNoirLightCount > 0) gl.uniform4fv(loc.pointPos, noirPointPosBuf);
+    if (loc.pointCol && activeNoirLightCount > 0) gl.uniform4fv(loc.pointCol, noirPointColBuf);
     if (loc.alpha) gl.uniform1f(loc.alpha, 1.0);
     if (loc.isGlass) gl.uniform1i(loc.isGlass, 0);
     if (loc.emissive) gl.uniform1f(loc.emissive, 0.0);
@@ -3086,6 +3094,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     if (code === 'F3') { e.preventDefault(); if (shaderStudio) shaderStudio.toggle(); return; }
     if (code === 'F4') { e.preventDefault(); if (sicsInspector) sicsInspector.toggle(); return; }
     if (code === 'F5') { e.preventDefault(); if (perfProfiler) perfProfiler.toggle(); return; }
+    if (code === 'F6') { e.preventDefault(); if (vfxStudio) vfxStudio.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
     if (code === 'KeyV' && !keys.has('KeyV')) {
@@ -3291,6 +3300,33 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   if (btnSics) btnSics.addEventListener('click', () => sicsInspector.toggle());
   const btnApa = document.getElementById('btn-apa');
   if (btnApa) btnApa.addEventListener('click', () => { if (perfProfiler) perfProfiler.toggle(); });
+
+  const vfxStudio = initVfxStudioUI({
+    vfx: vfxEngine,
+    onSpawnPreset: (presetId) => {
+      const fx = Math.sin(player.yaw);
+      const fz = -Math.cos(player.yaw);
+      const dist = (presetId === 'force_field' || presetId === 'teleport') ? 0.0 : 3.2;
+      const spawnPos = [
+        player.x + fx * dist,
+        (presetId === 'impact') ? (player.y + 1.05) : player.y,
+        player.z + fz * dist,
+      ];
+      vfxEngine.spawnVfx(presetId, spawnPos, { persistent: (presetId === 'fire' || presetId === 'steam') });
+      player.lastEvent = `⚡ CuandaVFX Pro: disparou '${presetId}' em (${spawnPos[0].toFixed(1)}, ${spawnPos[2].toFixed(1)})!`;
+    },
+    onClearPersistent: () => {
+      vfxEngine.clearAll();
+      if (noirDreamActive && noirDream && noirDream.vfxAnchors) {
+        for (const a of noirDream.vfxAnchors) {
+          if (a.type === 'steam' || a.type === 'fire') vfxEngine.spawnVfx(a.type, a.pos, { scale: a.scale, persistent: true });
+        }
+      }
+      player.lastEvent = '🧹 Efeitos VFX limpos!';
+    },
+  });
+  const btnVfx = document.getElementById('btn-vfx');
+  if (btnVfx) btnVfx.addEventListener('click', () => vfxStudio.toggle());
   const btnPuzzle = document.getElementById('btn-puzzle');
   if (btnPuzzle) btnPuzzle.addEventListener('click', () => {
     if (noirDreamActive) exitNoirDreamLevel();
@@ -3347,6 +3383,16 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     player.heldEntity = null;
     rebuildSpatialAndBatches();
 
+    // Seed genuine 3D Volumetric Raymarched Steam Plumes & Burning Barrels across the Noir Dream!
+    vfxEngine.clearAll();
+    if (noirDream.vfxAnchors) {
+      for (const a of noirDream.vfxAnchors) {
+        if (a.type === 'steam' || a.type === 'fire') {
+          vfxEngine.spawnVfx(a.type, a.pos, { scale: a.scale, persistent: true });
+        }
+      }
+    }
+
     if (sokobanHud) sokobanHud.setVisible(false);
     const npcBox = document.getElementById('npc-box');
     if (npcBox) npcBox.style.display = 'none';
@@ -3366,6 +3412,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   function exitNoirDreamLevel() {
     if (!noirDreamActive) return;
     noirDreamActive = false;
+    vfxEngine.clearAll();
     player.kneeling = false;
     player.pushing = false;
     player.pushSurface = null;
@@ -3732,25 +3779,67 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     const cam = noirCam || updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
     curEyePos = cam.eye;
 
-    // Upload 8 closest dynamic Noir streetlights/windows for real wet-cobblestone & alley lighting!
-    activeNoirLightCount = 0;
-    if (noirDreamActive && noirDream) {
-      const lights = noirDream.getActivePointLights(player.x, player.z);
-      activeNoirLightCount = Math.min(8, lights.length);
-      for (let li = 0; li < activeNoirLightCount; li++) {
-        const l = lights[li];
-        const flicker = (l.name.includes('Hallway') || l.name.includes('Cross'))
-          ? (0.86 + 0.14 * Math.sin(now * 0.017 + li * 4.1) * Math.sin(now * 0.043))
-          : 1.0;
-        noirPointPosBuf[li * 4 + 0] = l.pos[0];
-        noirPointPosBuf[li * 4 + 1] = l.pos[1];
-        noirPointPosBuf[li * 4 + 2] = l.pos[2];
-        noirPointPosBuf[li * 4 + 3] = l.radius;
-        noirPointColBuf[li * 4 + 0] = l.color[0];
-        noirPointColBuf[li * 4 + 1] = l.color[1];
-        noirPointColBuf[li * 4 + 2] = l.color[2];
-        noirPointColBuf[li * 4 + 3] = l.intensity * flicker;
+    // Step CuandaVFX Pro (Volumetric 3D Fire/Steam/Explosions + GPU Particles + Fractal Lightning)
+    if (!simPaused) {
+      vfxEngine.step(dt);
+
+      // Auto-trigger crisp AAA Combat Impact VFX when Ana punches, kicks, or blocks!
+      const activeClip = (player.animState && player.animState.activeClipName) || '';
+      if (activeClip !== lastCombatVfxClip) {
+        if (activeClip === 'punch_jab' || activeClip === 'punch_cross' || activeClip === 'kick') {
+          const fx = Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+          vfxEngine.spawnVfx('impact', [player.x + fx * 0.72, player.y + (activeClip === 'kick' ? 0.72 : 1.08), player.z + fz * 0.72], { scale: 0.95 });
+        } else if (activeClip === 'block_hit') {
+          const fx = Math.sin(player.yaw), fz = -Math.cos(player.yaw);
+          vfxEngine.spawnVfx('impact', [player.x + fx * 0.55, player.y + 1.05, player.z + fz * 0.55], { scale: 1.05, color: [0.45, 1.35, 2.2] });
+        }
+        lastCombatVfxClip = activeClip;
       }
+
+      // Periodic arcing electric sparks from faulty streetlamp in Noir Labyrinth!
+      if (noirDreamActive && noirDream && noirDream.vfxAnchors) {
+        noirArcTimer += dt;
+        if (noirArcTimer >= 4.2) {
+          noirArcTimer = 0;
+          for (const a of noirDream.vfxAnchors) {
+            if (a.type === 'arc_lamp') {
+              vfxEngine.spawnLightningBolt(a.pos, a.target, { scale: a.scale, life: 0.28, forks: 3 });
+            }
+          }
+        }
+      }
+    }
+
+    // Upload top-8 closest dynamic HDR point lights (Noir streetlights + CuandaVFX fire/explosions/lightning!)
+    const mergedLights = [];
+    if (noirDreamActive && noirDream) {
+      const nLights = noirDream.getActivePointLights(player.x, player.z);
+      for (let li = 0; li < nLights.length; li++) mergedLights.push(nLights[li]);
+    }
+    const vLights = vfxEngine.getActiveLights(player.x, player.z);
+    for (let li = 0; li < vLights.length; li++) mergedLights.push(vLights[li]);
+    if (mergedLights.length > 8) {
+      mergedLights.sort((a, b) => {
+        // Prioritize intense transient VFX flashes & closest lights!
+        const da = (a.pos[0] - player.x) ** 2 + (a.pos[2] - player.z) ** 2 - (a.name === 'vfx_flash' ? 80 : 0);
+        const db = (b.pos[0] - player.x) ** 2 + (b.pos[2] - player.z) ** 2 - (b.name === 'vfx_flash' ? 80 : 0);
+        return da - db;
+      });
+    }
+    activeNoirLightCount = Math.min(8, mergedLights.length);
+    for (let li = 0; li < activeNoirLightCount; li++) {
+      const l = mergedLights[li];
+      const flicker = (l.name && (l.name.includes('Hallway') || l.name.includes('Cross')))
+        ? (0.86 + 0.14 * Math.sin(now * 0.017 + li * 4.1) * Math.sin(now * 0.043))
+        : 1.0;
+      noirPointPosBuf[li * 4 + 0] = l.pos[0];
+      noirPointPosBuf[li * 4 + 1] = l.pos[1];
+      noirPointPosBuf[li * 4 + 2] = l.pos[2];
+      noirPointPosBuf[li * 4 + 3] = l.radius;
+      noirPointColBuf[li * 4 + 0] = l.color[0];
+      noirPointColBuf[li * 4 + 1] = l.color[1];
+      noirPointColBuf[li * 4 + 2] = l.color[2];
+      noirPointColBuf[li * 4 + 3] = l.intensity * flicker;
     }
 
     // Reset per-frame render & spatial telemetry counters
@@ -3766,7 +3855,8 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
     // Camera projection + Frustum planes (extracted ONCE per frame, zero GC!)
     const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
-    curVP = mat4.mul(proj, mat4.lookAt(cam.eye, cam.target, [0, 1, 0]));
+    const view = mat4.lookAt(cam.eye, cam.target, [0, 1, 0]);
+    curVP = mat4.mul(proj, view);
     const invVP = mat4.invert(curVP);
     camFrustum.setFromViewProjection(curVP);
 
@@ -3970,6 +4060,11 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
       // 2e. Back-to-front Alpha-Blended Architectural Blue Reflective Glass & Brook Water Pass
       renderTransparentPass();
+
+      // 2f. CuandaVFX Pro — 3D Raymarched Volumetric Fire/Steam/Explosions + GPU Particles + Fractal 3D Lightning!
+      vfxEngine.render(view, proj, cam.eye);
+      vfxStudio.updateStats();
+
       renderDiagnostics3D();
     }
 

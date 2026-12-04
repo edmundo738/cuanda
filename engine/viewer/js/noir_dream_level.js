@@ -37,6 +37,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   const lightCones = []; // Volumetric amber/cyan streetlight cones!
   const doors = [];
   const glbProps = []; // Genuine CC0 Poly Haven 3D models (street lamps, wall lamps, manholes, trash cans, bags, barrels, aircons, shutters, crates!)
+  const vfxAnchors = []; // Real 3D Raymarched Volumetric VFX anchors (cold steam plumes, burning barrels, arcing electrical lamps!)
 
   const addGlbProp = (modelKey, x, y, z, scale = 1.0, rotY = 0, tint = [0.76, 0.79, 0.83]) => {
     glbProps.push({ modelKey, pos: [x, y, z], scale, rotY, tint });
@@ -100,16 +101,12 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     pointLights.push({ name, pos: [x, y - 0.12, z], radius, color, intensity });
   };
 
-  // Helper: Cold-weather steam vent rising from real Poly Haven cast-iron manhole cover!
+  // Helper: Cold-weather 3D Volumetric Raymarched Steam Plume rising from real Poly Haven manhole cover!
   const addSteamVent = (name, x, y, z) => {
     addGlbProp('noir_manhole', x, y + 0.015, z, 1.15, (x * 1.3 + z * 0.7) % 6.28, [0.58, 0.60, 0.64]);
-    const puffs = [];
-    for (let k = 0; k < 3; k++) {
-      const p = mkBox(`${name}_Steam_${k}`, 'decor', 'pbr_glass', [x, y + 0.3 + k * 0.8, z], [0.55 + k * 0.22, 0.65, 0.55 + k * 0.22], [0.68, 0.78, 0.86], {
-        solid: false, isGlass: true, alpha: 0.10, emissive: 0.12, noirSteam: true, dynamic: true,
-      });
-      puffs.push({ ent: p, baseX: x, baseY: y + 0.18, baseZ: z, phase: k * 0.333 + (x * 0.17 + z * 0.11) });
-    }
+    vfxAnchors.push({ type: 'steam', name, pos: [x, y + 0.04, z], scale: 1.08 });
+    // Lightweight metadata anchor for simulation tracking (rendered via real 3D Raymarched CuandaVFX Pro — zero box cubes!)
+    const puffs = [{ ent: { pos: [x, y + 0.2, z], size: [0.6, 0.6, 0.6], alpha: 0.12 }, baseX: x, baseY: y + 0.18, baseZ: z, phase: x * 0.17 + z * 0.11 }];
     steamVents.push({ x, y, z, puffs });
   };
 
@@ -210,6 +207,12 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   addGlbProp('noir_aircon',        -7.65, 4.5, -48.0, 1.12,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
   // Iconic solitary Noir streetlamp illuminating the "VIVA!" letter at the dead-end!
   addGlbProp('noir_street_lamp',   -3.85, 0.0, -50.8, 1.14, -Math.PI * 0.5, [0.76, 0.78, 0.82]);
+
+  // Real 3D Volumetric Raymarched Burning Barrels (Blade Runner 2049 warm fire vs cold mist contrast!)
+  vfxAnchors.push({ type: 'fire', name: 'BurnBarrel_Alley1',    pos: [ 2.45, 0.88, 15.4], scale: 0.72 });
+  vfxAnchors.push({ type: 'fire', name: 'BurnBarrel_Courtyard', pos: [ 3.45, 0.88, -17.8], scale: 0.76 });
+  // Periodic arcing electric sparks from faulty industrial lamp in the labyrinth!
+  vfxAnchors.push({ type: 'arc_lamp', name: 'FaultyLamp_Labyrinth', pos: [2.6, 3.85, -28.4], target: [2.9, 0.15, -28.4], scale: 0.55 });
 
   // DUMPSTER #1 (Push to right wall X ≈ +2.55, Z ∈ [+5.6..+10.8] -> climb onto roof y=2.10m!)
   addDumpster('Noir_Dumpster_1', -1.55, 10.6, { minX: -2.48, maxX: 2.55, minZ: 4.35, maxZ: 15.8 });
@@ -731,6 +734,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     lightCones,
     doors,
     glbProps,
+    vfxAnchors,
     letterEnt,
     state,
     spawn: NOIR_SPAWN,
