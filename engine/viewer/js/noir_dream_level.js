@@ -12,6 +12,12 @@
  */
 
 import { UNIVERSAL_PUSH_STANDOFF } from './surface_contact_system.js';
+import {
+  solveNoirAlleyWfc,
+  auditNoirSceneWithSics,
+  seatOnFloorY,
+  flushToWallCoord,
+} from './noir_sics_wfc.js';
 
 export const NOIR_SPAWN = Object.freeze({
   pos: [-0.2, 0.0, 16.4],
@@ -44,10 +50,12 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   };
 
   const mkBox = (name, tag, pbrMat, pos, size, color = [1, 1, 1], opts = {}) => {
-    // Automatically upgrade generic PBR materials to genuine CC0 AmbientCG 1K Noir PBR maps!
+    // Automatically resolve legacy aliases to registered CC0 AmbientCG 1K PBR materials (ZERO invalid keys!)
     let resolvedMat = pbrMat || 'pbr_noir_concrete';
     if (resolvedMat === 'pbr_brick') resolvedMat = 'pbr_noir_brick';
     else if (resolvedMat === 'pbr_concrete') resolvedMat = 'pbr_noir_concrete';
+    else if (resolvedMat === 'pbr_wood') resolvedMat = 'pbr_cedar';
+    else if (resolvedMat === 'pbr_dark_wood') resolvedMat = 'pbr_doorwood';
     const e = {
       id: nextId++,
       entity_id: name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + (nextId - startId),
@@ -69,43 +77,64 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
       noirSteam: Boolean(opts.noirSteam),
       noirCone: Boolean(opts.noirCone),
       rotation_y: opts.rotY || 0,
+      state_open: opts.state_open ?? false,
+      openFrac: opts.openFrac ?? 0,
+      animAngle: opts.animAngle ?? 0,
+      hingeSide: opts.hingeSide ?? -1,
+      swingSign: opts.swingSign ?? 1,
+      interactable: Boolean(opts.interactable),
     };
     entities.push(e);
     return e;
   };
 
-  // Helper: industrial tall building block with recessed dark windows & optional yellow/rust pipes!
+  // Helper: tall architectural tenement building with parapet trim — returns host wall entity for WFC!
   const addBuilding = (name, cx, cz, w, d, h = 14.5, tint = [0.22, 0.24, 0.27], mat = 'pbr_noir_brick') => {
-    mkBox(name, 'wall', mat, [cx, 0, cz], [w, h, d], tint);
-    // Rooftop parapet trim
+    const b = mkBox(name, 'wall', mat, [cx, 0, cz], [w, h, d], tint);
     mkBox(`${name}_Trim`, 'wall', 'pbr_noir_concrete', [cx, h, cz], [w + 0.14, 0.28, d + 0.14], [0.16, 0.18, 0.21]);
+    return b;
   };
 
-  // Helper: Noir streetlight with real Poly Haven 3D lamp model + glowing emitter + dynamic point light + soft volumetric cone!
-  const addStreetLamp = (name, x, y, z, color = [1.0, 0.54, 0.20], intensity = 2.6, radius = 12.5, poleSideX = 0) => {
-    if (poleSideX !== 0) {
-      // Real CC0 Poly Haven industrial wall sconce mounted on alley wall!
-      const wallX = x + poleSideX * 0.58;
-      const rotY = poleSideX < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-      addGlbProp('noir_wall_lamp', wallX, y + 0.05, z, 1.45, rotY, [0.85, 0.82, 0.78]);
-    } else if (y >= 3.8 && y <= 5.2) {
-      // Real CC0 Poly Haven freestanding Noir street lamp!
-      addGlbProp('noir_street_lamp', x, 0.0, z, y / 3.87, 0.0, [0.74, 0.76, 0.80]);
-    }
-    mkBox(`${name}_Bulb`, 'decor', 'pbr_metal', [x, y, z], [0.24, 0.10, 0.20], color, { solid: false, emissive: 2.1 });
-    // Soft volumetric light haze cone descending from fixture
-    const cone = mkBox(`${name}_Cone`, 'decor', 'pbr_glass', [x, Math.max(0.1, y - 2.6), z], [1.45, 2.55, 1.45], color, {
-      solid: false, isGlass: true, alpha: 0.075, emissive: 0.45, noirCone: true, dynamic: true,
+  // SICS v2.0 Helper: Real 3D Wall-Mounted Lamp flushed strictly to a REAL solid wall face (ZERO floating bulbs/cones!)
+  const addWallLamp = (name, axis, faceCoord, normalSign, along, y, color = [1.0, 0.56, 0.22], intensity = 2.8, radius = 13.5) => {
+    const sc = 1.40;
+    const isZ = axis === 'z';
+    const rotY = isZ ? (normalSign > 0 ? Math.PI * 0.5 : -Math.PI * 0.5) : (normalSign > 0 ? 0.0 : Math.PI);
+    const cVal = flushToWallCoord('noir_wall_lamp', sc, faceCoord, normalSign);
+    const px = isZ ? cVal : along;
+    const pz = isZ ? along : cVal;
+    addGlbProp('noir_wall_lamp', px, y, pz, sc, rotY, [0.85, 0.82, 0.78]);
+    const lx = isZ ? px + normalSign * 0.24 : px;
+    const lz = isZ ? pz : pz + normalSign * 0.24;
+    pointLights.push({ name, pos: [lx, y - 0.18, lz], radius, color, intensity, anchoredBy: 'wall_lamp' });
+  };
+
+  // SICS v2.0 Helper: Real 3D Ground-Seated Freestanding Streetlamp (ZERO floating poles, ZERO square light boxes!)
+  const addGroundStreetLamp = (name, x, z, rotY, color = [1.0, 0.74, 0.44], intensity = 3.2, radius = 13.5, scale = 1.12, lightOffset = [0, 0]) => {
+    const y = seatOnFloorY('noir_street_lamp', scale, 0.0);
+    addGlbProp('noir_street_lamp', x, y, z, scale, rotY, [0.76, 0.78, 0.82]);
+    const headY = y + 3.68 * scale;
+    pointLights.push({
+      name,
+      pos: [x + lightOffset[0], headY, z + lightOffset[1]],
+      radius,
+      color,
+      intensity,
+      anchoredBy: 'street_lamp',
     });
-    lightCones.push(cone);
-    pointLights.push({ name, pos: [x, y - 0.12, z], radius, color, intensity });
   };
 
-  // Helper: Cold-weather 3D Volumetric Raymarched Steam Plume rising from real Poly Haven manhole cover!
+  // SICS v2.0 Helper: Recessed interior ceiling fixture (for indoor hallway & open window beacon — ZERO floating boxes!)
+  const addCeilingFixtureLight = (name, x, y, z, color, intensity, radius, anchoredBy = 'hallway_ceiling') => {
+    mkBox(`${name}_Plate`, 'decor', 'pbr_metal', [x, y + 0.06, z], [0.28, 0.05, 0.28], [0.22, 0.24, 0.26], { solid: false });
+    pointLights.push({ name, pos: [x, y - 0.05, z], radius, color, intensity, anchoredBy });
+  };
+
+  // SICS v2.0 Helper: Ground-seated Poly Haven Manhole + Real 3D Volumetric Raymarched Steam Plume (ZERO box cubes!)
   const addSteamVent = (name, x, y, z) => {
-    addGlbProp('noir_manhole', x, y + 0.015, z, 1.15, (x * 1.3 + z * 0.7) % 6.28, [0.58, 0.60, 0.64]);
+    const mhY = seatOnFloorY('noir_manhole', 1.15, y);
+    addGlbProp('noir_manhole', x, mhY, z, 1.15, (x * 1.3 + z * 0.7) % 6.28, [0.58, 0.60, 0.64]);
     vfxAnchors.push({ type: 'steam', name, pos: [x, y + 0.04, z], scale: 1.08 });
-    // Lightweight metadata anchor for simulation tracking (rendered via real 3D Raymarched CuandaVFX Pro — zero box cubes!)
     const puffs = [{ ent: { pos: [x, y + 0.2, z], size: [0.6, 0.6, 0.6], alpha: 0.12 }, baseX: x, baseY: y + 0.18, baseZ: z, phase: x * 0.17 + z * 0.11 }];
     steamVents.push({ x, y, z, puffs });
   };
@@ -123,7 +152,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
       vx: 0,
       vz: 0,
       half: 0.61,
-      bounds, // { minX, maxX, minZ, maxZ } keeps dumpster cleanly inside its puzzle zone
+      bounds,
     };
     dumpsters.push(obj);
     return obj;
@@ -137,222 +166,294 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   // =========================================================================
   // ACT 1 — CLAUSTROPHOBIC STARTING ALLEY (X: -3.2..+3.2, Z: +2.6..+20.5)
   // =========================================================================
-  // Back dead-end arch + locked grate so alley feels endless behind Ana!
   mkBox('Noir_BackArch_L', 'wall', 'pbr_stone', [-2.6, 0, 20.8], [1.6, 5.2, 1.8], [0.18, 0.20, 0.23]);
   mkBox('Noir_BackArch_R', 'wall', 'pbr_stone', [ 2.6, 0, 20.8], [1.6, 5.2, 1.8], [0.18, 0.20, 0.23]);
   mkBox('Noir_BackArch_Top', 'wall', 'pbr_stone', [0, 4.2, 20.8], [6.8, 3.8, 1.8], [0.18, 0.20, 0.23]);
   mkBox('Noir_BackGrate', 'wall', 'pbr_metal', [0, 0, 21.4], [5.8, 4.3, 0.16], [0.11, 0.12, 0.14]);
-  // Distant ghost alley walls behind the back grate for endless city illusion!
   addBuilding('Noir_GhostBack_L', -5.4, 29.0, 5.0, 14.0, 15.0, [0.16, 0.18, 0.21]);
   addBuilding('Noir_GhostBack_R',  5.4, 29.0, 5.0, 14.0, 15.0, [0.17, 0.19, 0.22]);
 
-  // Left claustrophobic towering brick tenement along Act 1 alley
-  addBuilding('Noir_Alley1_WestWall', -6.8, 11.2, 7.2, 18.6, 15.0, [0.26, 0.22, 0.20], 'pbr_brick');
-  // Corrugated shuttered shopfront + industrial yellow gas pipe on West wall (matching reference images!)
-  mkBox('Noir_Shutter_W1', 'wall', 'pbr_metal', [-3.16, 0, 13.8], [0.14, 3.1, 3.8], [0.32, 0.23, 0.18]);
-  mkBox('Noir_Pipe_Yellow_W', 'decor', 'pbr_metal', [-3.08, 1.45, 11.0], [0.14, 0.14, 15.0], [0.76, 0.58, 0.18], { solid: false });
-  mkBox('Noir_Pipe_Vert_W', 'decor', 'pbr_metal', [-3.08, 0.0, 16.8], [0.14, 9.5, 0.14], [0.68, 0.52, 0.18], { solid: false });
-  // Garbage bags & wet concrete curb along West side
-  mkBox('Noir_TrashBag_1', 'decor', 'pbr_dark_wood', [-2.72, 0, 15.6], [0.58, 0.46, 0.56], [0.09, 0.10, 0.11], { solid: true });
-  mkBox('Noir_TrashBag_2', 'decor', 'pbr_dark_wood', [-2.68, 0, 14.9], [0.48, 0.38, 0.46], [0.08, 0.09, 0.10], { solid: true });
+  // Towering brick & concrete alley walls (returned as hostWall objects for WFC!)
+  const wAlley1West = addBuilding('Noir_Alley1_WestWall', -6.8, 11.2, 7.2, 18.6, 15.0, [0.26, 0.22, 0.20], 'pbr_noir_brick');
+  // Industrial yellow gas pipe mounted flush on West wall (matching reference noir aesthetic!)
+  mkBox('Noir_Pipe_Yellow_W', 'decor', 'pbr_metal', [-3.12, 2.95, 11.0], [0.12, 0.12, 15.0], [0.76, 0.58, 0.18], { solid: false });
+  mkBox('Noir_Pipe_Vert_W',   'decor', 'pbr_metal', [-3.12, 0.00, 17.6], [0.12, 9.50, 0.12], [0.68, 0.52, 0.18], { solid: false });
 
-  // Right side of Act 1 alley: high wall behind spawn + LOW ROOF WALL (y=2.10m) for Dumpster #1 climb!
-  addBuilding('Noir_Alley1_EastSouth', 6.8, 16.5, 7.2, 9.4, 14.8, [0.22, 0.24, 0.27], 'pbr_concrete');
-  // Low roof / concrete awning building (walkable roof at y = 2.10m, X: +3.2..+9.6, Z: +4.8..+11.8!)
-  mkBox('Noir_LowRoof_Block', 'stairs_top', 'pbr_concrete', [6.4, 0, 8.3], [6.4, 2.10, 7.0], [0.24, 0.26, 0.29], { solid: true });
-  // Outer parapet on East edge of roof so Ana can't fall out of the map
-  mkBox('Noir_LowRoof_EastWall', 'wall', 'pbr_brick', [10.0, 0, 8.3], [0.8, 13.5, 8.0], [0.20, 0.22, 0.25]);
-  // Visual subtle concrete ledge accent along the climbable roof edge (Z=+5.5..+11.2, X=+3.2)
+  // Right side: tall tenement behind spawn + climbable LOW ROOF (y = 2.10m, X: +3.2..+9.6, Z: +4.8..+11.8)
+  const wAlley1EastSouth = addBuilding('Noir_Alley1_EastSouth', 6.8, 16.5, 7.2, 9.4, 14.8, [0.22, 0.24, 0.27], 'pbr_noir_concrete');
+  mkBox('Noir_LowRoof_Block', 'stairs_top', 'pbr_noir_concrete', [6.4, 0, 8.3], [6.4, 2.10, 7.0], [0.24, 0.26, 0.29], { solid: true });
+  const wLowRoofEast = mkBox('Noir_LowRoof_EastWall', 'wall', 'pbr_noir_brick', [10.0, 0, 8.3], [0.8, 13.5, 7.0], [0.20, 0.22, 0.25]);
   mkBox('Noir_RoofEdge_Trim', 'decor', 'pbr_metal', [3.22, 2.04, 8.3], [0.14, 0.10, 6.8], [0.42, 0.36, 0.28], { solid: false });
 
-  // CORRUGATED ZINC SHEETS (Real CC0 AmbientCG CorrugatedSteel005 PBR!) & INDUSTRIAL DEBRIS BLOCKING ALLEY AT Z=+2.8!
+  // CORRUGATED ZINC SHEETS blocking Act 1 alley at Z = +2.8
   mkBox('Noir_ZincSheet_1', 'wall', 'pbr_noir_zinc', [-1.55, 0, 2.9], [3.3, 3.6, 0.24], [0.58, 0.56, 0.54], { rotY: 0.06 });
   mkBox('Noir_ZincSheet_2', 'wall', 'pbr_noir_zinc', [ 1.65, 0, 2.7], [3.2, 3.3, 0.24], [0.52, 0.56, 0.60], { rotY: -0.05 });
   mkBox('Noir_Debris_Beam', 'wall', 'pbr_noir_rust', [0.0, 0, 3.25], [2.4, 1.35, 0.72], [0.42, 0.36, 0.32]);
-  // Closed overhead bridge / fire escape framing the blocked passage
   mkBox('Noir_Alley1_Overhead', 'wall', 'pbr_noir_rust', [0, 5.2, 3.0], [6.6, 0.45, 2.4], [0.24, 0.26, 0.29]);
 
-  // Genuine CC0 Poly Haven 3D Urban Noir Dressing — Act 1 Alley!
-  addGlbProp('noir_rollershutter', -3.05, 0.0, 13.8, 1.25,  Math.PI * 0.5, [0.68, 0.66, 0.64]);
-  addGlbProp('noir_rollershutter', -3.05, 0.0,  7.4, 1.15,  Math.PI * 0.5, [0.58, 0.62, 0.66]);
-  addGlbProp('noir_aircon',        -2.98, 4.6, 15.2, 1.10,  Math.PI * 0.5, [0.70, 0.72, 0.76]);
-  addGlbProp('noir_aircon',        -2.98, 5.1,  9.2, 1.05,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
-  addGlbProp('noir_aircon',         3.02, 4.8, 14.4, 1.10, -Math.PI * 0.5, [0.68, 0.70, 0.74]);
-  addGlbProp('noir_trash_can',     -2.55, 0.07, 16.4, 1.05, 0.4,          [0.72, 0.75, 0.78]);
-  addGlbProp('noir_trashbag',      -2.45, 0.00, 15.5, 1.15, 0.9,          [0.45, 0.48, 0.52]);
-  addGlbProp('noir_trashbag',      -2.38, 0.00, 14.8, 0.95, 2.1,          [0.42, 0.45, 0.48]);
-  addGlbProp('noir_barrel',         2.45, 0.00, 15.4, 1.08, 0.3,          [0.64, 0.60, 0.56]);
-  addGlbProp('noir_barrel',         2.55, 0.00, 14.6, 1.02, 1.7,          [0.58, 0.62, 0.66]);
-  addGlbProp('noir_wooden_crate',  -2.30, 0.00,  4.5, 1.15, 0.25,         [0.64, 0.58, 0.52]);
-  addGlbProp('noir_trash_can',      2.45, 0.07,  4.4, 1.00, -0.5,         [0.66, 0.68, 0.72]);
-  // Low roof industrial dressing (aircon unit + crate beside open window)
-  addGlbProp('noir_aircon',         9.42, 2.55,  8.6, 1.15, -Math.PI * 0.5, [0.68, 0.70, 0.74]);
-  addGlbProp('noir_wooden_crate',   8.65, 2.10, 10.6, 1.10,  0.4,          [0.62, 0.58, 0.54]);
-  // Act 4 Courtyard industrial dressing
-  addGlbProp('noir_rollershutter', -5.05, 0.0, -14.8, 1.20,  Math.PI * 0.5, [0.62, 0.64, 0.68]);
-  addGlbProp('noir_aircon',        -4.98, 4.4, -12.6, 1.10,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
-  addGlbProp('noir_barrel',         3.45, 0.0, -17.8, 1.08,  0.8,           [0.64, 0.60, 0.56]);
-  addGlbProp('noir_trash_can',     -4.45, 0.07, -17.4, 1.05, 0.2,           [0.68, 0.70, 0.74]);
-  addGlbProp('noir_trashbag',      -4.20, 0.00, -16.6, 1.10, 1.5,           [0.44, 0.46, 0.50]);
-  addGlbProp('noir_wooden_crate',   3.20, 0.00, -16.6, 1.15, -0.3,          [0.62, 0.56, 0.50]);
-  // Act 5 & 6 Claustrophobic Labyrinth & Finale Alley real 3D props!
-  addGlbProp('noir_aircon',         3.35, 4.2, -24.5, 1.10, -Math.PI * 0.5, [0.66, 0.68, 0.72]);
-  addGlbProp('noir_aircon',        -2.75, 4.7, -33.8, 1.10,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
-  addGlbProp('noir_rollershutter', -2.85, 0.0, -31.2, 1.15,  Math.PI * 0.5, [0.58, 0.60, 0.64]);
-  addGlbProp('noir_barrel',        -2.20, 0.0, -25.4, 1.05,  1.1,           [0.60, 0.58, 0.54]);
-  addGlbProp('noir_trashbag',      -2.10, 0.0, -26.2, 1.10,  0.4,           [0.44, 0.46, 0.50]);
-  addGlbProp('noir_trash_can',      2.90, 0.07, -28.4, 1.02, -0.6,          [0.68, 0.70, 0.74]);
-  addGlbProp('noir_barrel',        -7.40, 0.0, -45.6, 1.05,  0.5,           [0.60, 0.58, 0.54]);
-  addGlbProp('noir_trashbag',      -7.35, 0.0, -46.5, 1.05,  2.2,           [0.44, 0.46, 0.50]);
-  addGlbProp('noir_aircon',        -7.65, 4.5, -48.0, 1.12,  Math.PI * 0.5, [0.66, 0.68, 0.72]);
-  // Iconic solitary Noir streetlamp illuminating the "VIVA!" letter at the dead-end!
-  addGlbProp('noir_street_lamp',   -3.85, 0.0, -50.8, 1.14, -Math.PI * 0.5, [0.76, 0.78, 0.82]);
-
-  // Real 3D Volumetric Raymarched Burning Barrels (Blade Runner 2049 warm fire vs cold mist contrast!)
-  vfxAnchors.push({ type: 'fire', name: 'BurnBarrel_Alley1',    pos: [ 2.45, 0.88, 15.4], scale: 0.72 });
-  vfxAnchors.push({ type: 'fire', name: 'BurnBarrel_Courtyard', pos: [ 3.45, 0.88, -17.8], scale: 0.76 });
-  // Periodic arcing electric sparks from faulty industrial lamp in the labyrinth!
-  vfxAnchors.push({ type: 'arc_lamp', name: 'FaultyLamp_Labyrinth', pos: [2.6, 3.85, -28.4], target: [2.9, 0.15, -28.4], scale: 0.55 });
-
-  // DUMPSTER #1 (Push to right wall X ≈ +2.55, Z ∈ [+5.6..+10.8] -> climb onto roof y=2.10m!)
+  // DUMPSTER #1 (Push to right low-roof edge X ≈ +2.55, Z ∈ [+5.6..+10.8] -> climb onto roof y=2.10m!)
   addDumpster('Noir_Dumpster_1', -1.55, 10.6, { minX: -2.48, maxX: 2.55, minZ: 4.35, maxZ: 15.8 });
 
-  // Act 1 Lights & Cold Steam
-  addStreetLamp('Lamp_Alley1_Warm',  -2.4, 4.3, 12.2, [1.0, 0.56, 0.22], 3.1, 13.5, -1);
-  addStreetLamp('Lamp_Alley1_Climb',  2.5, 4.1,  7.8, [0.95, 0.62, 0.30], 2.5, 11.5,  1);
+  // Act 1 Wall-Anchored Lamps (STRICTLY mounted on real tall walls — NEVER floating above the low roof!)
+  addWallLamp('Lamp_Alley1_Warm', 'z', -3.20,  1, 12.2, 4.25, [1.0, 0.56, 0.22], 3.1, 14.0);
+  addWallLamp('Lamp_Alley1_Climb','z', -3.20,  1,  6.2, 4.10, [0.95, 0.62, 0.30], 2.7, 13.0);
   addSteamVent('Steam_Alley1_A', -0.9, 0, 13.8);
   addSteamVent('Steam_Alley1_B',  0.6, 0,  6.2);
 
   // =========================================================================
-  // ACT 2 & 3 — OPEN WINDOW ON ROOF -> LONG DOOR-LINED HALLWAY (y = 2.10m)
+  // ACT 2 & 3 — OPEN WINDOW ON ROOF -> REAL DOOR-LINED HALLWAY (y = 2.10m)
   // =========================================================================
-  // North facade of the roof with a REAL WALKABLE OPEN WINDOW at X = +5.5..+7.3 (center 6.4, Z = +4.8)!
-  // Left & right piers framing the open window opening (gap = 1.80m wide, 2.25m high!)
-  mkBox('Noir_WinWall_L', 'wall', 'pbr_brick', [4.35, 2.10, 4.8], [2.30, 6.2, 0.42], [0.24, 0.22, 0.21]);
-  mkBox('Noir_WinWall_R', 'wall', 'pbr_brick', [8.45, 2.10, 4.8], [2.30, 6.2, 0.42], [0.24, 0.22, 0.21]);
-  mkBox('Noir_WinWall_Top', 'wall', 'pbr_brick', [6.40, 4.35, 4.8], [1.90, 3.95, 0.42], [0.24, 0.22, 0.21]);
-  // Window sill (low 0.14m step so Ana walks smoothly right through the open window!) + open swung sash!
-  mkBox('Noir_OpenWin_Sill', 'stairs_top', 'pbr_wood', [6.40, 2.10, 4.8], [1.82, 0.14, 0.48], [0.36, 0.26, 0.18]);
+  // North facade of the roof with REAL WALKABLE OPEN WINDOW at X = +5.5..+7.3 (center 6.4, Z = +4.8)
+  mkBox('Noir_WinWall_L',   'wall', 'pbr_noir_brick', [4.35, 2.10, 4.8], [2.30, 6.2, 0.42], [0.24, 0.22, 0.21]);
+  mkBox('Noir_WinWall_R',   'wall', 'pbr_noir_brick', [8.45, 2.10, 4.8], [2.30, 6.2, 0.42], [0.24, 0.22, 0.21]);
+  mkBox('Noir_WinWall_Top', 'wall', 'pbr_noir_brick', [6.40, 4.35, 4.8], [1.90, 3.95, 0.42], [0.24, 0.22, 0.21]);
+  // Window sill (real registered pbr_cedar!) + open swung glass sash
+  mkBox('Noir_OpenWin_Sill', 'stairs_top', 'pbr_cedar', [6.40, 2.10, 4.8], [1.82, 0.14, 0.48], [0.46, 0.34, 0.24]);
   mkBox('Noir_OpenWin_Sash', 'decor', 'pbr_glass', [5.52, 2.24, 4.35], [0.10, 2.05, 0.85], [0.58, 0.72, 0.82], {
     solid: false, isGlass: true, alpha: 0.45, rotY: 0.45,
   });
-  // Warm glowing beacon inside the open window so player immediately spots it from the roof!
-  addStreetLamp('Lamp_OpenWindow', 6.40, 4.15, 3.85, [1.0, 0.64, 0.26], 2.8, 10.5, 0);
+  // Recessed warm beacon inside the open window (anchored to interior ceiling — ZERO square floating box!)
+  addCeilingFixtureLight('Lamp_OpenWindow', 6.40, 4.82, 3.85, [1.0, 0.64, 0.26], 2.9, 11.0, 'open_window');
 
-  // Hallway Floor Slab (y = 2.10m, X: +4.2..+8.6, Z: -8.6..+4.8) + solid under-block so street below is enclosed!
-  mkBox('Noir_Hallway_Floor', 'stairs_top', 'pbr_wood', [6.4, 0.0, -1.9], [4.4, 2.10, 13.4], [0.20, 0.18, 0.16]);
-  // Hallway Ceiling (low claustrophobic 2.85m clearance above floor -> y = 4.95m)
-  mkBox('Noir_Hallway_Roof', 'wall', 'pbr_concrete', [6.4, 4.95, -1.9], [4.8, 3.5, 13.6], [0.16, 0.17, 0.19]);
-  // Hallway Left & Right Walls (X = +4.2 and X = +8.6)
-  mkBox('Noir_Hallway_WallW', 'wall', 'pbr_concrete', [4.2, 2.10, -1.9], [0.35, 3.0, 13.4], [0.25, 0.24, 0.22]);
-  mkBox('Noir_Hallway_WallE', 'wall', 'pbr_concrete', [8.6, 2.10, -1.9], [0.35, 3.0, 13.4], [0.25, 0.24, 0.22]);
+  // Hallway Floor Slab (real registered pbr_parquet!) + Alcove Floor extensions for the 8 openable dark rooms!
+  mkBox('Noir_Hallway_Floor', 'stairs_top', 'pbr_parquet', [6.4, 0.0, -1.9], [8.0, 2.10, 13.4], [0.34, 0.28, 0.22]);
+  // Hallway Ceiling (2.85m clear height -> y = 4.95m, spanning corridor + dark alcoves!)
+  mkBox('Noir_Hallway_Roof', 'wall', 'pbr_noir_concrete', [6.4, 4.95, -1.9], [8.4, 3.5, 13.6], [0.16, 0.17, 0.19]);
 
-  // 8 Atmospheric Apartment Doors lining BOTH sides of the dark hallway!
+  // REAL ARCHITECTURAL HALLWAY WALLS WITH RECESSED DOORWAY CUTOUTS, FRAMES, DARK ROOM ALCOVES & 8 HINGED DOORS (kind = 2)!
+  // Corridor span Z: -8.6..+4.8 (length 13.4m). 4 Doorways per side centered at Z = +2.4, -0.4, -3.2, -6.0 (width 1.04m each!).
   const doorZs = [2.4, -0.4, -3.2, -6.0];
-  doorZs.forEach((dz, idx) => {
-    // West side door
-    const dW = mkBox(`Noir_HallDoor_W${idx + 1}`, 'door', 'pbr_dark_wood', [4.42, 2.12, dz], [0.10, 2.08, 1.04], [0.30, 0.22, 0.16], { solid: true });
-    mkBox(`Noir_HallDoor_W${idx + 1}_Handle`, 'decor', 'pbr_metal', [4.50, 3.08, dz + 0.36], [0.06, 0.05, 0.12], [0.76, 0.66, 0.42], { solid: false });
-    doors.push(dW);
-    // East side door
-    const dE = mkBox(`Noir_HallDoor_E${idx + 1}`, 'door', 'pbr_dark_wood', [8.38, 2.12, dz], [0.10, 2.08, 1.04], [0.28, 0.21, 0.17], { solid: true });
-    mkBox(`Noir_HallDoor_E${idx + 1}_Handle`, 'decor', 'pbr_metal', [8.30, 3.08, dz - 0.36], [0.06, 0.05, 0.12], [0.76, 0.66, 0.42], { solid: false });
-    doors.push(dE);
-  });
-  // Flickering cold corridor ceiling light in the middle of the hallway
-  addStreetLamp('Lamp_Hallway_Mid', 6.4, 4.78, -2.0, [0.72, 0.88, 0.96], 2.2, 10.5, 0);
+  const doorW = 1.04;
+  const doorH = 2.08;
+  const pierBounds = [
+    [ 4.80,  2.40 + doorW * 0.5], // North-most pier (+4.80..+2.92)
+    [ 2.40 - doorW * 0.5, -0.40 + doorW * 0.5], // Pier between door 1 & 2
+    [-0.40 - doorW * 0.5, -3.20 + doorW * 0.5], // Pier between door 2 & 3
+    [-3.20 - doorW * 0.5, -6.00 + doorW * 0.5], // Pier between door 3 & 4
+    [-6.00 - doorW * 0.5, -8.60],               // South-most pier (-6.52..-8.60)
+  ];
+
+  // Build segmented piers + header lintel + dark enclosed alcove shell behind West (X=4.2) & East (X=8.6) walls!
+  for (const side of [
+    { key: 'W', wallX: 4.20, backX: 2.55, swingSign: -1 },
+    { key: 'E', wallX: 8.60, backX: 10.25, swingSign: 1 },
+  ]) {
+    // 5 wall piers separating the 4 genuine door cutouts (height = doorH + 0.02 so ZERO overlap with upper header!)
+    pierBounds.forEach(([zHi, zLo], pIdx) => {
+      const len = zHi - zLo;
+      const cz = (zHi + zLo) * 0.5;
+      mkBox(`Noir_HallPier_${side.key}${pIdx + 1}`, 'wall', 'pbr_noir_concrete', [side.wallX, 2.10, cz], [0.34, doorH + 0.02, len], [0.25, 0.24, 0.22]);
+    });
+    // Continuous upper header lintel above all 4 doorways (y = 4.20..4.95)
+    mkBox(`Noir_HallHeader_${side.key}`, 'wall', 'pbr_noir_concrete', [side.wallX, 2.10 + doorH + 0.02, -1.9], [0.34, 0.75, 13.4], [0.24, 0.23, 0.21]);
+    // Enclosed dark room back wall behind the 4 doorways so opening any door reveals a moody dark room (never the void!)
+    mkBox(`Noir_HallAlcoveBack_${side.key}`, 'wall', 'pbr_noir_brick', [side.backX, 2.10, -1.9], [0.30, 2.85, 13.4], [0.12, 0.13, 0.15]);
+    mkBox(`Noir_HallAlcoveCapN_${side.key}`, 'wall', 'pbr_noir_brick', [(side.wallX + side.backX) * 0.5, 2.10,  4.72], [1.7, 2.85, 0.24], [0.12, 0.13, 0.15]);
+    mkBox(`Noir_HallAlcoveCapS_${side.key}`, 'wall', 'pbr_noir_brick', [(side.wallX + side.backX) * 0.5, 2.10, -8.52], [1.7, 2.85, 0.24], [0.12, 0.13, 0.15]);
+
+    // 4 real functional hinged doors (kind = 2, pbr_doorwood!) + cedar doorframes + partition walls between dark rooms!
+    doorZs.forEach((dz, idx) => {
+      // Wooden doorframe jambs + top casing (pbr_cedar)
+      mkBox(`Noir_HallFrame_${side.key}${idx + 1}_L`, 'decor', 'pbr_cedar', [side.wallX, 2.10, dz - doorW * 0.5 + 0.03], [0.38, doorH + 0.04, 0.06], [0.36, 0.26, 0.18], { solid: false });
+      mkBox(`Noir_HallFrame_${side.key}${idx + 1}_R`, 'decor', 'pbr_cedar', [side.wallX, 2.10, dz + doorW * 0.5 - 0.03], [0.38, doorH + 0.04, 0.06], [0.36, 0.26, 0.18], { solid: false });
+      mkBox(`Noir_HallFrame_${side.key}${idx + 1}_T`, 'decor', 'pbr_cedar', [side.wallX, 2.10 + doorH, dz], [0.38, 0.07, doorW + 0.06], [0.36, 0.26, 0.18], { solid: false });
+
+      // REAL FUNCTIONAL ENGINE DOOR (kind = 2 -> renders wood panels + handle & swings 88° into its dark room on [E]!)
+      const d = mkBox(
+        `Noir_HallDoor_${side.key}${idx + 1}`,
+        'door',
+        'pbr_doorwood',
+        [side.wallX, 2.11, dz],
+        [0.09, doorH - 0.02, doorW - 0.08],
+        [0.44, 0.34, 0.24],
+        {
+          kind: 2,
+          solid: true,
+          dynamic: true,
+          interactable: true,
+          state_open: false,
+          openFrac: 0,
+          animAngle: 0,
+          hingeSide: -1,
+          swingSign: side.swingSign,
+        },
+      );
+      doors.push(d);
+    });
+  }
+
+  // Cold corridor ceiling fixture (recessed plate + soft cyan light — ZERO floating cube!)
+  addCeilingFixtureLight('Lamp_Hallway_Mid', 6.4, 4.86, -2.0, [0.72, 0.88, 0.96], 2.3, 11.0, 'hallway_ceiling');
 
   // Exit Balcony at Z = -9.6 + Fire-Escape Stairs descending cleanly from y=2.10m to Courtyard (y=0.0m)!
   mkBox('Noir_Exit_Landing', 'stairs_top', 'pbr_metal', [6.4, 0.0, -9.8], [4.2, 2.10, 2.4], [0.19, 0.21, 0.24]);
-  // Back wall closing off North of landing so Ana walks cleanly down the stairs to the West!
-  mkBox('Noir_Exit_NorthWall', 'wall', 'pbr_brick', [6.4, 0.0, -11.4], [4.8, 11.5, 0.8], [0.20, 0.22, 0.24]);
-  mkBox('Noir_Exit_EastWall', 'wall', 'pbr_brick', [9.0, 0.0, -9.8], [0.9, 11.5, 4.0], [0.20, 0.22, 0.24]);
-  // 10 ergonomic metal fire-escape steps descending West from X=+4.3 (y=2.10m) -> X=+0.8 (y=0.0m)!
+  mkBox('Noir_Exit_NorthWall', 'wall', 'pbr_noir_brick', [6.4, 0.0, -11.4], [4.8, 11.5, 0.8], [0.20, 0.22, 0.24]);
+  mkBox('Noir_Exit_EastWall',  'wall', 'pbr_noir_brick', [9.0, 0.0, -10.1], [0.9, 11.5, 2.8], [0.20, 0.22, 0.24]);
   const numSteps = 10;
   for (let s = 0; s < numSteps; s++) {
     const stepTop = 2.10 * (1 - (s + 1) / (numSteps + 1));
     const sx = 4.12 - s * 0.34;
     mkBox(`Noir_FireStep_${s + 1}`, 'stairs', 'pbr_metal', [sx, 0, -9.8], [0.36, stepTop, 2.1], [0.22, 0.25, 0.28]);
   }
-  // Railing along the fire escape edge
   mkBox('Noir_FireRail_N', 'railing', 'pbr_metal', [2.5, 1.5, -10.85], [3.6, 0.85, 0.08], [0.16, 0.18, 0.20]);
 
   // =========================================================================
   // ACT 4 — ENCLOSED COURTYARD ACROSS THE STREET (X: -5.2..+4.2, Z: -19.6..-8.4)
   // =========================================================================
-  // Massive buildings framing the courtyard on South (separating from Act 1 street!), West, and East!
-  addBuilding('Noir_StreetBarrier_Mid', -1.8, -4.4, 11.8, 8.2, 13.5, [0.22, 0.23, 0.26], 'pbr_concrete');
-  addBuilding('Noir_Courtyard_WestBldg', -8.8, -14.2, 7.2, 12.6, 15.2, [0.24, 0.22, 0.21], 'pbr_brick');
-  addBuilding('Noir_Courtyard_EastBldg',  7.8, -15.6, 7.2, 9.0, 14.5, [0.20, 0.22, 0.25], 'pbr_concrete');
+  // Street barrier cleanly terminates at X = +2.35 so West hallway door alcoves (X: +2.55..+4.20) remain 100% unobstructed!
+  addBuilding('Noir_StreetBarrier_Mid', -2.55, -4.4, 9.8, 8.2, 13.5, [0.22, 0.23, 0.26], 'pbr_noir_concrete');
+  const wCourtWest = addBuilding('Noir_Courtyard_WestBldg', -8.8, -14.2, 7.2, 12.6, 15.2, [0.24, 0.22, 0.21], 'pbr_noir_brick');
+  const wCourtEast = addBuilding('Noir_Courtyard_EastBldg',  7.8, -15.6, 7.2,  9.0, 14.5, [0.20, 0.22, 0.25], 'pbr_noir_concrete');
 
   // COURTYARD BACK WALL (Z = -19.6, height = 2.12m -> jump over using Dumpster #2!)
-  mkBox('Noir_Courtyard_Wall', 'wall', 'pbr_concrete', [-0.6, 0, -19.6], [9.4, 2.12, 0.55], [0.28, 0.30, 0.33]);
-  // Visual industrial highlight strip on top of the climbable courtyard wall
-  mkBox('Noir_Courtyard_WallCap', 'decor', 'pbr_metal', [-0.6, 2.08, -19.6], [9.4, 0.08, 0.62], [0.46, 0.40, 0.32], { solid: false });
-  // Safe drop-down crate on the other side of the wall so landing in the labyrinth is smooth!
-  mkBox('Noir_DropCrate', 'stairs_top', 'pbr_wood', [-0.6, 0, -20.55], [2.4, 0.68, 1.1], [0.24, 0.20, 0.16]);
+  mkBox('Noir_Courtyard_Wall',    'wall',  'pbr_noir_concrete', [-0.6, 0, -19.6], [9.4, 2.12, 0.55], [0.28, 0.30, 0.33]);
+  mkBox('Noir_Courtyard_WallCap', 'decor', 'pbr_metal',         [-0.6, 2.08, -19.6], [9.4, 0.08, 0.62], [0.46, 0.40, 0.32], { solid: false });
+  // Safe drop-down wooden platform on the labyrinth side (real registered pbr_cedar!)
+  mkBox('Noir_DropCrate', 'stairs_top', 'pbr_cedar', [-0.6, 0, -20.55], [2.4, 0.68, 1.1], [0.38, 0.30, 0.22]);
 
   // DUMPSTER #2 (Push toward Z = -18.7 against Noir_Courtyard_Wall -> climb & jump over into Labyrinth!)
   addDumpster('Noir_Dumpster_2', -2.9, -14.2, { minX: -4.45, maxX: 3.40, minZ: -18.65, maxZ: -11.4 });
 
-  // Courtyard lighting + steam
-  addStreetLamp('Lamp_Courtyard_Cold', -4.5, 4.4, -15.2, [0.68, 0.86, 0.96], 2.7, 13.5, -1);
-  addStreetLamp('Lamp_Courtyard_Wall',  0.2, 4.0, -19.0, [1.0, 0.58, 0.24], 2.5, 11.5, 0);
+  // Courtyard wall-mounted lamp (on real West building X=-5.2) + ground-seated streetlamp in East corner!
+  addWallLamp('Lamp_Courtyard_Cold', 'z', -5.20, 1, -15.2, 4.35, [0.68, 0.86, 0.96], 2.8, 14.0);
+  addGroundStreetLamp('Lamp_Courtyard_Corner', 3.45, -18.55, -Math.PI * 0.75, [1.0, 0.58, 0.24], 2.7, 13.0, 1.06, [-0.25, 0.2]);
   addSteamVent('Steam_Courtyard', -1.4, 0, -16.8);
 
   // =========================================================================
   // ACT 5 — CLAUSTROPHOBIC INFINITE-FEELING LABYRINTH OF ALLEYS (Z: -20..-53)
   // =========================================================================
-  // Building blocks carving tight 3.0m-3.4m wide dark alleys, dead-ends & stone arches!
-  // Left & Right outer city walls closing the labyrinth
-  addBuilding('Noir_Lab_OuterW', -15.5, -37.0, 7.0, 36.0, 16.5, [0.19, 0.21, 0.24], 'pbr_brick');
-  addBuilding('Noir_Lab_OuterE',  14.5, -37.0, 7.0, 36.0, 16.5, [0.19, 0.21, 0.24], 'pbr_concrete');
-  addBuilding('Noir_Lab_OuterN',  -0.5, -56.2, 36.0, 6.0, 17.0, [0.18, 0.20, 0.23], 'pbr_brick');
+  addBuilding('Noir_Lab_OuterW', -15.5, -37.0, 7.0, 36.0, 16.5, [0.19, 0.21, 0.24], 'pbr_noir_brick');
+  addBuilding('Noir_Lab_OuterE',  14.5, -37.0, 7.0, 36.0, 16.5, [0.19, 0.21, 0.24], 'pbr_noir_concrete');
+  addBuilding('Noir_Lab_OuterN',  -0.5, -56.2, 36.0, 6.0, 17.0, [0.18, 0.20, 0.23], 'pbr_noir_brick');
 
-  // Block A (West of Entry Corridor: X -12..-2.2, Z -27.2..-20.0)
-  addBuilding('Noir_Lab_BlockA', -7.1, -23.6, 9.8, 7.2, 14.2, [0.23, 0.22, 0.22], 'pbr_brick');
-  // Block B (East of Entry Corridor: X +2.2..+11.0, Z -27.2..-20.0)
-  addBuilding('Noir_Lab_BlockB',  6.6, -23.6, 8.8, 7.2, 14.8, [0.20, 0.22, 0.25], 'pbr_concrete');
+  const wLabA = addBuilding('Noir_Lab_BlockA', -7.1, -23.6, 9.8, 7.2, 14.2, [0.23, 0.22, 0.22], 'pbr_noir_brick');
+  const wLabB = addBuilding('Noir_Lab_BlockB',  6.6, -23.6, 8.8, 7.2, 14.8, [0.20, 0.22, 0.25], 'pbr_noir_concrete');
 
-  // Dramatic Stone Arch #1 spanning Entry Corridor at Z = -25.0 (inspired by reference images-5.jpg!)
-  mkBox('Noir_Arch1_Top', 'wall', 'pbr_stone', [0.0, 3.6, -25.0], [4.6, 3.2, 1.8], [0.16, 0.17, 0.20]);
-  mkBox('Noir_Arch1_PillarL', 'wall', 'pbr_stone', [-1.85, 0, -25.0], [0.75, 3.8, 1.8], [0.16, 0.17, 0.20]);
-  mkBox('Noir_Arch1_PillarR', 'wall', 'pbr_stone', [ 1.85, 0, -25.0], [0.75, 3.8, 1.8], [0.16, 0.17, 0.20]);
+  // Stone Arch #1 spanning Entry Corridor at Z = -25.0
+  mkBox('Noir_Arch1_Top',     'wall', 'pbr_stone', [0.0,   3.6, -25.0], [4.6, 3.2, 1.8], [0.16, 0.17, 0.20]);
+  mkBox('Noir_Arch1_PillarL', 'wall', 'pbr_stone', [-1.85, 0.0, -25.0], [0.75, 3.8, 1.8], [0.16, 0.17, 0.20]);
+  mkBox('Noir_Arch1_PillarR', 'wall', 'pbr_stone', [ 1.85, 0.0, -25.0], [0.75, 3.8, 1.8], [0.16, 0.17, 0.20]);
 
-  // Cross-alley at Z = -29.0 (X: -11.5..+10.5)
-  // False dead-end to the West (X = -11.5) with eerie barred alley continuing into the fog!
+  // Cross-alley at Z = -29.0 + Central Mega-Block C forcing path East to X = +7.2
   mkBox('Noir_FalseDeadEnd_W_Grate', 'wall', 'pbr_metal', [-11.5, 0, -29.0], [0.18, 4.2, 3.8], [0.12, 0.13, 0.15]);
-  // Central Mega-Block C forcing path East to X = +7.5! (X: -12.0..+5.5, Z: -37.2..-30.8)
-  addBuilding('Noir_Lab_BlockC', -3.25, -34.0, 17.5, 6.4, 15.6, [0.22, 0.21, 0.23], 'pbr_brick');
-  // East narrow corridor (X: +5.5..+9.0, Z: -29.0..-46.0) with yellow industrial pipe!
-  addBuilding('Noir_Lab_BlockE_Side', 10.6, -39.0, 3.2, 22.0, 15.0, [0.20, 0.23, 0.26], 'pbr_concrete');
-  mkBox('Noir_Pipe_Lab_Yellow', 'decor', 'pbr_metal', [5.58, 1.55, -34.0], [0.14, 0.14, 6.6], [0.78, 0.60, 0.16], { solid: false });
-  // False straight dead-end at South-East (Z = -45.5, blocked by corrugated zinc sheets!)
-  mkBox('Noir_Lab_FalseSheet_E', 'wall', 'pbr_metal', [7.2, 0, -45.5], [3.6, 3.4, 0.24], [0.27, 0.25, 0.24]);
+  const wLabC = addBuilding('Noir_Lab_BlockC', -3.25, -34.0, 17.5, 6.4, 15.6, [0.22, 0.21, 0.23], 'pbr_noir_brick');
+  const wLabESide = addBuilding('Noir_Lab_BlockE_Side', 10.6, -39.0, 3.2, 22.0, 15.0, [0.20, 0.23, 0.26], 'pbr_noir_concrete');
+  mkBox('Noir_Pipe_Lab_Yellow', 'decor', 'pbr_metal', [5.58, 2.75, -34.0], [0.12, 0.12, 6.6], [0.78, 0.60, 0.16], { solid: false });
+  mkBox('Noir_Lab_FalseSheet_E', 'wall', 'pbr_noir_zinc', [7.2, 0, -45.5], [3.6, 3.4, 0.24], [0.46, 0.45, 0.44]);
 
-  // Second cross-alley at Z = -39.0 (X: -8.0..+8.0) leading West through Stone Arch #2!
+  // Stone Arch #2 & Final Alley flanking blocks
   mkBox('Noir_Arch2_Top', 'wall', 'pbr_stone', [1.2, 3.5, -39.0], [1.9, 3.4, 3.8], [0.16, 0.18, 0.21]);
-  // South-West Mega-Block D (X: -3.2..+5.5, Z: -53.0..-40.8) separating the Final Lonely Alley!
-  addBuilding('Noir_Lab_BlockD', 1.15, -46.9, 8.7, 12.2, 16.0, [0.20, 0.22, 0.24], 'pbr_concrete');
-  // West wall of the Final Alley (X: -12.0..-7.6, Z: -53.2..-40.8)
-  addBuilding('Noir_Lab_FinalW', -9.8, -47.0, 4.4, 12.4, 16.2, [0.23, 0.21, 0.21], 'pbr_brick');
+  const wLabD = addBuilding('Noir_Lab_BlockD',  1.15, -46.9, 8.7, 12.2, 16.0, [0.20, 0.22, 0.24], 'pbr_noir_concrete');
+  const wLabFinalW = addBuilding('Noir_Lab_FinalW', -9.8, -47.0, 4.4, 12.4, 16.2, [0.23, 0.21, 0.21], 'pbr_noir_brick');
 
-  // Labyrinth Atmospheric Lighting & Cold Vapor
-  addStreetLamp('Lamp_Lab_Cross',    1.5, 4.3, -29.0, [0.76, 0.88, 0.96], 2.5, 13.0, 0);
-  addStreetLamp('Lamp_Lab_EastPipe', 7.2, 4.3, -36.5, [1.0, 0.54, 0.20], 2.6, 12.5, 1);
+  // Labyrinth anchored lights (STRICTLY mounted on real walls or seated cleanly at curb corners!)
+  addWallLamp('Lamp_Lab_Cross',    'x', -30.80,  1,  1.2, 4.25, [0.76, 0.88, 0.96], 2.7, 14.0);
+  addWallLamp('Lamp_Lab_EastPipe', 'z',   9.00, -1, -36.5, 4.25, [1.0, 0.54, 0.20], 2.8, 13.5);
   addSteamVent('Steam_Lab_A',  0.2, 0, -28.8);
   addSteamVent('Steam_Lab_B',  7.1, 0, -34.2);
   addSteamVent('Steam_Lab_C', -5.4, 0, -43.5);
 
+  // Periodic arcing electric sparks anchored to the real East wall lamp in the labyrinth!
+  vfxAnchors.push({ type: 'arc_lamp', name: 'FaultyLamp_Labyrinth', pos: [8.80, 4.05, -36.5], target: [8.75, 0.15, -36.5], scale: 0.55 });
+
   // =========================================================================
   // ACT 6 — DEAD-END FINAL ALLEY & THE LETTER "VIVA!" (X = -5.4, Z = -50.8)
   // =========================================================================
-  // Solitary dramatic spotlight right above the letter on wet cobblestones!
-  addStreetLamp('Lamp_Finale_Viva', -5.4, 4.6, -50.5, [1.0, 0.84, 0.62], 3.8, 12.0, 0);
-  // The Letter on the wet ground ("VIVA!") — glowing crisp white parchment!
-  const letterEnt = mkBox('Noir_Letter_Viva', 'interactable', 'pbr_plaster', [-5.4, 0.02, -50.8], [0.34, 0.025, 0.44], [0.98, 0.95, 0.88], {
-    solid: false, emissive: 0.95, noirLetter: true, dynamic: true, rotY: 0.28,
+  // The Letter on wet cobblestones — 100% UNOBSTRUCTED sanctuary (radius >= 1.45m clear!)
+  const letterEnt = mkBox('Noir_Letter_Viva', 'interactable', 'pbr_plaster', [-5.4, 0.015, -50.8], [0.36, 0.024, 0.46], [0.98, 0.95, 0.88], {
+    solid: false, emissive: 0.92, noirLetter: true, dynamic: true, rotY: 0.28,
   });
+  // Solitary dramatic Noir streetlamp seated cleanly BESIDE the letter (dist = 1.49m — NEVER on top of the letter!)
+  // Oriented toward -X so its warm pool bathes the "VIVA!" letter and kneeling Ana!
+  addGroundStreetLamp('Lamp_Finale_Viva', -3.92, -50.65, -Math.PI * 0.5, [1.0, 0.82, 0.56], 3.8, 13.5, 1.15, [-0.55, -0.05]);
+
+  // =========================================================================
+  // WAVE FUNCTION COLLAPSE (WFC) URBAN DRESSING + SICS v2.0 PROBE GUARANTEE!
+  // =========================================================================
+  // Declare every valid architectural facade & strict exclusion zones so WFC organizes all
+  // shutters, aircons, wall lamps, trash cans, bags, barrels, burning barrels & crates
+  // with ZERO floating, ZERO clipping, ZERO overlaps, and 100% clear walkways!
+  const wfcFacades = [
+    {
+      id: 'Alley1_West', hostWall: wAlley1West, axis: 'z', faceCoord: -3.20, normalSign: 1,
+      start: 4.4, end: 18.2, cellStep: 2.35, floorY: 0.0,
+      allowShutter: true, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'Alley1_EastSouth', hostWall: wAlley1EastSouth, axis: 'z', faceCoord: 3.20, normalSign: -1,
+      start: 12.6, end: 19.4, cellStep: 2.25, floorY: 0.0,
+      allowShutter: false, allowCurbProps: true, allowBurningBarrel: true, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'LowRoof_East', hostWall: wLowRoofEast, axis: 'z', faceCoord: 9.60, normalSign: -1,
+      start: 6.0, end: 11.2, cellStep: 2.4, floorY: 2.10,
+      allowShutter: false, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'Courtyard_West', hostWall: wCourtWest, axis: 'z', faceCoord: -5.20, normalSign: 1,
+      start: -18.2, end: -10.0, cellStep: 2.4, floorY: 0.0,
+      allowShutter: true, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'Courtyard_East', hostWall: wCourtEast, axis: 'z', faceCoord: 4.20, normalSign: -1,
+      start: -17.6, end: -12.4, cellStep: 2.4, floorY: 0.0,
+      allowShutter: false, allowCurbProps: true, allowBurningBarrel: true, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'Lab_BlockC_North', hostWall: wLabC, axis: 'x', faceCoord: -30.80, normalSign: 1,
+      start: -9.5, end: 4.0, cellStep: 2.6, floorY: 0.0,
+      allowShutter: true, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'Lab_EastCorridor', hostWall: wLabESide, axis: 'z', faceCoord: 9.00, normalSign: -1,
+      start: -43.5, end: -31.0, cellStep: 2.5, floorY: 0.0,
+      allowShutter: false, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: false, allowAircon: true,
+    },
+    {
+      id: 'Lab_FinalWest', hostWall: wLabFinalW, axis: 'z', faceCoord: -7.60, normalSign: 1,
+      start: -49.0, end: -42.0, cellStep: 2.3, floorY: 0.0,
+      allowShutter: true, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: true, allowAircon: true,
+      lampColor: [0.74, 0.86, 0.96], lampIntensity: 2.4,
+    },
+    {
+      id: 'Lab_BlockD_West', hostWall: wLabD, axis: 'z', faceCoord: -3.20, normalSign: -1,
+      start: -48.5, end: -42.0, cellStep: 2.3, floorY: 0.0,
+      allowShutter: false, allowCurbProps: true, allowBurningBarrel: false, allowWallLamp: false, allowAircon: true,
+    },
+  ];
+
+  // Sacred exclusion zones: Dumpster #1/#2 push lanes, Open Window approach, Fire Escape landing & "VIVA!" Letter Sanctuary!
+  const wfcExclusions = [
+    // Dumpster #1 initial & push corridor to low roof
+    { minX: -2.4, maxX: 3.1, minY: -0.2, maxY: 2.4, minZ: 5.2, maxZ: 12.2 },
+    // Dumpster #2 initial & push corridor to courtyard wall
+    { minX: -4.2, maxX: 3.0, minY: -0.2, maxY: 2.4, minZ: -19.2, maxZ: -12.6 },
+    // Open window approach on roof
+    { minX: 4.5, maxX: 8.3, minY: 1.8, maxY: 5.5, minZ: 4.2, maxZ: 7.4 },
+    // "VIVA!" Letter Sanctuary (generous 2.1m clear radius around [-5.4, -50.8]!)
+    { minX: -7.6, maxX: -3.2, minY: -0.5, maxY: 6.0, minZ: -53.0, maxZ: -48.8 },
+    // Manhole steam vents clear rings
+    ...steamVents.map((sv) => ({
+      minX: sv.x - 0.85, maxX: sv.x + 0.85, minY: -0.2, maxY: 2.5, minZ: sv.z - 0.85, maxZ: sv.z + 0.85,
+    })),
+  ];
+
+  const solidWalls = entities.filter((e) => e.solid && e.tag === 'wall');
+  const solidFloors = entities.filter((e) => e.solid && (e.tag === 'ground' || e.tag === 'stairs_top'));
+
+  const wfcRes = solveNoirAlleyWfc({
+    facades: wfcFacades,
+    solidWalls,
+    floors: solidFloors,
+    exclusionZones: wfcExclusions,
+    existingGlbProps: glbProps,
+    seed: 2049,
+  });
+
+  for (const p of wfcRes.placedProps) glbProps.push(p);
+  for (const l of wfcRes.placedLights) pointLights.push(l);
+  for (const f of wfcRes.placedFires) vfxAnchors.push(f);
+  const wfcReport = wfcRes.wfcReport;
 
   // =========================================================================
   // RUNTIME STATE & CONTINUOUS AAA DUMPSTER PUSH/PULL + CINEMATIC FINALE!
@@ -694,6 +795,31 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
       }
     }
 
+    // Functional Hallway Doors (kind = 2): smooth openFrac sync + [E] open/close interaction!
+    let nearDoor = null, nearDoorD = 1.65;
+    for (const d of doors) {
+      const targetFrac = d.state_open ? 1.0 : 0.0;
+      d.openFrac = (d.openFrac || 0) + (targetFrac - (d.openFrac || 0)) * Math.min(1, safeDt * 8.5);
+      if (Math.abs(player.y - d.pos[1]) < 0.75) {
+        const dist = Math.hypot(player.x - d.pos[0], player.z - d.pos[2]);
+        if (dist < nearDoorD) { nearDoorD = dist; nearDoor = d; }
+      }
+    }
+    if (!handled && nearDoor) {
+      if (opts.interactPressed) {
+        nearDoor.state_open = !nearDoor.state_open;
+        if (state.onEventMsg) {
+          state.onEventMsg(nearDoor.state_open
+            ? `🚪 ${nearDoor.name} aberta — um quarto vazio na penumbra.`
+            : `🚪 ${nearDoor.name} fechada.`);
+        }
+        return { handled: true, finale: false, prompt: nearDoor.state_open ? 'Porta aberta' : 'Porta fechada' };
+      }
+      if (!prompt) {
+        prompt = `[E] ${nearDoor.state_open ? 'Fechar' : 'Abrir'} ${nearDoor.name}`;
+      }
+    }
+
     return { handled, finale: false, prompt };
   }
 
@@ -704,11 +830,12 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     state.finaleTimer = 0;
     state.finaleLetterShown = false;
     state.finaleDone = false;
-    // Restore Dumpster #1 and #2 to initial puzzle positions
+    // Restore Dumpster #1 and #2 to initial puzzle positions and close all hallway doors
     dumpsters[0].x = -1.55; dumpsters[0].z = 10.6; dumpsters[0].vx = dumpsters[0].vz = 0;
     dumpsters[0].ent.pos[0] = -1.55; dumpsters[0].ent.pos[2] = 10.6;
     dumpsters[1].x = -2.9;  dumpsters[1].z = -14.2; dumpsters[1].vx = dumpsters[1].vz = 0;
     dumpsters[1].ent.pos[0] = -2.9;  dumpsters[1].ent.pos[2] = -14.2;
+    for (const d of doors) { d.state_open = false; d.openFrac = 0; d.animAngle = 0; }
     if (player) {
       player.x = NOIR_SPAWN.pos[0];
       player.y = NOIR_SPAWN.pos[1];
@@ -726,7 +853,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     if (state.onObjectiveChange) state.onObjectiveChange(NOIR_OBJECTIVES[0], 0);
   }
 
-  return {
+  const levelObj = {
     entities,
     dumpsters,
     pointLights,
@@ -736,6 +863,8 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     glbProps,
     vfxAnchors,
     letterEnt,
+    wfcReport,
+    sicsAudit: null,
     state,
     spawn: NOIR_SPAWN,
     stepNoirDream,
@@ -745,6 +874,8 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     getActivePointLights,
     resetLevel,
   };
+  levelObj.sicsAudit = auditNoirSceneWithSics(levelObj);
+  return levelObj;
 }
 
 /**

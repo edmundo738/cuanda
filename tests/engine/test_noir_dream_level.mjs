@@ -268,18 +268,21 @@ await test('NOIR-09: Standalone UI integration & Live HTTP 200 verification', as
   const rendJs = fs.readFileSync(path.join(REPO, 'engine/viewer/renderer.js'), 'utf8');
   assert.ok(idxHtml.includes('id="btn-noir"'), 'index.html includes #btn-noir switcher');
   assert.ok(idxHtml.includes('id="btn-noir-splash"'), 'index.html includes #btn-noir-splash direct dream launcher');
-  assert.ok(idxHtml.includes('/renderer.js?v=7.7'), 'index.html loads /renderer.js?v=7.7');
+  assert.ok(idxHtml.includes('/renderer.js?v=7.8'), 'index.html loads /renderer.js?v=7.8');
   assert.ok(rendJs.includes('function enterNoirDreamLevel()'), 'renderer.js defines enterNoirDreamLevel()');
   assert.ok(rendJs.includes('function exitNoirDreamLevel()'), 'renderer.js defines exitNoirDreamLevel()');
-  assert.ok(rendJs.includes("from '/js/noir_dream_level.js?v=7.7'"), 'renderer.js imports noir_dream_level.js?v=7.7');
+  assert.ok(rendJs.includes("from '/js/noir_dream_level.js?v=7.8'"), 'renderer.js imports noir_dream_level.js?v=7.8');
   assert.ok(rendJs.includes('function renderNoirGlbProps()'), 'renderer.js renders real CC0 Poly Haven Noir GLB props');
 
-  const r1 = await httpGet('http://127.0.0.1:8080/js/noir_dream_level.js?v=7.7');
-  assert.equal(r1.status, 200, 'Live server serves /js/noir_dream_level.js?v=7.7');
+  const r1 = await httpGet('http://127.0.0.1:8080/js/noir_dream_level.js?v=7.8');
+  assert.equal(r1.status, 200, 'Live server serves /js/noir_dream_level.js?v=7.8');
   assert.ok(r1.body.includes('VIVA!'), 'Served noir_dream_level.js contains "VIVA!" finale');
 
-  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=7.7');
-  assert.equal(r2.status, 200, 'Live server serves /renderer.js?v=7.7');
+  const r1b = await httpGet('http://127.0.0.1:8080/js/noir_sics_wfc.js');
+  assert.equal(r1b.status, 200, 'Live server serves /js/noir_sics_wfc.js');
+
+  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=7.8');
+  assert.equal(r2.status, 200, 'Live server serves /renderer.js?v=7.8');
 });
 
 await test('NOIR-10: Anatomical 3D knee-bend audit on real CC0 Quaternius UAL clips.kneel (zero inverted knees!)', () => {

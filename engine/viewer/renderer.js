@@ -82,7 +82,7 @@ import {
   createNoirAmbientAudio,
   initNoirDreamUI,
   NOIR_OBJECTIVES,
-} from '/js/noir_dream_level.js?v=7.7';
+} from '/js/noir_dream_level.js?v=7.8';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -3371,10 +3371,19 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     });
 
     noirDreamActive = true;
+    const sicsOk = Boolean(noirDream.sicsAudit?.passed);
+    if (noirDream.sicsAudit && noirDream.wfcReport) {
+      const probeCount = Object.keys(noirDream.sicsAudit.probes).length;
+      const passedCount = Object.values(noirDream.sicsAudit.probes).filter((p) => p.passed).length;
+      console.log(
+        `[SICS v2.0 + WFC] Noir Dream built: ${passedCount}/${probeCount} probes PASS · ` +
+        `WFC collapsed ${noirDream.wfcReport.collapsedProps} props (${noirDream.wfcReport.contradictions} contradictions)`
+      );
+    }
     sceneData = {
       name: 'O Primeiro Sonho — Beco Noir (VIVA!)',
       entities: noirDream.entities,
-      audit_ok: true,
+      audit_ok: sicsOk,
       total_triangles: 0,
     };
     noirDream.resetLevel(player);
