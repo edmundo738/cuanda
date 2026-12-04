@@ -24,6 +24,7 @@ import {
   createCharacterAnimState,
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
+  probeGroundAt,
 } from '../../engine/viewer/js/animation_runtime.js';
 
 const animPack = JSON.parse(fs.readFileSync('./assets/animation_library/integrated/ana_animations.json', 'utf8'));
@@ -192,18 +193,44 @@ await test('SURF-04: Synchronized crisp leg stepping during Push (+1) and Pull (
   assert.ok(delta < -0.01, `Pulling backward must advance leg stride in reverse! delta=${delta.toFixed(4)}`);
 });
 
-await test('SURF-05: Live HTTP 200 serving of ?v=7.1 universal surface contact modules', async () => {
+await test('SURF-05: Live HTTP 200 serving of ?v=7.2 universal surface contact modules', async () => {
   for (const path of [
     '/js/surface_contact_system.js?v=7.1',
     '/js/sokoban_puzzle.js?v=7.1',
     '/js/player_controller.js?v=7.1',
-    '/js/animation_runtime.js?v=7.1',
+    '/js/animation_runtime.js?v=7.2',
     '/js/facility_npcs.js?v=7.1',
-    '/renderer.js?v=7.1',
+    '/renderer.js?v=7.2',
   ]) {
     const r = await httpGet(`http://127.0.0.1:8080${path}`);
     assert.equal(r.status, 200, `${path} returned HTTP ${r.status}`);
   }
+});
+
+await test('SURF-06: Standing on top of ANY wall/barrier/railing (incl. Sokoban_Wall y=1.65m) keeps feet flush on top surface', () => {
+  const soko = createSokobanSanctuary(3400);
+  const sceneData = { entities: soko.entities };
+
+  // Exact screenshot coordinate: Ana standing on Sokoban_Wall at (-2.6, 1.65, 27.9)
+  const wx = -2.6, wy = 1.65, wz = 27.9;
+  const gTop = probeGroundAt(sceneData, wx, wz, wy);
+  assert.ok(Math.abs(gTop.y - 1.65) < 0.01, `probeGroundAt on top of Sokoban_Wall returned ${gTop.y} instead of 1.65`);
+
+  const p = createPlayerControllerState([wx, wy, wz], 0);
+  p.grounded = true;
+  p.posture = 'standing';
+  for (let i = 0; i < 30; i++) {
+    updatePlayerAnaAnimation(p, animPack, rigModel, sceneData, 1 / 60);
+  }
+  const lAnkleY = p.y + p.rigWorldMats[15][13];
+  const rAnkleY = p.y + p.rigWorldMats[18][13];
+  // Expected ankle Y is ~1.65 + 0.085 = 1.735m (ZERO sinking into the 1.65m stone wall!)
+  assert.ok(lAnkleY >= 1.65 + 0.065, `Left foot sank into wall! lAnkleY=${lAnkleY.toFixed(3)}m`);
+  assert.ok(rAnkleY >= 1.65 + 0.065, `Right foot sank into wall! rAnkleY=${rAnkleY.toFixed(3)}m`);
+
+  // Verify walking at ground level (refY=0) next to the same 1.65m wall NEVER snaps up to 1.65m!
+  const gFloor = probeGroundAt(sceneData, wx, wz, 0.0);
+  assert.ok(gFloor.y < 0.20, `Ground-level probe must ignore 1.65m wall overhead! got ${gFloor.y}`);
 });
 
 console.log(`\nUniversal Surface Contact Suite: ${passed} PASS | ${failed} FAIL`);

@@ -26,7 +26,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=7.1';
+} from '/js/animation_runtime.js?v=7.2';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -3224,10 +3224,17 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       houseSicsReport = house.sicsReport;
 
       // 3D Sokoban Puzzle Sanctuary (South Zone: Z = +20..+48, 3 progressive A*-verified levels!)
+      let lastSokobanLevelIdx = 0;
       sokobanSanctuary = createSokobanSanctuary(3400, {
         onRewardKz: (kz) => { pendingBonusKz += kz; },
         onEventMsg: (msg) => { player.lastEvent = msg; },
-        onStateChange: () => { if (sokobanHud) sokobanHud.update(); },
+        onStateChange: (snap) => {
+          if (sokobanHud) sokobanHud.update();
+          if (snap && snap.levelIdx !== lastSokobanLevelIdx) {
+            lastSokobanLevelIdx = snap.levelIdx;
+            rebuildSpatialAndBatches();
+          }
+        },
       });
       for (const se of sokobanSanctuary.entities) sceneData.entities.push(se);
       if (!sokobanHud) {

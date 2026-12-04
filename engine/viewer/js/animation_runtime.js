@@ -465,11 +465,15 @@ export function probeGroundAt(sceneData, wx, wz, refY = 0) {
   for (let i = 0; i < candidates.length; i++) {
     const e = candidates[i];
     if (e.disabled) continue;
-    // Ignore non-floor vertical blockers & decorative signposts
-    if (e.tag === 'billboard' || e.tag === 'sign_pillar' || e.tag === 'railing' ||
-        e.tag === 'wall' || e.tag === 'barrier' || e.tag === 'bridge_pier') continue;
+    // Ignore pure decorative signs; vertical structures (wall/barrier/railing/bridge_pier) ARE valid walkable tops
+    // whenever a character actually climbs/stands on top of them, using tight footprint & low step-up tolerance!
+    if (e.tag === 'billboard' || e.tag === 'sign_pillar') continue;
+    const isVerticalStruct = (
+      e.tag === 'wall' || e.tag === 'barrier' || e.tag === 'railing' || e.tag === 'bridge_pier'
+    );
+    const localPad = isVerticalStruct ? 0.015 : pad;
     const b = entityAABB(e);
-    if (wx < b[0] - pad || wx > b[3] + pad || wz < b[2] - pad || wz > b[5] + pad) continue;
+    if (wx < b[0] - localPad || wx > b[3] + localPad || wz < b[2] - localPad || wz > b[5] + localPad) continue;
     if (e.kind === 4 || e.kind === 'ramp' || e.tag === 'ramp') {
       const ry = rampHeightAt(e, wx, wz);
       if (ry > bestY && ry <= refY + 0.58) {
@@ -483,8 +487,9 @@ export function probeGroundAt(sceneData, wx, wz, refY = 0) {
         nx = -dhdx / l; ny = 1 / l; nz = -dhdz / l;
       }
     } else if (e.solid || e.tag === 'gallery_pedestal') {
-      // Any solid top surface (ground, road, sidewalk, stairs, cube, crate, table, pedestal) within reachable vertical window!
-      if (b[4] <= refY + 0.45 && b[4] >= refY - 1.50 && b[4] > bestY) {
+      // Any solid top surface (ground, stairs, cube, crate, table, pedestal, OR climbed wall/barrier top!)
+      const maxReachUp = isVerticalStruct ? 0.14 : 0.45;
+      if (b[4] <= refY + maxReachUp && b[4] >= refY - 1.50 && b[4] > bestY) {
         bestY = b[4];
         isRamp = false;
         nx = 0; ny = 1; nz = 0;

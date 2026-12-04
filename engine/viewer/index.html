@@ -51,13 +51,15 @@
     .bar-fill { height: 100%; transition: width 0.12s ease; }
 
     #npc-box {
-      position: fixed; right: 12px; bottom: 56px;
-      background: rgba(15, 20, 27, 0.82);
+      position: fixed; right: 12px; top: 194px;
+      background: rgba(15, 20, 27, 0.80);
       border: 1px solid rgba(130, 198, 224, 0.35);
       border-radius: 8px; padding: 8px 12px;
-      font-size: 11px; line-height: 1.48; min-width: 255px; max-width: 340px;
+      font-size: 10.5px; line-height: 1.42; min-width: 245px; max-width: 310px;
+      max-height: calc(100vh - 295px); overflow-y: auto;
       backdrop-filter: blur(6px);
-      pointer-events: none;
+      pointer-events: auto;
+      z-index: 8;
     }
     #npc-box .npc-hdr { color: #8ad6f0; font-weight: 700; margin-bottom: 4px; }
     .npc-row { color: #dce7ef; margin-bottom: 2px; }
@@ -82,15 +84,16 @@
       padding: 6px 14px; border-radius: 6px;
       font-size: 13px; font-weight: 600; display: none;
       pointer-events: none;
+      z-index: 12;
     }
 
     #event-banner {
-      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
-      background: rgba(18, 24, 32, 0.90);
+      position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%);
+      background: rgba(18, 24, 32, 0.92);
       border: 1px solid rgba(118, 212, 166, 0.55);
-      color: #c5f7df; padding: 6px 14px; border-radius: 6px;
-      font-size: 12px; pointer-events: none; max-width: 680px; text-align: center;
-      z-index: 10;
+      color: #c5f7df; padding: 5px 14px; border-radius: 6px;
+      font-size: 11.5px; pointer-events: none; max-width: 640px; text-align: center;
+      z-index: 12;
     }
 
     #controls-bar {
@@ -98,9 +101,9 @@
       background: rgba(14, 19, 25, 0.88);
       border: 1px solid rgba(255,255,255,0.16);
       border-radius: 8px; padding: 5px 10px;
-      font-size: 11px; color: #d5dde6;
-      display: flex; gap: 7px; row-gap: 5px; align-items: center; flex-wrap: wrap;
-      justify-content: center; max-width: 97vw;
+      font-size: 10.5px; color: #d5dde6;
+      display: flex; gap: 6px; row-gap: 4px; align-items: center; flex-wrap: wrap;
+      justify-content: center; max-width: 96vw;
       z-index: 10;
     }
     kbd {
@@ -204,6 +207,6 @@
     </div>
   </div>
 
-  <script type="module" src="/renderer.js?v=7.1"></script>
+  <script type="module" src="/renderer.js?v=7.2"></script>
 </body>
 </html>
