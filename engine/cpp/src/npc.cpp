@@ -1174,13 +1174,15 @@ void NpcSystem::resolve_solid_collisions(NpcAgent& npc, const WorldScene& scene)
     if (npc.seated || npc.lying) return;
     for (const auto& e : scene.entities) {
         if (!e.solid) continue;
+        // `stairs_top` (Elevated_Deck h=1.25m) is ONLY walkable once NPC climbed near its top
+        // (checked below via `b.max.y <= npc.position.y + 0.42f`) — never let ground-level NPCs enter from the side!
         if (e.tag == "ground" || e.tag == "road" || e.tag == "sidewalk" ||
-            e.tag == "stairs" || e.tag == "stairs_top" || e.tag == "ramp") continue;
+            e.tag == "stairs" || e.tag == "ramp") continue;
         if (e.kind == EntityKind::Ramp) continue;
         if (e.kind == EntityKind::Door && e.state_open) continue;
 
         AABB b = e.world_aabb();
-        if (b.max.y <= npc.position.y + 0.25f || b.min.y >= npc.position.y + 1.85f) continue;
+        if (b.max.y <= npc.position.y + 0.42f || b.min.y >= npc.position.y + 1.85f) continue;
 
         float closest_x = clampf(npc.position.x, b.min.x, b.max.x);
         float closest_z = clampf(npc.position.z, b.min.z, b.max.z);

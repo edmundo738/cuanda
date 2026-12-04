@@ -447,14 +447,16 @@ function resolveNpcSolidCollisions(n, sceneData) {
 
   for (const e of sceneData.entities) {
     if (!e.solid) continue;
+    // Note: `stairs_top` (e.g. Elevated_Deck h=1.25m) is ONLY walkable once NPC is near its top
+    // (handled by `b[4] <= n.y + 0.42` below) — skipping it unconditionally let ground-level NPCs clip inside it!
     if (e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk' ||
-        e.tag === 'stairs' || e.tag === 'stairs_top' || e.tag === 'ramp') continue;
+        e.tag === 'stairs' || e.tag === 'ramp') continue;
     if (e.kind === 4) continue; // Ramp
     if (e.kind === 2 && e.state_open) continue; // Open door
     if ((n.standUpGrace || 0) > 0 && (e.kind === 6 || e.kind === 7)) continue; // Chair/Bed exit grace
 
     const b = entityAABB(e);
-    if (b[4] <= n.y + 0.25 || b[1] >= n.y + 1.85) continue;
+    if (b[4] <= n.y + 0.42 || b[1] >= n.y + 1.85) continue;
 
     const cx = clamp(n.x, b[0], b[3]);
     const cz = clamp(n.z, b[2], b[5]);

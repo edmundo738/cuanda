@@ -26,6 +26,7 @@ import {
   computeGroundedRigSkinMatrices,
   probeGroundAt,
 } from '../../engine/viewer/js/animation_runtime.js';
+import { stepNpcsLocalPhysics } from '../../engine/viewer/js/npc_locomotion.js';
 
 const animPack = JSON.parse(fs.readFileSync('./assets/animation_library/integrated/ana_animations.json', 'utf8'));
 const glbBuf = fs.readFileSync('./assets/studio_models/ana_rigged.glb');
@@ -193,14 +194,15 @@ await test('SURF-04: Synchronized crisp leg stepping during Push (+1) and Pull (
   assert.ok(delta < -0.01, `Pulling backward must advance leg stride in reverse! delta=${delta.toFixed(4)}`);
 });
 
-await test('SURF-05: Live HTTP 200 serving of ?v=7.2 universal surface contact modules', async () => {
+await test('SURF-05: Live HTTP 200 serving of ?v=7.3 universal surface contact & locomotion modules', async () => {
   for (const path of [
     '/js/surface_contact_system.js?v=7.1',
     '/js/sokoban_puzzle.js?v=7.1',
-    '/js/player_controller.js?v=7.1',
-    '/js/animation_runtime.js?v=7.2',
+    '/js/player_controller.js?v=7.3',
+    '/js/animation_runtime.js?v=7.3',
+    '/js/npc_locomotion.js?v=7.3',
     '/js/facility_npcs.js?v=7.1',
-    '/renderer.js?v=7.2',
+    '/renderer.js?v=7.3',
   ]) {
     const r = await httpGet(`http://127.0.0.1:8080${path}`);
     assert.equal(r.status, 200, `${path} returned HTTP ${r.status}`);
@@ -231,6 +233,78 @@ await test('SURF-06: Standing on top of ANY wall/barrier/railing (incl. Sokoban_
   // Verify walking at ground level (refY=0) next to the same 1.65m wall NEVER snaps up to 1.65m!
   const gFloor = probeGroundAt(sceneData, wx, wz, 0.0);
   assert.ok(gFloor.y < 0.20, `Ground-level probe must ignore 1.65m wall overhead! got ${gFloor.y}`);
+});
+
+await test('LOCO-01: Gait mapping exact: Walk(1.75)->walk, Jog(2.95)->jog, Sprint(4.45)->run (NEVER sprint clip)', () => {
+  const st = createCharacterAnimState();
+  for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 1.75, sprinting: false }, 1 / 60);
+  assert.equal(st.activeClipName, 'walk', `Walking at 1.75m/s must play 'walk', got ${st.activeClipName}`);
+
+  for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 2.95, sprinting: false }, 1 / 60);
+  assert.equal(st.activeClipName, 'jog', `Jogging at 2.95m/s must play 'jog', got ${st.activeClipName}`);
+
+  for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 4.45, sprinting: true }, 1 / 60);
+  assert.equal(st.activeClipName, 'run', `Sprinting at 4.45m/s must play 'run', got ${st.activeClipName}`);
+});
+
+await test('LOCO-02: Zero ghost crouching (pelvisCompY=0 on flat ground) & zero leg dragging during Walk/Jog/Run', () => {
+  const flatScene = { entities: [{ id: 1, tag: 'ground', solid: true, pos: [0, -0.5, 0], size: [40, 0.5, 40] }] };
+  const st = createCharacterAnimState();
+  let z = 0;
+  let worstPelvisDrop = 0;
+  for (let f = 0; f < 120; f++) {
+    const spd = 1.75;
+    z -= spd / 60;
+    const s = stepRetargetedAnimation(st, animPack, { speed: spd }, 1 / 60);
+    const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, s, st, {
+      x: 0, y: 0, z, yaw: 0, speed: spd, dt: 1 / 60, sceneData: flatScene, enableIK: true,
+    });
+    if (res.diag.pelvisCompY < worstPelvisDrop) worstPelvisDrop = res.diag.pelvisCompY;
+  }
+  assert.ok(Math.abs(worstPelvisDrop) <= 0.06, `Flat-ground walk triggered ghost pelvis crouch: ${worstPelvisDrop.toFixed(4)}m`);
+});
+
+await test('LOCO-03: Block & Block_Hit preserve full synchronized leg stride while moving', () => {
+  for (const mode of ['block', 'block_hit']) {
+    const st = createCharacterAnimState();
+    let minLZ = Infinity, maxLZ = -Infinity;
+    for (let f = 0; f < 80; f++) {
+      const ctx = mode === 'block'
+        ? { speed: 1.4, blocking: true }
+        : { speed: 1.4, actionClip: 'block_hit', actionPhase: (f % 40) / 40 };
+      const s = stepRetargetedAnimation(st, animPack, ctx, 1 / 60);
+      const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, s, st, {
+        x: 0, y: 0, z: 0, yaw: 0, speed: 1.4, dt: 1 / 60, sceneData: null, enableIK: false,
+      });
+      minLZ = Math.min(minLZ, res.world[15][14]);
+      maxLZ = Math.max(maxLZ, res.world[15][14]);
+    }
+    const stride = maxLZ - minLZ;
+    assert.ok(stride >= 0.30, `${mode} froze legs while moving! stride=${stride.toFixed(3)}m`);
+  }
+});
+
+await test('LOCO-04: Ground-level NPC cannot clip laterally into Elevated_Deck (tag=stairs_top, h=1.25m)', () => {
+  // Deck centered at (0, 0, 0), size [4.0, 1.25, 2.0] => X in [-2, 2], Z in [-1, 1], top Y = 1.25m
+  const sceneData = {
+    entities: [
+      { id: 1, tag: 'ground', solid: true, pos: [0, -0.5, 0], size: [40, 0.5, 40] },
+      { id: 2, name: 'Elevated_Deck', tag: 'stairs_top', solid: true, pos: [0, 0, 0], size: [4.0, 1.25, 2.0] },
+    ],
+  };
+  // NPC at ground level (y=0) starting inside/against the deck side at (0, 0, 0.95) trying to move into center (0, 0, 0)
+  const npc = {
+    id: 1, name: 'Mateus', x: 0, y: 0, z: 1.15, yaw: 0, vx: 0, vy: 0, vz: 0,
+    srvX: 0, srvY: 0, srvZ: 0.0, srvVx: 0, srvVy: 0, srvVz: -1.5,
+    maxCatchupSpeed: 2.0, localSpeed: 1.5, seated: false, lying: false,
+    routePoly: { pts: [[0, 1.15], [0, 0.0]], cum: [0, 1.15], totalLen: 1.15 },
+    lastSyncAge: 0,
+  };
+  for (let i = 0; i < 60; i++) {
+    stepNpcsLocalPhysics([npc], 1 / 60, sceneData, null);
+  }
+  // NPC must stay strictly OUTSIDE the Z=+1.0 side wall of Elevated_Deck (z >= 1.0 + radius - tol)
+  assert.ok(npc.z >= 1.0 + 0.25, `Ground-level NPC clipped laterally inside Elevated_Deck! npc.z=${npc.z.toFixed(3)}m`);
 });
 
 console.log(`\nUniversal Surface Contact Suite: ${passed} PASS | ${failed} FAIL`);

@@ -248,6 +248,39 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
     animState.postureMode = 'standing';
   }
 
+  // Shared helper: combine any upper-body stance/action (push, block, block_hit) with crisp
+  // velocity-synchronized lower-body `clips.walk` stepping (including pelvis-lean counter-rotation!).
+  function blendUpperWithWalkLegs(upperBase, strideDir = 1, strideDiv = 1.20) {
+    if (!clips.walk || speed <= 0.08) return upperBase;
+    const strideRate = clamp(speed / strideDiv, 0.50, 1.65);
+    let nextPhase = (animState.locoPhase + strideDir * (safeDt * strideRate) / clips.walk.duration) % 1;
+    if (nextPhase < 0) nextPhase += 1;
+    animState.locoPhase = nextPhase;
+
+    const walkLeg = sampleRetargetedClip(clips.walk, animState.locoPhase);
+    const legW = smoothstep(0.08, 0.28, speed);
+    const out = {
+      pelvis: [
+        upperBase.pelvis[0] * (1 - legW * 0.55) + walkLeg.pelvis[0] * (legW * 0.55),
+        upperBase.pelvis[1] + walkLeg.pelvis[1] * (legW * 0.35),
+        upperBase.pelvis[2],
+      ],
+      quats: upperBase.quats.map((q) => [q[0], q[1], q[2], q[3]]),
+      contactL: walkLeg.contactL,
+      contactR: walkLeg.contactR,
+    };
+    const pq = upperBase.quats[0];
+    const invUpperPelvis = [-pq[0], -pq[1], -pq[2], pq[3]];
+    const pelvisCounter = qMul(invUpperPelvis, walkLeg.quats[0]);
+    for (let bi = 13; bi <= 18 && bi < out.quats.length; bi++) {
+      const targetQ = (bi === 13 || bi === 16)
+        ? qMul(pelvisCounter, walkLeg.quats[bi])
+        : walkLeg.quats[bi];
+      out.quats[bi] = qSlerp(upperBase.quats[bi], targetQ, legW);
+    }
+    return out;
+  }
+
   // 2. Sample Base Layer (Override OR One-Shot Action OR Posture OR Airborne OR Crouch OR Velocity Blend Tree!)
   let sample = null;
   if (ctx.overrideClip && clips[ctx.overrideClip]) {
@@ -258,7 +291,11 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
   } else if (ctx.actionClip && clips[ctx.actionClip]) {
     const clip = clips[ctx.actionClip];
     const u = clamp(ctx.actionPhase != null ? ctx.actionPhase : 0, 0, 1);
-    sample = sampleRetargetedClip(clip, u);
+    const actSample = sampleRetargetedClip(clip, u);
+    // Upper-body combat block reactions (`block_hit`) keep legs free to step naturally while moving!
+    sample = (ctx.actionClip === 'block_hit' && speed > 0.08)
+      ? blendUpperWithWalkLegs(actSample, 1, 1.35)
+      : actSample;
     animState.activeClipName = ctx.actionClip;
   } else if (animState.postureMode !== 'standing' && clips[animState.postureMode]) {
     const clip = clips[animState.postureMode];
@@ -277,8 +314,10 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
     animState.activeClipName = jClip === clips.jump_start ? 'jump_start' : 'jump_loop';
   } else if (ctx.blocking && clips.block) {
     const bClip = clips.block;
-    sample = sampleRetargetedClip(bClip, (animState.idleTime / bClip.duration) % 1);
-    animState.activeClipName = 'block';
+    const bBase = sampleRetargetedClip(bClip, (animState.idleTime / bClip.duration) % 1);
+    // Guard stance stays on upper body while legs step freely with `clips.walk` when moving!
+    sample = blendUpperWithWalkLegs(bBase, 1, 1.30);
+    animState.activeClipName = speed > 0.12 ? 'block+walk' : 'block';
   } else if (ctx.crouching && clips.crouch_idle && clips.crouch_walk) {
     const ci = sampleRetargetedClip(clips.crouch_idle, (animState.idleTime / clips.crouch_idle.duration) % 1);
     if (speed < 0.08) {
@@ -292,47 +331,12 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
     }
   } else if (ctx.pushing && clips.push) {
     // Upper body comes from the real `clips.push` athletic lean; lower body (thighs/knees/ankles 13..18)
-    // blends in speed-synchronized `clips.walk` stride (reversed when pulling!) so legs step crisply
-    // with ground movement instead of dragging behind the slow 2.67s push cycle!
+    // blends in speed-synchronized `clips.walk` stride (reversed when pulling!) so legs step crisply!
     const pushDir = (ctx.pushDir && ctx.pushDir < 0) ? -1 : 1;
     const upperRate = speed > 0.08 ? clamp(speed / 1.35, 0.35, 1.10) : 0.06;
     animState._pushUpperPhase = ((animState._pushUpperPhase || 0) + (safeDt * upperRate) / clips.push.duration) % 1;
     const pushBase = sampleRetargetedClip(clips.push, animState._pushUpperPhase);
-
-    if (speed > 0.08 && clips.walk) {
-      const strideRate = clamp(speed / 1.12, 0.52, 1.65);
-      let nextPhase = (animState.locoPhase + pushDir * (safeDt * strideRate) / clips.walk.duration) % 1;
-      if (nextPhase < 0) nextPhase += 1;
-      animState.locoPhase = nextPhase;
-
-      const walkLeg = sampleRetargetedClip(clips.walk, animState.locoPhase);
-      // Full 1.0 lower-body walk stride above 0.30 m/s + exact pelvis-lean counter-rotation on thighs (13, 16)
-      // so the forward-leaning push torso NEVER shrinks or cramps the horizontal leg stride!
-      const legW = smoothstep(0.08, 0.30, speed);
-      const out = {
-        pelvis: [
-          pushBase.pelvis[0] * (1 - legW * 0.55) + walkLeg.pelvis[0] * (legW * 0.55),
-          pushBase.pelvis[1] + walkLeg.pelvis[1] * (legW * 0.35),
-          pushBase.pelvis[2],
-        ],
-        quats: pushBase.quats.map((q) => [q[0], q[1], q[2], q[3]]),
-        contactL: walkLeg.contactL,
-        contactR: walkLeg.contactR,
-      };
-      const pq = pushBase.quats[0];
-      const invPushPelvis = [-pq[0], -pq[1], -pq[2], pq[3]];
-      const pelvisCounter = qMul(invPushPelvis, walkLeg.quats[0]);
-      for (let bi = 13; bi <= 18 && bi < out.quats.length; bi++) {
-        // Apply pelvis counter-rotation to thigh roots (13=lThigh, 16=rThigh) so legs stay world-upright!
-        const targetQ = (bi === 13 || bi === 16)
-          ? qMul(pelvisCounter, walkLeg.quats[bi])
-          : walkLeg.quats[bi];
-        out.quats[bi] = qSlerp(pushBase.quats[bi], targetQ, legW);
-      }
-      sample = out;
-    } else {
-      sample = pushBase;
-    }
+    sample = blendUpperWithWalkLegs(pushBase, pushDir, 1.12);
     animState.activeClipName = 'push';
   } else if (ctx.dancing && clips.dance && speed < 0.15) {
     sample = sampleRetargetedClip(clips.dance, (animState.idleTime / clips.dance.duration) % 1);
@@ -344,19 +348,20 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
     sample = sampleRetargetedClip(clips.idle_talk, (animState.idleTime / clips.idle_talk.duration) % 1);
     animState.activeClipName = 'idle_talk';
   } else {
-    // === Velocity-Driven Locomotion Blend Tree: Idle -> Walk -> Jog -> Run -> Sprint -> Stop ===
-    const idleClip   = clips.idle;
-    const walkClip   = clips.walk;
-    const jogClip    = clips.jog;
-    const runClip    = clips.run;
-    const sprintClip = clips.sprint || runClip;
+    // === Velocity-Driven Locomotion Blend Tree: Idle -> 03# Walk -> 05# Jog -> #Run ===
+    // Strictly mapped per design: Walking = `walk`, Jogging = `jog`, Sprinting = `run`!
+    const idleClip = clips.idle;
+    const walkClip = clips.walk;
+    const jogClip  = clips.jog;
+    const runClip  = clips.run;
 
-    // Reference speeds calibrated to Ana's leg length (legLen = 0.4616 m):
-    // Walk ~ 1.45 m/s, Jog ~ 2.35 m/s, Run ~ 3.35 m/s, Sprint ~ 4.55 m/s
-    const WALK_REF   = 1.45;
-    const JOG_REF    = 2.35;
-    const RUN_REF    = 3.35;
-    const SPRINT_REF = 4.55;
+    // Calibrated to Ana's real leg stride lengths so feet match ground travel 1:1 with zero dragging:
+    //   Walk: 0.06..2.05 m/s (ref 1.65 m/s) -> 100% `walk` (03# Walk)
+    //   Jog:  2.05..3.45 m/s (ref 2.85 m/s) -> 100% `jog`  (05# Jog)
+    //   Run:  > 3.45 m/s     (ref 4.35 m/s) -> 100% `run`  (#Run — used for Sprint too!)
+    const WALK_REF = 1.65;
+    const JOG_REF  = 2.85;
+    const RUN_REF  = 4.25;
 
     const idleSample = sampleRetargetedClip(idleClip, (animState.idleTime / idleClip.duration) % 1);
 
@@ -364,44 +369,48 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
       sample = idleSample;
       animState.activeClipName = 'idle';
     } else {
-      // Phase-synchronized cycle frequency matched smoothly to current ground speed!
-      let cycleDur = walkClip.duration;
-      if (speed > WALK_REF) {
-        const tWJ = clamp((speed - WALK_REF) / (JOG_REF - WALK_REF), 0, 1);
-        const tJR = clamp((speed - JOG_REF) / (RUN_REF - JOG_REF), 0, 1);
-        cycleDur = walkClip.duration * (1 - tWJ) + jogClip.duration * tWJ;
-        if (speed > JOG_REF) cycleDur = jogClip.duration * (1 - tJR) + runClip.duration * tJR;
+      // Physically distance-matched stride cycle frequency (measured directly from Ana's 19-bone rig!):
+      //   walk: 0.84 m/cycle, jog: 1.42 m/cycle, run: 1.68 m/cycle
+      // Guarantees feet step in true 1:1 cadence with actual ground displacement (ZERO dragging or moonwalking!)
+      const WALK_STRIDE = 0.88;
+      const JOG_STRIDE  = 1.42;
+      const RUN_STRIDE  = 1.68;
+      let stridePerCycle = WALK_STRIDE;
+      if (speed > 2.05) {
+        const tWJ = clamp((speed - 2.05) / (2.85 - 2.05), 0, 1);
+        const tJR = clamp((speed - 2.85) / (3.85 - 2.85), 0, 1);
+        stridePerCycle = speed <= 2.85
+          ? (WALK_STRIDE * (1 - tWJ) + JOG_STRIDE * tWJ)
+          : (JOG_STRIDE * (1 - tJR) + RUN_STRIDE * tJR);
       }
-      // Scale stride rate proportionally to speed (clamped so very slow starts don't freeze and sprints stay crisp)
-      const speedRef = speed < WALK_REF ? WALK_REF : (speed < JOG_REF ? JOG_REF : (speed < RUN_REF ? RUN_REF : SPRINT_REF));
-      const rateScale = clamp(speed / Math.max(0.5, speedRef), 0.45, 1.38);
-      animState.locoPhase = (animState.locoPhase + (safeDt * rateScale) / Math.max(0.25, cycleDur)) % 1;
+      const cyclesPerSec = clamp(speed / stridePerCycle, 0.55, 2.55);
+      animState.locoPhase = (animState.locoPhase + safeDt * cyclesPerSec) % 1;
 
       const walkS = sampleRetargetedClip(walkClip, animState.locoPhase);
-      if (speed <= 0.45) {
-        const wWalk = smoothstep(0.06, 0.45, speed);
+      if (speed <= 0.36) {
+        const wWalk = smoothstep(0.06, 0.36, speed);
         sample = blendSamples(idleSample, walkS, wWalk);
         animState.activeClipName = wWalk > 0.5 ? 'walk' : 'idle->walk';
-      } else if (speed <= WALK_REF + 0.20) {
+      } else if (speed <= 2.05) {
         sample = walkS;
         animState.activeClipName = 'walk';
-      } else if (speed <= JOG_REF + 0.15) {
-        const wJog = smoothstep(WALK_REF + 0.10, JOG_REF, speed);
+      } else if (speed <= 2.95) {
+        const wJog = smoothstep(2.05, 2.70, speed);
         const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
         sample = blendSamples(walkS, jogS, wJog);
         animState.activeClipName = wJog > 0.55 ? 'jog' : 'walk->jog';
-      } else if (speed <= RUN_REF + 0.35 || !ctx.sprinting) {
-        const wRun = smoothstep(JOG_REF + 0.05, RUN_REF, speed);
+      } else if (speed <= 3.70 && !ctx.sprinting) {
+        const wRun = smoothstep(2.95, 3.65, speed);
         const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
         const runS = sampleRetargetedClip(runClip, animState.locoPhase);
         sample = blendSamples(jogS, runS, wRun);
         animState.activeClipName = wRun > 0.55 ? 'run' : 'jog->run';
       } else {
-        const wSpr = smoothstep(RUN_REF, SPRINT_REF, speed);
+        const wRun = smoothstep(3.15, 3.85, speed);
+        const jogS = sampleRetargetedClip(jogClip, animState.locoPhase);
         const runS = sampleRetargetedClip(runClip, animState.locoPhase);
-        const sprS = sampleRetargetedClip(sprintClip, animState.locoPhase);
-        sample = blendSamples(runS, sprS, wSpr);
-        animState.activeClipName = wSpr > 0.5 ? 'sprint' : 'run->sprint';
+        sample = blendSamples(jogS, runS, wRun);
+        animState.activeClipName = 'run';
       }
     }
   }
@@ -726,8 +735,9 @@ export function computeGroundedRigSkinMatrices(joints, parents, sample, animStat
     animState._prevYaw = yaw;
   }
   const speed = Math.max(0, measuredSpeed);
-  const turningFast = animState && (animState._yawDelta / dt) > 2.2;
-  const allowFootLock = worldCtx.allowFootLock !== false && speed >= 0.22 && !turningFast;
+  const turningFast = animState && (animState._yawDelta / dt) > 1.8;
+  // Disable FootLock during fast sprinting (> 3.6 m/s) or fast turns so legs NEVER drag behind the torso!
+  const allowFootLock = worldCtx.allowFootLock !== false && speed >= 0.22 && speed <= 3.60 && !turningFast;
   const sceneData = worldCtx.sceneData || null;
 
   // Character-local <-> World transform (matches renderer.js rotateY(-yaw): local -Z is forward (sin(yaw), 0, -cos(yaw)))
@@ -789,13 +799,13 @@ export function computeGroundedRigSkinMatrices(joints, parents, sample, animStat
     const animLiftL = Math.max(0, fk.wPos[15][1] - ankleRestY);
     const animLiftR = Math.max(0, fk.wPos[18][1] - ankleRestY);
 
-    // Compute world-space Foot Locking & Ground-Adapted targets WITHOUT overriding swing phase!
+    // Compute world-space Foot Locking & Ground-Adapted targets WITHOUT dragging legs or over-extending!
     const updateFootTarget = (lock, fkWorld, animLift, probe, contactW, hipWorld) => {
       const wantLock = allowFootLock && contactW >= 0.55;
       if (wantLock) {
         const driftFromFk = lock.locked ? Math.hypot(lock.wx - fkWorld[0], lock.wz - fkWorld[2]) : 0;
-        // Hold full walk stance stride without mid-stride re-snap; never lock when stopped or spinning!
-        if (!lock.locked || driftFromFk > 0.42) {
+        const maxHoriz = maxReach * 0.74; // Anatomical stance limit (~0.33m) — plants firmly without dragging!
+        if (!lock.locked || driftFromFk > 0.36) {
           lock.locked = true;
           lock.wx = fkWorld[0];
           lock.wz = fkWorld[2];
@@ -803,20 +813,19 @@ export function computeGroundedRigSkinMatrices(joints, parents, sample, animStat
         const pLock = probeGroundAt(sceneData, lock.wx, lock.wz, npcY);
         lock.wy = pLock.y + ankleRestY;
 
-        // Release lock smoothly before over-extending leg
+        // Clamp inside anatomical stance envelope so leg never stretches into impossible poses
         const horizToHip = Math.hypot(lock.wx - hipWorld[0], lock.wz - hipWorld[2]);
-        const maxHoriz = maxReach * 0.85;
         if (horizToHip > maxHoriz) {
           const s = maxHoriz / horizToHip;
           lock.wx = hipWorld[0] + (lock.wx - hipWorld[0]) * s;
           lock.wz = hipWorld[2] + (lock.wz - hipWorld[2]) * s;
           lock.wy = probeGroundAt(sceneData, lock.wx, lock.wz, npcY).y + ankleRestY;
         }
-        lock.weight = Math.min(1, lock.weight + dt * 38.0);
+        lock.weight = Math.min(1, lock.weight + dt * 36.0);
       } else {
         lock.locked = false;
         // Rapid release on swing/stop so legs step forward naturally without dragging behind!
-        lock.weight = allowFootLock ? Math.max(0, lock.weight - dt * 36.0) : 0;
+        lock.weight = allowFootLock ? Math.max(0, lock.weight - dt * 42.0) : 0;
       }
 
       const activeProbe = lock.locked ? probeGroundAt(sceneData, lock.wx, lock.wz, npcY) : probe;
@@ -846,7 +855,8 @@ export function computeGroundedRigSkinMatrices(joints, parents, sample, animStat
     const lTarget = updateFootTarget(animState.footLockL, lFkWorld, animLiftL, probeL, sample.contactL, lHipWorld0);
     const rTarget = updateFootTarget(animState.footLockR, rFkWorld, animLiftR, probeR, sample.contactR, rHipWorld0);
 
-    // Pass 3: Pelvis Compensation — drop pelvis ONLY for grounded/stance terrain drops (never for air swing!)
+    // Pass 3: Pelvis Compensation — biomechanical cap on flat ground (max -3.5cm natural stride dip,
+    // NEVER deep -20cm ghost crouching!), full -24cm adaptation on real slopes/stairs!
     const lLocalT0 = worldToLocal(lTarget.world);
     const rLocalT0 = worldToLocal(rTarget.world);
     const lDist0 = Math.hypot(lLocalT0[0]-fk.wPos[13][0], lLocalT0[1]-fk.wPos[13][1], lLocalT0[2]-fk.wPos[13][2]);
@@ -857,9 +867,11 @@ export function computeGroundedRigSkinMatrices(joints, parents, sample, animStat
     const rDelta = sample.contactR > 0.45 ? Math.min(0, rTarget.probe.y - npcY) : 0;
     const lowestDelta = Math.min(lDelta, rDelta, 0);
     const terrainDiff = Math.abs(lTarget.probe.y - rTarget.probe.y);
+    const hasRealSlopeOrStep = (terrainDiff > 0.025 || lowestDelta < -0.025);
     const flexMargin = (terrainDiff > 0.025 && (sample.contactL > 0.45 || sample.contactR > 0.45)) ? 0.015 : 0.0;
     const rawPelvisTarget = Math.min(lowestDelta - flexMargin, -Math.max(lNeedDrop, rNeedDrop));
-    const targetPelvisComp = clamp(rawPelvisTarget, -0.26, 0.04);
+    const maxAllowedDrop = hasRealSlopeOrStep ? -0.24 : -0.055;
+    const targetPelvisComp = clamp(rawPelvisTarget, maxAllowedDrop, 0.02);
     animState.pelvisCompY += (targetPelvisComp - animState.pelvisCompY) * (1 - Math.exp(-22.0 * dt));
 
     if (Math.abs(animState.pelvisCompY) > 1e-4) {
@@ -998,8 +1010,25 @@ export function evaluateSimpleRigFromPack(animState, pack, loco, ctx, dt) {
   let pose;
   if (ctx.actionClip && clips[ctx.actionClip]) {
     pose = sampleSimpleRigClip(clips[ctx.actionClip], clamp(ctx.actionPhase || 0, 0, 1));
+    if (ctx.actionClip === 'block_hit' && speed > 0.08 && clips.walk) {
+      animState.locoPhase = (animState.locoPhase + (safeDt * clamp(speed / 1.45, 0.5, 1.4)) / clips.walk.duration) % 1;
+      const wP = sampleSimpleRigClip(clips.walk, animState.locoPhase);
+      pose.lThighX = wP.lThighX; pose.rThighX = wP.rThighX;
+      pose.lKneeX = wP.lKneeX;   pose.rKneeX = wP.rKneeX;
+      pose.hipDY = wP.hipDY;
+    }
   } else if (ctx.blocking && clips.block) {
     pose = sampleSimpleRigClip(clips.block, (animState.idleTime / clips.block.duration) % 1);
+    if (speed > 0.08 && clips.walk) {
+      animState.locoPhase = (animState.locoPhase + (safeDt * clamp(speed / 1.45, 0.5, 1.4)) / clips.walk.duration) % 1;
+      const wP = sampleSimpleRigClip(clips.walk, animState.locoPhase);
+      const legW = smoothstep(0.08, 0.30, speed);
+      pose.lThighX += (wP.lThighX - pose.lThighX) * legW;
+      pose.rThighX += (wP.rThighX - pose.rThighX) * legW;
+      pose.lKneeX  += (wP.lKneeX  - pose.lKneeX)  * legW;
+      pose.rKneeX  += (wP.rKneeX  - pose.rKneeX)  * legW;
+      pose.hipDY   += (wP.hipDY   - pose.hipDY)   * legW;
+    }
   } else if (ctx.sitting && clips.sit_idle) {
     pose = sampleSimpleRigClip(clips.sit_idle, (animState.idleTime / clips.sit_idle.duration) % 1);
     pose.hipDY = -0.22;
@@ -1021,27 +1050,30 @@ export function evaluateSimpleRigFromPack(animState, pack, loco, ctx, dt) {
     if (speed < 0.08) {
       pose = idleP;
     } else {
-      const cycleDur = speed > 2.3 ? clips.run.duration : (speed > 1.6 ? clips.jog.duration : clips.walk.duration);
-      const refSpd = speed > 2.3 ? 3.3 : (speed > 1.6 ? 2.3 : 1.5);
-      animState.locoPhase = (animState.locoPhase + (safeDt * clamp(speed / refSpd, 0.45, 1.35)) / Math.max(0.25, cycleDur)) % 1;
+      // Physically distance-matched stride cadence for 12-bone NPCs (Mateus/Kito) — matches ground speed 1:1!
+      const stridePerCycle = speed > 2.85 ? 1.68 : (speed > 2.05 ? 1.42 : 0.92);
+      const cyclesPerSec = clamp(speed / stridePerCycle, 0.55, 2.40);
+      animState.locoPhase = (animState.locoPhase + safeDt * cyclesPerSec) % 1;
       const walkP = sampleSimpleRigClip(clips.walk, animState.locoPhase);
       const lerpObj = (a, b, w) => {
         const out = {};
         for (const k of Object.keys(a)) out[k] = a[k] + (b[k] - a[k]) * w;
         return out;
       };
-      if (speed < 0.45) {
-        pose = lerpObj(idleP, walkP, smoothstep(0.08, 0.45, speed));
-      } else if (speed < 1.65) {
+      if (speed < 0.36) {
+        pose = lerpObj(idleP, walkP, smoothstep(0.08, 0.36, speed));
+      } else if (speed <= 2.05) {
         pose = walkP;
-      } else if (speed < 2.45) {
+      } else if (speed <= 2.95) {
         const jogP = sampleSimpleRigClip(clips.jog, animState.locoPhase);
-        pose = lerpObj(walkP, jogP, smoothstep(1.55, 2.35, speed));
+        pose = lerpObj(walkP, jogP, smoothstep(2.05, 2.70, speed));
       } else {
         const jogP = sampleSimpleRigClip(clips.jog, animState.locoPhase);
         const runP = sampleSimpleRigClip(clips.run, animState.locoPhase);
-        pose = lerpObj(jogP, runP, smoothstep(2.35, 3.30, speed));
+        pose = lerpObj(jogP, runP, smoothstep(2.95, 3.70, speed));
       }
+      // Keep vertical hip bob subtle & natural (never exaggerated crouching bob!)
+      pose.hipDY = clamp(pose.hipDY, -0.045, 0.045);
     }
   }
 

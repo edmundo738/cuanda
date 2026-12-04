@@ -20,13 +20,13 @@ import {
   ingestNpcServerSnapshot,
   stepNpcsLocalPhysics,
   stepNpcsProceduralAnimation,
-} from '/js/npc_locomotion.js?v=5.2';
+} from '/js/npc_locomotion.js?v=7.3';
 import {
   createCharacterAnimState,
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=7.2';
+} from '/js/animation_runtime.js?v=7.3';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -42,7 +42,7 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=7.1';
+} from '/js/player_controller.js?v=7.3';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
@@ -579,7 +579,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   let pendingBonusKz = 0;
 
   const PHYS = {
-    GRAVITY: -22.0, WALK: 4.6, SPRINT: 7.4, ACCEL: 38.0, AIR_ACCEL: 11.0, FRICTION: 12.5,
+    // Calibrated 1:1 to Ana's stride clips:
+    //   WASD -> WALK (1.75 m/s -> 03# Walk)
+    //   Shift -> JOG (2.95 m/s -> 05# Jog) -> ramps smoothly into SPRINT (4.45 m/s -> #Run)
+    GRAVITY: -22.0, WALK: 1.75, JOG: 2.95, SPRINT: 4.45, ACCEL: 24.0, AIR_ACCEL: 11.0, FRICTION: 12.5,
     JUMP: 7.9, STEP_H: 0.34, CLIMB_H: 0.34, COYOTE: 0.12, JBUF: 0.12, MANTLE_T: 0.0,
     RADIUS: 0.34, HEIGHT: 1.76, SKIN: 0.002, VERT_INSET: 0.008, INTERACT_RANGE: 3.0,
   };
@@ -996,38 +999,63 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     if (jumpPressed) player.jbuf = PHYS.JBUF;
     else player.jbuf = Math.max(0, player.jbuf - dt);
 
-    // Smoothly turn Ana's body toward her travel direction in Third Person!
-    if (player.camMode === 'third_person' && wl > 0.08 && !player.blocking) {
-      const targetBodyYaw = Math.atan2(wx, -wz);
-      const diff = Math.atan2(Math.sin(targetBodyYaw - player.yaw), Math.cos(targetBodyYaw - player.yaw));
-      player.yaw = Math.atan2(Math.sin(player.yaw + diff * Math.min(1, dt * 11.5)), Math.cos(player.yaw + diff * Math.min(1, dt * 11.5)));
-    } else if (player.camMode === 'third_person' && player.blocking) {
-      const diff = Math.atan2(Math.sin(player.camYaw - player.yaw), Math.cos(player.camYaw - player.yaw));
-      player.yaw += diff * Math.min(1, dt * 14.0);
-    }
-
-    const crouchFactor = player.crouching ? 0.56 : 1.0;
-    const blockFactor = player.blocking ? 0.42 : 1.0;
-    const baseMaxSpd = sprint ? (player.sprinting ? 4.55 : PHYS.SPRINT) : PHYS.WALK;
-    const maxSpd = baseMaxSpd * crouchFactor * blockFactor;
-    if (player.grounded) {
-      if (wl < 0.01) {
-        const drop = Math.exp(-PHYS.FRICTION * dt);
-        player.vx *= drop; player.vz *= drop;
-        if (Math.abs(player.vx) < 0.02) player.vx = 0;
-        if (Math.abs(player.vz) < 0.02) player.vz = 0;
-      } else {
-        const a = 1 - Math.exp(-(PHYS.ACCEL / Math.max(0.5, maxSpd)) * dt);
-        player.vx += (wx * maxSpd - player.vx) * a;
-        player.vz += (wz * maxSpd - player.vz) * a;
-      }
+    // Active Directional Roll physics: moves Ana continuously along rollDir (camera/WASD direction!)
+    // instead of braking in place on frame 2!
+    const isRolling = (player.actionClip === 'roll' && player.actionDuration > 0.05);
+    if (isRolling) {
+      const rPhase = Math.max(0, Math.min(1, player.actionTimer / player.actionDuration));
+      // Smooth athletic roll impulse: ~4.4 m/s burst tapering gently to ~1.0 m/s as Ana stands up (~2.15m travel!)
+      const rollSpd = 1.0 + 3.55 * Math.pow(1 - rPhase, 0.72);
+      player.vx = (player.rollDirX || 0) * rollSpd;
+      player.vz = (player.rollDirZ || -1) * rollSpd;
+      player.yaw = Math.atan2(player.rollDirX || 0, -(player.rollDirZ || -1));
+      player.horizSpeed = rollSpd;
     } else {
-      player.vx += wx * PHYS.AIR_ACCEL * dt;
-      player.vz += wz * PHYS.AIR_ACCEL * dt;
-      const hs = Math.hypot(player.vx, player.vz);
-      if (hs > maxSpd) { player.vx *= maxSpd / hs; player.vz *= maxSpd / hs; }
+      // Smoothly turn Ana's body toward her travel direction in Third Person!
+      if (player.camMode === 'third_person' && wl > 0.08 && !player.blocking) {
+        const targetBodyYaw = Math.atan2(wx, -wz);
+        const diff = Math.atan2(Math.sin(targetBodyYaw - player.yaw), Math.cos(targetBodyYaw - player.yaw));
+        player.yaw = Math.atan2(Math.sin(player.yaw + diff * Math.min(1, dt * 11.5)), Math.cos(player.yaw + diff * Math.min(1, dt * 11.5)));
+      } else if (player.camMode === 'third_person' && player.blocking) {
+        const diff = Math.atan2(Math.sin(player.camYaw - player.yaw), Math.cos(player.camYaw - player.yaw));
+        player.yaw = Math.atan2(Math.sin(player.yaw + diff * Math.min(1, dt * 14.0)), Math.cos(player.yaw + diff * Math.min(1, dt * 14.0)));
+      }
+
+      // Gait progression:
+      //   WASD normal -> WALK (1.75 m/s -> 03# Walk)
+      //   Shift + WASD -> JOG (2.95 m/s -> 05# Jog)
+      //   Shift held > 0.85s (or Alt + Shift) -> SPRINT (4.45 m/s -> #Run)
+      if (sprint && wl > 0.15 && !player.crouching && !player.blocking) {
+        player.sprintHoldTime = (player.sprintHoldTime || 0) + dt;
+      } else {
+        player.sprintHoldTime = 0;
+      }
+      const fastSprint = sprint && (keys.has('AltLeft') || keys.has('AltRight') || player.sprintHoldTime >= 0.85);
+      player.sprinting = fastSprint;
+
+      const crouchFactor = player.crouching ? 0.64 : 1.0;
+      const blockFactor = player.blocking ? 0.78 : 1.0; // Natural tactical guard walk so legs step freely!
+      const baseMaxSpd = sprint ? (fastSprint ? PHYS.SPRINT : PHYS.JOG) : PHYS.WALK;
+      const maxSpd = baseMaxSpd * crouchFactor * blockFactor;
+      if (player.grounded) {
+        if (wl < 0.01) {
+          const drop = Math.exp(-PHYS.FRICTION * dt);
+          player.vx *= drop; player.vz *= drop;
+          if (Math.abs(player.vx) < 0.02) player.vx = 0;
+          if (Math.abs(player.vz) < 0.02) player.vz = 0;
+        } else {
+          const a = 1 - Math.exp(-(PHYS.ACCEL / Math.max(0.5, maxSpd)) * dt);
+          player.vx += (wx * maxSpd - player.vx) * a;
+          player.vz += (wz * maxSpd - player.vz) * a;
+        }
+      } else {
+        player.vx += wx * PHYS.AIR_ACCEL * dt;
+        player.vz += wz * PHYS.AIR_ACCEL * dt;
+        const hs = Math.hypot(player.vx, player.vz);
+        if (hs > maxSpd) { player.vx *= maxSpd / hs; player.vz *= maxSpd / hs; }
+      }
+      player.horizSpeed = Math.hypot(player.vx, player.vz);
     }
-    player.horizSpeed = Math.hypot(player.vx, player.vz);
     // Check if pushing against a dynamic prop
     player.pushing = false;
     if (wl > 0.2 && !player.heldProp) {
@@ -2946,9 +2974,23 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         player.lastEvent = player.crouching ? 'Postura: Agachada (Crouch)' : 'Postura: Em pé';
       }
     }
-    if (code === 'KeyZ' && !keys.has('KeyZ') && player.grounded && player.posture === 'standing') {
-      const sf = Math.sin(player.yaw), cf = -Math.cos(player.yaw);
-      player.vx = sf * 4.4; player.vz = cf * 4.4;
+    if (code === 'KeyZ' && !keys.has('KeyZ') && player.grounded && player.posture === 'standing' && player.actionClip !== 'roll') {
+      // Roll direction follows active WASD input relative to camera, OR camera forward look direction!
+      const rYaw = (player.camMode === 'third_person') ? player.camYaw : player.yaw;
+      const rFx = Math.sin(rYaw), rFz = -Math.cos(rYaw);
+      const rRx = Math.cos(rYaw), rRz = Math.sin(rYaw);
+      const fInR = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
+      const rInR = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
+      let dxR = rFx * fInR + rRx * rInR;
+      let dzR = rFz * fInR + rRz * rInR;
+      const lenR = Math.hypot(dxR, dzR);
+      if (lenR > 0.1) { dxR /= lenR; dzR /= lenR; }
+      else { dxR = rFx; dzR = rFz; }
+      player.rollDirX = dxR;
+      player.rollDirZ = dzR;
+      player.yaw = Math.atan2(dxR, -dzR);
+      player.vx = dxR * 4.55;
+      player.vz = dzR * 4.55;
       triggerPlayerAction(player, 'roll', anaAnimPack, { duration: 0.72, eventText: 'Esquiva: Roll!' });
     }
     if (code === 'KeyF' && !keys.has('KeyF')) performPlayerPunch();

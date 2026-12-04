@@ -49,6 +49,9 @@ export function createPlayerControllerState(spawn = [0, 0, 8.8], spawnYaw = 0) {
     blocking: false,
     pushing: false,
     sprinting: false,
+    sprintHoldTime: 0,
+    rollDirX: 0,
+    rollDirZ: -1,
     activeFurnitureId: 0,
     savedStandPos: null,
     heldProp: null,      // Reference to dynamicProp currently held in right hand
@@ -413,7 +416,7 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
   const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, p.animState, {
     x: p.x, y: p.y + p.stepSmooth, z: p.z, yaw: p.yaw,
     speed: p.horizSpeed,
-    allowFootLock: !parkourActive && !p.actionClip && !overrideClip && !p.crouching && !p.pushing && p.horizSpeed >= 0.25,
+    allowFootLock: !parkourActive && !p.actionClip && !overrideClip && !p.crouching && !p.pushing && !p.blocking && p.horizSpeed >= 0.25 && p.horizSpeed <= 3.20,
     dt, sceneData, sitting, lying, airborne: parkourActive || !p.grounded,
     enableIK: ikEnabled,
     handIK: activeHandIK,
