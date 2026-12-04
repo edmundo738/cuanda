@@ -110,8 +110,18 @@ struct SicsRoom {
 
 struct SpatialRelation {
     std::string subject_id;
-    std::string predicate; // "attached_to", "located_in", "connects", "requires_clearance"
+    std::string predicate; // "attached_to", "located_in", "connects", "requires_clearance", "transitions"
     std::string object_id;
+};
+
+struct SicsTransition {
+    std::string id;
+    std::string from_zone;
+    std::string to_zone;
+    float from_y = 0.0f;
+    float to_y = 0.0f;
+    float clear_width = 1.2f;
+    bool is_ramp = false;
 };
 
 struct ConstraintViolation {
@@ -172,14 +182,19 @@ public:
     void add_opening(const SicsOpening& opening);
     void add_staircase(const SicsStaircase& stair);
     void add_object(const SicsObject& obj);
+    void add_transition(const SicsTransition& tr);
+    bool undo_last_object();
 
     // Parametric planners
     static StairPlanResult plan_staircase(const StairPlanRequest& req);
 
-    // Spatial queries
+    // Spatial queries & AI Tool responses
     const SicsWall* find_wall(const std::string& id) const;
+    const SicsRoom* find_room(const std::string& id) const;
     float distance_point_to_wall_2d(float px, float pz, const SicsWall& w) const;
     bool wall_contains_opening(const SicsWall& w, const SicsOpening& op, float tol = 0.16f) const;
+    std::string inspect_space_json(const std::string& room_id) const;
+    std::string find_available_space_json(const std::string& room_id, float width, float depth, float height = 0.85f) const;
 
     // Populate the canonical Cúanda 2-story modern house model (mirrors wfc_house_builder.js)
     void populate_cuanda_modern_house();
@@ -192,6 +207,7 @@ public:
     const std::vector<SicsStaircase>& staircases() const { return staircases_; }
     const std::vector<SicsObject>& objects() const { return objects_; }
     const std::vector<SicsRoom>& rooms() const { return rooms_; }
+    const std::vector<SicsTransition>& transitions() const { return transitions_; }
     const std::vector<SpatialRelation>& relations() const { return relations_; }
 
     std::string summary_json() const;
@@ -203,6 +219,7 @@ private:
     std::vector<SicsOpening> openings_;
     std::vector<SicsStaircase> staircases_;
     std::vector<SicsObject> objects_;
+    std::vector<SicsTransition> transitions_;
     std::vector<SpatialRelation> relations_;
 };
 

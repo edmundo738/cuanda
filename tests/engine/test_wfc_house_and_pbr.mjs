@@ -307,11 +307,108 @@ await runTest('SHADER-01: Shaders Anime-Realista Tunable + Sky Dome + Estúdio [
   assert.equal(DEFAULT_SHADER_CONFIG.fogStrength, 1.00, 'Official calibrated default fogStrength must be 1.00');
   assert.equal(DEFAULT_SHADER_CONFIG.psxDither, false, 'Official calibrated default psxDither must be false');
   assert.ok(Object.keys(SHADER_PRESETS).length >= 5, 'Shader Studio must provide >= 5 curated anime/PBR presets');
-  for (const url of ['/', '/renderer.js?v=6.2', '/js/shaders.js?v=6.1', '/js/shader_studio_ui.js?v=6.2', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.0', '/js/sics_kernel.js']) {
+  for (const url of ['/', '/renderer.js?v=6.3', '/js/shaders.js?v=6.3', '/js/shader_studio_ui.js?v=6.2', '/js/sics_inspector_ui.js?v=6.3', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.3', '/js/sics_kernel.js']) {
     const r = await fetch(`${BASE_URL}${url}`);
     assert.equal(r.status, 200, `Expected HTTP 200 for ${url}, got ${r.status}`);
   }
   return `Official calibrated Anime-Realistic shader default + Sky Dome + [F3] Studio (${Object.keys(SHADER_PRESETS).length} presets) verified HTTP 200`;
+});
+
+await runTest('SICS-03: SICS v2.0 Escadas Reta/L/U + Navegação 11/11 + Transições + Ferramentas IA C++20 & Undo', async () => {
+  const built = buildWfcModernHouseAndTerrain(2600, 2026);
+  // 1. Real 0.35m NavGrid simulation across both floors + staircase reaches ALL 11 rooms!
+  assert.equal(built.sicsReport.navigation.status, 'PASS', 'NavSim must reach all 11 rooms');
+  assert.equal(built.sicsReport.navigation.unreachableRooms.length, 0, 'Zero unreachable rooms');
+  assert.equal(built.sicsReport.navigation.reachableRooms.length, 11, 'All 11 rooms reachable');
+  assert.ok(built.sicsReport.counts.transitions >= 10, 'All world & house transitions registered and validated');
+
+  // 2. Multi-topology staircase adaptation (Straight -> L-shaped -> U-shaped -> Rejected with proposals)
+  const pStraight = built.sics.planStaircase({ yBottom: 0.2, yTop: 3.4, availLength: 5.2, availWidth: 1.8 });
+  const pL        = built.sics.planStaircase({ yBottom: 0.2, yTop: 3.4, availLength: 4.0, availWidth: 3.5 });
+  const pU        = built.sics.planStaircase({ yBottom: 0.2, yTop: 3.4, availLength: 3.6, availWidth: 2.4 });
+  const pReject   = built.sics.planStaircase({ yBottom: 0.2, yTop: 3.4, availLength: 2.0, availWidth: 1.2 });
+  assert.equal(pStraight.layout, 'straight');
+  assert.equal(pL.layout, 'L-shaped');
+  assert.equal(pU.layout, 'U-shaped');
+  assert.equal(pReject.feasible, false);
+  assert.equal(pReject.alternativesAvailable, true);
+
+  // 3. Transactional JS AI tools (place_object strict rejection + valid place + undo_transaction)
+  const badPlace = built.sics.executeTool('place_object', {
+    id: 'AI_BadBlocker', type: 'counter', roomId: 'F0_Kitchen', floorIndex: 0,
+    pos: [-65.5, 0.2, 2.0], size: [0.8, 0.9, 1.0], wallMounted: false, strict: true,
+  });
+  assert.equal(badPlace.ok, false, 'Strict place_object must reject door-blocking placement');
+  assert.equal(badPlace.rolledBack, true, 'Rejected placement must automatically roll back');
+
+  const freeSpace = built.sics.executeTool('find_available_space', { roomId: 'F0_Living', width: 0.6, depth: 0.6 });
+  assert.equal(freeSpace.ok, true, 'find_available_space must locate free spot in F0_Living');
+  const goodPlace = built.sics.executeTool('place_object', {
+    id: 'AI_SideTable', type: 'table', roomId: 'F0_Living', floorIndex: 0,
+    pos: freeSpace.candidates[0].pos, size: [0.6, 0.55, 0.6], wallMounted: false, strict: true,
+  });
+  assert.equal(goodPlace.ok, true, 'Valid AI placement must succeed');
+  const undoRes = built.sics.executeTool('undo_transaction');
+  assert.equal(undoRes.ok, true, 'undo_transaction must revert cleanly');
+
+  // 4. Live C++20 HTTP API endpoints (/api/sics/inspect_space, /api/sics/find_space, /api/sics/tool)
+  const inspRes = await fetch(`${BASE_URL}/api/sics/inspect_space?room=F0_Living`);
+  assert.equal(inspRes.status, 200);
+  const inspJson = await inspRes.json();
+  assert.equal(inspJson.ok, true);
+  assert.equal(inspJson.room.id, 'F0_Living');
+
+  const findRes = await fetch(`${BASE_URL}/api/sics/find_space`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room_id: 'F0_Living', width: 0.7, depth: 0.7 }),
+  });
+  assert.equal(findRes.status, 200);
+  const findJson = await findRes.json();
+  assert.equal(findJson.ok, true);
+
+  const lStairRes = await fetch(`${BASE_URL}/api/sics/plan_staircase`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ y_bottom: 0.2, y_top: 3.4, avail_length: 4.0, avail_width: 3.5 }),
+  });
+  const lStairJson = await lStairRes.json();
+  assert.equal(lStairJson.layout, 'L-shaped');
+
+  const toolBad = await (await fetch(`${BASE_URL}/api/sics/tool`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tool: 'place_object', id: 'CppBad', room_id: 'F0_Kitchen', floor_index: 0, x: -65.5, y: 0.2, z: 2.0, width: 0.8, height: 0.9, depth: 1.0 }),
+  })).json();
+  assert.equal(toolBad.ok, false, 'C++20 /api/sics/tool must reject and roll back invalid placement');
+  assert.equal(toolBad.rolled_back, true);
+
+  return `NavSim PASS (11/11 rooms, ${built.sicsReport.navigation.visitedCells} cells) + Straight/L/U stairs + C++20 AI Tools & Undo verified`;
+});
+
+await runTest('GLASS-01: Vidros Transparentes Azulados Reflexivos (Fresnel) + Portas c/ Maçaneta & Lado Certo + Janelas & Aparelhos Interativos', async () => {
+  const fs = await import('node:fs');
+  const shSrc = fs.readFileSync(new URL('../../engine/viewer/js/shaders.js', import.meta.url), 'utf8');
+  const rnSrc = fs.readFileSync(new URL('../../engine/viewer/renderer.js', import.meta.url), 'utf8');
+  assert.ok(shSrc.includes('uniform int u_is_glass;') && shSrc.includes('uniform float u_alpha;') && shSrc.includes('gFresnel'),
+    'shaders.js must implement Fresnel blue reflective transparent glass shader');
+  assert.ok(rnSrc.includes('function renderTransparentPass()') && rnSrc.includes('gl.enable(gl.BLEND)') && rnSrc.includes('computeDoorLeafMatrix'),
+    'renderer.js must implement back-to-front transparent pass and SICS door hinge/handle rendering');
+
+  const built = buildWfcModernHouseAndTerrain(2600, 2026);
+  const hingedDoors = built.entities.filter((e) => e.kind === 2 && !e.garageDoor);
+  assert.equal(hingedDoors.length, 9, 'Expected 9 hinged doors');
+  for (const d of hingedDoors) {
+    assert.equal(d.hasHandle, true, `Door ${d.name} must have 3D handles`);
+    assert.ok(d.hingeSide === 1 || d.hingeSide === -1, `Door ${d.name} must have solved hingeSide`);
+    assert.ok(d.swingSign === 1 || d.swingSign === -1, `Door ${d.name} must have solved swingSign`);
+    assert.ok(d.opensIntoRoom && d.opensIntoRoom !== 'Exterior', `Door ${d.name} must open inward into a valid room (got ${d.opensIntoRoom})`);
+  }
+  const windows = built.entities.filter((e) => e.kind === 11 && e.interactable && e.isGlass);
+  assert.ok(windows.length >= 12, `Expected >= 12 interactive reflective glass windows, got ${windows.length}`);
+  const appliances = built.entities.filter((e) => e.kind === 12 && e.interactable);
+  assert.ok(appliances.length >= 8, `Expected >= 8 interactive house appliances/lamps/wardrobes, got ${appliances.length}`);
+  const porchStep = built.entities.find((e) => e.name === 'House_Porch_Step');
+  const backStep  = built.entities.find((e) => e.name === 'House_BackPatio_Step');
+  assert.ok(porchStep && backStep, 'Front porch & back patio smooth transition steps must exist');
+  return `${hingedDoors.length} SICS-swung handled doors + ${windows.length} interactive Fresnel glass windows + ${appliances.length} interactive appliances verified`;
 });
 
 const passed = results.filter((r) => r.pass).length;

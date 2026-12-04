@@ -1,5 +1,5 @@
 import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=6.0';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, SKY_VS, SKY_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=6.1';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, SKY_VS, SKY_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=6.3';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
 import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
@@ -68,8 +68,9 @@ import {
 } from '/js/parkour_system.js?v=5.7';
 import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
-import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
+import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
+import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
 
 (() => {
   'use strict';
@@ -166,6 +167,9 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     skyHorizon: gl.getUniformLocation(mainProg, 'u_sky_horizon'),
     nightFactor: gl.getUniformLocation(mainProg, 'u_night_factor'),
     isCharacter: gl.getUniformLocation(mainProg, 'u_is_character'),
+    alpha: gl.getUniformLocation(mainProg, 'u_alpha'),
+    isGlass: gl.getUniformLocation(mainProg, 'u_is_glass'),
+    emissive: gl.getUniformLocation(mainProg, 'u_emissive'),
     exposure: gl.getUniformLocation(mainProg, 'u_exposure'),
     sunIntensity: gl.getUniformLocation(mainProg, 'u_sun_intensity'),
     ambientIntensity: gl.getUniformLocation(mainProg, 'u_ambient_intensity'),
@@ -199,6 +203,9 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     skyHorizon: gl.getUniformLocation(skinMainProg, 'u_sky_horizon'),
     nightFactor: gl.getUniformLocation(skinMainProg, 'u_night_factor'),
     isCharacter: gl.getUniformLocation(skinMainProg, 'u_is_character'),
+    alpha: gl.getUniformLocation(skinMainProg, 'u_alpha'),
+    isGlass: gl.getUniformLocation(skinMainProg, 'u_is_glass'),
+    emissive: gl.getUniformLocation(skinMainProg, 'u_emissive'),
     exposure: gl.getUniformLocation(skinMainProg, 'u_exposure'),
     sunIntensity: gl.getUniformLocation(skinMainProg, 'u_sun_intensity'),
     ambientIntensity: gl.getUniformLocation(skinMainProg, 'u_ambient_intensity'),
@@ -227,6 +234,9 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     gl.uniform1f(loc.rimStrength, shaderCfg.rimStrength);
     gl.uniform1f(loc.warmth, shaderCfg.warmth);
     gl.uniform1f(loc.fogStrength, shaderCfg.fogStrength);
+    if (loc.alpha) gl.uniform1f(loc.alpha, 1.0);
+    if (loc.isGlass) gl.uniform1i(loc.isGlass, 0);
+    if (loc.emissive) gl.uniform1f(loc.emissive, 0.0);
   }
 
   let curAnimeAtmo = {
@@ -789,12 +799,16 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
   function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed, grabPressed = false, crouchPressed = false) {
     if (!sceneData) return;
 
-    // Smooth hinge animations for Door (kind=2) and Chest lid (kind=8)
+    // Smooth animations for Doors (kind=2), Chests (kind=8), Sliding Windows (kind=11) & Appliances/Wardrobes (kind=12)
     for (const e of sceneData.entities) {
-      if (e.kind === 2 || e.kind === 8) {
+      if (e.kind === 2 || e.kind === 8 || e.kind === 12) {
         if (e.animAngle === undefined) e.animAngle = 0;
-        const target = e.state_open ? 1.56 : 0;
+        const target = e.state_open ? (e.kind === 12 ? 1.38 : 1.54) : 0;
         e.animAngle += (target - e.animAngle) * Math.min(1, dt * 8.5);
+      } else if (e.kind === 11) {
+        if (e.slideFrac === undefined) e.slideFrac = 0;
+        const target = e.state_open ? 1.0 : 0.0;
+        e.slideFrac += (target - e.slideFrac) * Math.min(1, dt * 7.5);
       }
     }
 
@@ -1091,7 +1105,25 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
         const d = Math.hypot(dx, dz);
         if (d < nearDoorD) { nearDoorD = d; nearDoor = e; }
       }
-      // 4. Check nearby Interactive Seating / Sleeping Furniture ONLY (strictly excludes doors/garage!)
+      // 3b. Check nearby Interactive Sliding Windows (kind=11) & House Appliances/Wardrobes/Lamps (kind=12)
+      let nearWindow = null, nearWinD = 2.40;
+      let nearAppliance = null, nearAppD = 2.25;
+      for (const e of sceneData.entities) {
+        if (e.kind === 11) {
+          if (Math.abs((e.pos[1] + e.size[1] * 0.5) - (player.y + 1.1)) > 1.85) continue;
+          const dx = Math.max(0, Math.abs(player.x - e.pos[0]) - e.size[0] * 0.5);
+          const dz = Math.max(0, Math.abs(player.z - e.pos[2]) - e.size[2] * 0.5);
+          const d = Math.hypot(dx, dz);
+          if (d < nearWinD) { nearWinD = d; nearWindow = e; }
+        } else if (e.kind === 12) {
+          if (Math.abs(e.pos[1] - player.y) > 2.45) continue;
+          const dx = Math.max(0, Math.abs(player.x - e.pos[0]) - e.size[0] * 0.5);
+          const dz = Math.max(0, Math.abs(player.z - e.pos[2]) - e.size[2] * 0.5);
+          const d = Math.hypot(dx, dz);
+          if (d < nearAppD) { nearAppD = d; nearAppliance = e; }
+        }
+      }
+      // 4. Check nearby Interactive Seating / Sleeping Furniture ONLY (strictly excludes doors/garage/windows!)
       let nearFacFurn = null, nearFurnD = 2.15;
       for (const e of sceneData.entities) {
         if (!e.interactable) continue;
@@ -1138,6 +1170,32 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
               body: JSON.stringify({ type: 'toggle_object', entity_id: nearDoor.entity_id, open: nearDoor.state_open })
             }).catch(() => {});
           }
+          return;
+        }
+      } else if (nearWindow) {
+        player.focusId = nearWindow.id;
+        const verb = nearWindow.state_open ? 'Fechar' : 'Abrir';
+        const wType = nearWindow.windowStyle === 'panorama' ? 'Janela Panorâmica' : 'Janela';
+        player.focusLabel = `${wType} [E: ${verb}]`;
+        if (interactPressed) {
+          nearWindow.state_open = !nearWindow.state_open;
+          player.lastEvent = `${wType} (${nearWindow.name}) ${nearWindow.state_open ? 'ABERTA (vidro deslizou)' : 'FECHADA'}.`;
+          return;
+        }
+      } else if (nearAppliance) {
+        player.focusId = nearAppliance.id;
+        const ak = nearAppliance.applianceKind || 'appliance';
+        const isToggleLight = ak === 'lamp' || ak === 'tv' || ak === 'stove';
+        const verb = isToggleLight
+          ? (nearAppliance.state_open ? 'Desligar' : 'Ligar')
+          : (nearAppliance.state_open ? 'Fechar' : 'Abrir');
+        player.focusLabel = `${nearAppliance.name} [E: ${verb}]`;
+        if (interactPressed) {
+          nearAppliance.state_open = !nearAppliance.state_open;
+          if (ak === 'tv') nearAppliance.emissive = nearAppliance.state_open ? 0.85 : 0.0;
+          else if (ak === 'lamp') nearAppliance.emissive = nearAppliance.state_open ? 0.78 : 0.0;
+          else if (ak === 'stove') nearAppliance.emissive = nearAppliance.state_open ? 0.42 : 0.0;
+          player.lastEvent = `${nearAppliance.name}: ${nearAppliance.state_open ? (isToggleLight ? 'LIGADO' : 'ABERTO') : (isToggleLight ? 'DESLIGADO' : 'FECHADO')}.`;
           return;
         }
       } else if (nearFacFurn) {
@@ -1498,9 +1556,32 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     drawVAO(unitBoxVAO, m, mat, tint, uvs, 0, [sx, sy, sz], hl, useTex, null, false, pbrMatKey);
   }
 
+  function computeDoorLeafMatrix(e) {
+    const isZAligned = e.size[2] > e.size[0];
+    const hSign = (e.hingeSide === 1) ? 1 : -1;
+    const sSign = (e.swingSign === -1) ? -1 : 1;
+    const ang = sSign * (e.animAngle || 0);
+    let m;
+    if (isZAligned) {
+      const hz = e.pos[2] + hSign * e.size[2] * 0.5;
+      m = mat4.translate(e.pos[0], e.pos[1], hz);
+      m = mat4.mul(m, mat4.rotateY(ang));
+      m = mat4.mul(m, mat4.translate(0, 0, -hSign * e.size[2] * 0.5));
+    } else {
+      const hx = e.pos[0] + hSign * e.size[0] * 0.5;
+      m = mat4.translate(hx, e.pos[1], e.pos[2]);
+      m = mat4.mul(m, mat4.rotateY(ang));
+      m = mat4.mul(m, mat4.translate(-hSign * e.size[0] * 0.5, 0, 0));
+    }
+    return { m, isZAligned, hSign };
+  }
+
   function renderEntity(e) {
     if (e.disabled) return;
     if (e.invisibleCollider && !diagFlags.showColliders) return;
+    // Transparent glass & brook water let sunlight pass through in shadow map and render back-to-front in Pass 2c!
+    if (activePass === 'shadow' && (e.isGlass || e.kind === 11)) return;
+    if (activePass === 'main' && e.isGlass && e.kind !== 11 && e.kind !== 2) return;
     const hl = (e.id === player.focusId) ? 1.0 : (diagFlags.showColliders && e.solid && e.tag !== 'ground' && e.tag !== 'road' ? 0.35 : 0.0);
     const c = e.color;
 
@@ -1539,32 +1620,177 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
       return;
     }
 
-    // 3. Hinged Door / Overhead Garage Door (kind = 2) — local UV moves WITH door, ZERO texture swimming!
+    // 3. SICS Hinged Door (with real hinge side, dual 3D metallic handles & glass insert) / Sectional Garage Door (kind = 2)
     if (e.kind === 2) {
       const pm = e.pbrMat && pbrLib[e.pbrMat];
       const uvs = e.uvScale || (pm ? pm.uvScale : [0.5, 0.5]);
       if (e.garageDoor) {
-        const lift = ((e.animAngle || 0) / 1.56) * Math.max(2.1, e.size[1] - 0.15);
-        const m = mat4.mul(mat4.translate(e.pos[0], (e.closedY ?? e.pos[1]) + lift, e.pos[2]), mat4.scale(e.size[0], e.size[1], e.size[2]));
-        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat || null);
+        const lift = ((e.animAngle || 0) / 1.54) * Math.max(2.1, e.size[1] - 0.15);
+        const base = mat4.translate(e.pos[0], (e.closedY ?? e.pos[1]) + lift, e.pos[2]);
+        const [sx, sy, sz] = e.size;
+        // Lower solid sectional panels + top stile framing a translucent blue skylight strip (rendered in Pass 2c!)
+        drawPart(base, 0, 0, 0, sx, sy * 0.72, sz, e.material, c, hl, true, e.pbrMat);
+        drawPart(base, 0, sy * 0.90, 0, sx, sy * 0.10, sz, e.material, c, hl, true, e.pbrMat);
+        drawPart(base, 0, sy * 0.72, -sz * 0.46, sx, sy * 0.18, sz * 0.08, e.material, c, hl, true, e.pbrMat);
+        drawPart(base, 0, sy * 0.72,  sz * 0.46, sx, sy * 0.18, sz * 0.08, e.material, c, hl, true, e.pbrMat);
+        drawPart(base, 0, sy * 0.72,  0,         sx, sy * 0.18, 0.08,      'metal', [0.34, 0.38, 0.44], hl, true, 'pbr_metal');
+        // Horizontal panel seams + bottom metallic handle
+        for (const r of [0.22, 0.45, 0.68]) {
+          drawPart(base, 0, sy * r, 0, sx + 0.02, 0.025, sz - 0.08, 'metal', [0.46, 0.50, 0.56], hl, true, 'pbr_metal');
+        }
+        drawPart(base, sx * 0.55, 0.42, 0, 0.06, 0.05, 0.34, 'metal', [0.26, 0.28, 0.32], hl, true, 'pbr_metal');
         return;
       }
-      const isZAligned = e.size[2] > e.size[0];
-      let m;
-      if (isZAligned) {
-        const hz = e.pos[2] - e.size[2] * 0.5;
-        m = mat4.translate(e.pos[0], e.pos[1], hz);
-        m = mat4.mul(m, mat4.rotateY(e.animAngle || 0));
-        m = mat4.mul(m, mat4.translate(0, 0, e.size[2] * 0.5));
+
+      const { m: leafBase, isZAligned, hSign } = computeDoorLeafMatrix(e);
+      const [sx, sy, sz] = e.size;
+      const leafLen = isZAligned ? sz : sx;
+      const leafT   = isZAligned ? sx : sz;
+
+      if (e.hasGlassPanel) {
+        // Noble exterior / patio / balcony wood-framed door with upper translucent blue glass lite (Pass 2c)!
+        const stileW = Math.min(0.16, leafLen * 0.15);
+        const midRailY = sy * 0.46;
+        const topRailH = 0.15;
+        const winH = sy - midRailY - topRailH;
+        const sideOff = leafLen * 0.5 - stileW * 0.5;
+        if (isZAligned) {
+          drawPart(leafBase, 0, 0, 0, leafT, midRailY, leafLen, e.material, c, hl, true, e.pbrMat);
+          drawPart(leafBase, 0, sy - topRailH, 0, leafT, topRailH, leafLen, e.material, c, hl, true, e.pbrMat);
+          drawPart(leafBase, 0, midRailY, -sideOff, leafT, winH, stileW, e.material, c, hl, true, e.pbrMat);
+          drawPart(leafBase, 0, midRailY,  sideOff, leafT, winH, stileW, e.material, c, hl, true, e.pbrMat);
+        } else {
+          drawPart(leafBase, 0, 0, 0, leafLen, midRailY, leafT, e.material, c, hl, true, e.pbrMat);
+          drawPart(leafBase, 0, sy - topRailH, 0, leafLen, topRailH, leafT, e.material, c, hl, true, e.pbrMat);
+          drawPart(leafBase, -sideOff, midRailY, 0, stileW, winH, leafT, e.material, c, hl, true, e.pbrMat);
+          drawPart(leafBase,  sideOff, midRailY, 0, stileW, winH, leafT, e.material, c, hl, true, e.pbrMat);
+        }
       } else {
-        const hx = e.pos[0] - e.size[0] * 0.5;
-        m = mat4.translate(hx, e.pos[1], e.pos[2]);
-        m = mat4.mul(m, mat4.rotateY(e.animAngle || 0));
-        m = mat4.mul(m, mat4.translate(e.size[0] * 0.5, 0, 0));
+        // Solid paneled architectural interior door leaf
+        const m = mat4.mul(leafBase, mat4.scale(sx, sy, sz));
+        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat || null);
       }
-      m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
-      drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat || null);
+
+      // Metallic hinges on hinge edge + dual 3D brass/steel door handles (both faces!) on latch edge!
+      const metalBrass = [0.84, 0.74, 0.46];
+      const darkSteel  = [0.32, 0.35, 0.40];
+      const latchPos = -hSign * (leafLen * 0.5 - 0.13);
+      const hingePos =  hSign * (leafLen * 0.5 - 0.02);
+      const leverDir =  hSign * 0.055; // Lever points cleanly inward toward the door center!
+      const handleY  = 1.02;
+      for (const hy of [0.36, sy - 0.38]) {
+        if (isZAligned) drawPart(leafBase, 0, hy, hingePos, leafT + 0.025, 0.11, 0.035, 'metal', darkSteel, hl, true, 'pbr_metal');
+        else drawPart(leafBase, hingePos, hy, 0, 0.035, 0.11, leafT + 0.025, 'metal', darkSteel, hl, true, 'pbr_metal');
+      }
+      if (e.hasHandle !== false) {
+        for (const side of [-1, 1]) {
+          const faceOff = side * (leafT * 0.5 + 0.012);
+          const gripOff = side * (leafT * 0.5 + 0.052);
+          if (isZAligned) {
+            drawPart(leafBase, faceOff, handleY - 0.07, latchPos, 0.018, 0.17, 0.048, 'metal', metalBrass, hl, true, 'pbr_metal');
+            drawPart(leafBase, side * (leafT * 0.5 + 0.030), handleY, latchPos, 0.045, 0.024, 0.024, 'metal', metalBrass, hl, true, 'pbr_metal');
+            drawPart(leafBase, gripOff, handleY, latchPos + leverDir, 0.022, 0.026, 0.13, 'metal', metalBrass, hl, true, 'pbr_metal');
+          } else {
+            drawPart(leafBase, latchPos, handleY - 0.07, faceOff, 0.048, 0.17, 0.018, 'metal', metalBrass, hl, true, 'pbr_metal');
+            drawPart(leafBase, latchPos, handleY, side * (leafT * 0.5 + 0.030), 0.024, 0.024, 0.045, 'metal', metalBrass, hl, true, 'pbr_metal');
+            drawPart(leafBase, latchPos + leverDir, handleY, gripOff, 0.13, 0.026, 0.022, 'metal', metalBrass, hl, true, 'pbr_metal');
+          }
+        }
+      }
       return;
+    }
+
+    // 3b. Interactive Architectural Window Frame & Sliding Sash (kind = 11) — glass panes rendered in Pass 2c!
+    if (e.kind === 11) {
+      const base = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
+      const [sx, sy, sz] = e.size;
+      const alongX = Boolean(e.alongX ?? (sx >= sz));
+      const wLen = alongX ? sx : sz;
+      const fT = 0.055;
+      const fCol = [0.28, 0.32, 0.38];
+      const handleCol = [0.84, 0.86, 0.90];
+      const slideShift = (e.slideFrac || 0) * (wLen * 0.42);
+      const sashW = wLen * 0.50;
+      const sashCenter = (wLen * 0.25) - slideShift;
+      if (alongX) {
+        drawPart(base, -wLen * 0.5 + fT * 0.5, 0, 0, fT, sy, 0.14, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base,  wLen * 0.5 - fT * 0.5, 0, 0, fT, sy, 0.14, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0, 0, 0, fT * 0.85, sy, 0.11, 'metal', fCol, hl, true, 'pbr_metal');
+        // Sliding sash perimeter rails + metallic latch handle
+        drawPart(base, sashCenter, 0.01, 0.028, sashW, 0.045, 0.045, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, sashCenter, sy - 0.055, 0.028, sashW, 0.045, 0.045, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, sashCenter + sashW * 0.5 - 0.025, 0, 0.028, 0.045, sy, 0.045, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, sashCenter - sashW * 0.5 + 0.025, 0, 0.028, 0.045, sy, 0.045, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, sashCenter - sashW * 0.5 + 0.06, sy * 0.45, 0.058, 0.03, 0.13, 0.03, 'metal', handleCol, hl, true, 'pbr_metal');
+      } else {
+        drawPart(base, 0, 0, -wLen * 0.5 + fT * 0.5, 0.14, sy, fT, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0, 0,  wLen * 0.5 - fT * 0.5, 0.14, sy, fT, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0, 0, 0, 0.11, sy, fT * 0.85, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0.028, 0.01, sashCenter, 0.045, 0.045, sashW, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0.028, sy - 0.055, sashCenter, 0.045, 0.045, sashW, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0.028, 0, sashCenter + sashW * 0.5 - 0.025, 0.045, sy, 0.045, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0.028, 0, sashCenter - sashW * 0.5 + 0.025, 0.045, sy, 0.045, 'metal', fCol, hl, true, 'pbr_metal');
+        drawPart(base, 0.058, sy * 0.45, sashCenter - sashW * 0.5 + 0.06, 0.03, 0.13, 0.03, 'metal', handleCol, hl, true, 'pbr_metal');
+      }
+      return;
+    }
+
+    // 3c. Interactive House Appliances, Lamps, TV, Fridge & Wardrobe (kind = 12)
+    if (e.kind === 12) {
+      const ak = e.applianceKind || '';
+      const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
+      const [sx, sy, sz] = e.size;
+      if (ak === 'tv') {
+        // Dark sleek frame + glowing anime sky-blue screen when turned ON!
+        drawPart(base, 0, 0, 0, sx, sy, sz, 'metal', [0.14, 0.16, 0.20], hl, true, 'pbr_metal');
+        if (activePass === 'main') gl.uniform1f(mLoc.emissive, e.state_open ? 0.90 : 0.0);
+        const scrCol = e.state_open ? [0.38, 0.72, 0.98] : [0.10, 0.12, 0.16];
+        drawPart(base, 0, 0.04, -sz * 0.52, sx - 0.10, sy - 0.08, 0.02, 'metal', scrCol, hl, false, null);
+        if (activePass === 'main') gl.uniform1f(mLoc.emissive, 0.0);
+        return;
+      }
+      if (ak === 'lamp') {
+        if (activePass === 'main') gl.uniform1f(mLoc.emissive, e.state_open ? 0.78 : 0.0);
+        const col = e.state_open ? [1.0, 0.94, 0.74] : [0.58, 0.56, 0.54];
+        drawPart(base, 0, 0, 0, sx, sy, sz, e.material, col, hl, true, e.pbrMat);
+        if (activePass === 'main') gl.uniform1f(mLoc.emissive, 0.0);
+        return;
+      }
+      if (ak === 'fridge') {
+        // Main fridge body + animated articulated front door (-Z face) + steel vertical handle!
+        drawPart(base, 0, 0, 0.05, sx, sy, sz - 0.10, 'metal', c, hl, true, 'pbr_metal');
+        const ang = -(e.animAngle || 0);
+        let dm = mat4.mul(base, mat4.translate(-sx * 0.5, 0.04, -sz * 0.45));
+        dm = mat4.mul(dm, mat4.rotateY(ang));
+        dm = mat4.mul(dm, mat4.translate(sx * 0.5, 0, 0));
+        drawPart(dm, 0, 0, 0, sx - 0.02, sy - 0.08, 0.07, 'metal', [0.92, 0.94, 0.98], hl, true, 'pbr_metal');
+        drawPart(dm, sx * 0.38, sy * 0.42, -0.05, 0.035, 0.45, 0.035, 'metal', [0.34, 0.38, 0.44], hl, true, 'pbr_metal');
+        return;
+      }
+      if (ak === 'wardrobe') {
+        // Wardrobe cabinet body + dual swinging doors on +X face + brass handles!
+        drawPart(base, -0.04, 0, 0, sx - 0.08, sy, sz, e.material, c, hl, true, e.pbrMat);
+        const ang = (e.animAngle || 0) * 0.85;
+        const halfD = sz * 0.48;
+        for (const s of [-1, 1]) {
+          let dm = mat4.mul(base, mat4.translate(sx * 0.46, 0.05, s * halfD));
+          dm = mat4.mul(dm, mat4.rotateY(s * ang));
+          dm = mat4.mul(dm, mat4.translate(0, 0, -s * halfD * 0.5));
+          drawPart(dm, 0, 0, 0, 0.05, sy - 0.10, halfD - 0.02, e.material, [0.90, 0.76, 0.60], hl, true, e.pbrMat);
+          drawPart(dm, 0.04, sy * 0.45, -s * (halfD * 0.40), 0.028, 0.24, 0.028, 'metal', [0.84, 0.74, 0.46], hl, true, 'pbr_metal');
+        }
+        return;
+      }
+      if (ak === 'stove') {
+        drawPart(base, 0, 0, 0, sx, sy, sz, 'metal', c, hl, true, 'pbr_metal');
+        if (activePass === 'main') gl.uniform1f(mLoc.emissive, e.state_open ? 0.75 : 0.0);
+        const bCol = e.state_open ? [1.0, 0.42, 0.12] : [0.18, 0.20, 0.24];
+        for (const bx of [-0.22, 0.22]) for (const bz of [-0.18, 0.18]) {
+          drawPart(base, bx, sy, bz, 0.20, 0.025, 0.20, 'metal', bCol, hl, false, null);
+        }
+        if (activePass === 'main') gl.uniform1f(mLoc.emissive, 0.0);
+        return;
+      }
     }
 
     // 4. Compound Table (kind = 5): tabletop + 4 sturdy legs + apron
@@ -2012,6 +2238,86 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     gl.useProgram(mainProg);
   }
 
+  // Pass 2c: Back-to-front Alpha-Blended Architectural Blue Reflective Glass & Brook Water Pass!
+  function renderTransparentPass() {
+    if (!sceneData || !sceneData.entities) return;
+    const queue = [];
+    for (const e of sceneData.entities) {
+      if (e.disabled || e.invisibleCollider) continue;
+      const hasTrans = e.isGlass || e.kind === 11 || (e.kind === 2 && (e.hasGlassPanel || e.garageDoor));
+      if (!hasTrans) continue;
+      const dx = e.pos[0] - curEyePos[0];
+      const dy = (e.pos[1] + e.size[1] * 0.5) - curEyePos[1];
+      const dz = e.pos[2] - curEyePos[2];
+      queue.push({ e, distSq: dx * dx + dy * dy + dz * dz });
+    }
+    if (queue.length === 0) return;
+    queue.sort((a, b) => b.distSq - a.distSq);
+
+    gl.useProgram(mainProg);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+
+    for (const { e } of queue) {
+      const hl = (e.id === player.focusId) ? 1.0 : 0.0;
+      const mode = e.glassMode || (e.tag === 'water' ? 2 : 1);
+      gl.uniform1i(mLoc.isGlass, mode);
+      gl.uniform1f(mLoc.alpha, e.alpha ?? (mode === 2 ? 0.62 : 0.30));
+      gl.uniform1f(mLoc.emissive, 0.0);
+
+      if (e.kind === 11) {
+        // Fixed pane + sliding sash glass pane (moves smoothly with slideFrac!)
+        const base = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
+        const [sx, sy, sz] = e.size;
+        const alongX = Boolean(e.alongX ?? (sx >= sz));
+        const wLen = alongX ? sx : sz;
+        const sashW = wLen * 0.48;
+        const slideShift = (e.slideFrac || 0) * (wLen * 0.42);
+        const fixedC = -wLen * 0.25;
+        const slideC = (wLen * 0.25) - slideShift;
+        if (alongX) {
+          const mFix = mat4.mul(base, mat4.mul(mat4.translate(fixedC, 0.04, -0.015), mat4.scale(sashW, sy - 0.08, 0.022)));
+          const mSld = mat4.mul(base, mat4.mul(mat4.translate(slideC, 0.04,  0.028), mat4.scale(sashW, sy - 0.08, 0.022)));
+          drawVAO(unitBoxVAO, mFix, 'glass', e.color, [1, 1], 0, [sashW, sy - 0.08, 0.022], hl, false, null, true, null);
+          drawVAO(unitBoxVAO, mSld, 'glass', e.color, [1, 1], 0, [sashW, sy - 0.08, 0.022], hl, false, null, true, null);
+        } else {
+          const mFix = mat4.mul(base, mat4.mul(mat4.translate(-0.015, 0.04, fixedC), mat4.scale(0.022, sy - 0.08, sashW)));
+          const mSld = mat4.mul(base, mat4.mul(mat4.translate( 0.028, 0.04, slideC), mat4.scale(0.022, sy - 0.08, sashW)));
+          drawVAO(unitBoxVAO, mFix, 'glass', e.color, [1, 1], 0, [0.022, sy - 0.08, sashW], hl, false, null, true, null);
+          drawVAO(unitBoxVAO, mSld, 'glass', e.color, [1, 1], 0, [0.022, sy - 0.08, sashW], hl, false, null, true, null);
+        }
+      } else if (e.kind === 2 && e.garageDoor) {
+        const lift = ((e.animAngle || 0) / 1.54) * Math.max(2.1, e.size[1] - 0.15);
+        const [sx, sy, sz] = e.size;
+        const m = mat4.mul(mat4.translate(e.pos[0], (e.closedY ?? e.pos[1]) + lift + sy * 0.72, e.pos[2]),
+          mat4.scale(0.04, sy * 0.18, sz * 0.84));
+        drawVAO(unitBoxVAO, m, 'glass', [0.80, 0.94, 1.0], [1, 1], 0, [0.04, sy * 0.18, sz * 0.84], hl, false, null, true, null);
+      } else if (e.kind === 2 && e.hasGlassPanel) {
+        const { m: leafBase, isZAligned } = computeDoorLeafMatrix(e);
+        const [sx, sy, sz] = e.size;
+        const leafLen = isZAligned ? sz : sx;
+        const stileW = Math.min(0.16, leafLen * 0.15);
+        const midRailY = sy * 0.46;
+        const winH = sy - midRailY - 0.15;
+        const glassW = Math.max(0.25, leafLen - stileW * 2);
+        const gm = isZAligned
+          ? mat4.mul(leafBase, mat4.mul(mat4.translate(0, midRailY, 0), mat4.scale(0.03, winH, glassW)))
+          : mat4.mul(leafBase, mat4.mul(mat4.translate(0, midRailY, 0), mat4.scale(glassW, winH, 0.03)));
+        drawVAO(unitBoxVAO, gm, 'glass', [0.80, 0.94, 1.0], [1, 1], 0, [glassW, winH, 0.03], hl, false, null, true, null);
+      } else {
+        let m = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
+        m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
+        drawVAO(unitBoxVAO, m, 'glass', e.color, e.uvScale || [0.5, 0.5], 0, e.size, hl, false, null, true, null);
+      }
+    }
+
+    gl.uniform1i(mLoc.isGlass, 0);
+    gl.uniform1f(mLoc.alpha, 1.0);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+  }
+
   // Render Dynamic Physics Props (Zone E + Dev spawned crates/spheres)
   function renderDynamicProps() {
     for (const pr of dynamicProps) {
@@ -2337,6 +2643,7 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     }
     if (code === 'F2') { e.preventDefault(); if (devMenu) devMenu.toggle(); return; }
     if (code === 'F3') { e.preventDefault(); if (shaderStudio) shaderStudio.toggle(); return; }
+    if (code === 'F4') { e.preventDefault(); if (sicsInspector) sicsInspector.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
     if (code === 'KeyV' && !keys.has('KeyV')) {
@@ -2497,10 +2804,22 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
     },
   });
 
+  let houseSics = null;
+  let houseSicsReport = null;
+
+  const sicsInspector = initSicsInspectorUI({
+    getSics: () => houseSics,
+    getHouseReport: () => houseSicsReport,
+    getSceneEntities: () => (sceneData ? sceneData.entities : []),
+    onActionMessage: (msg) => { player.lastEvent = msg; },
+  });
+
   const btnDev = document.getElementById('btn-dev');
   if (btnDev) btnDev.addEventListener('click', () => devMenu.toggle());
   const btnShader = document.getElementById('btn-shader');
   if (btnShader) btnShader.addEventListener('click', () => shaderStudio.toggle());
+  const btnSics = document.getElementById('btn-sics');
+  if (btnSics) btnSics.addEventListener('click', () => sicsInspector.toggle());
   const btnReport = document.getElementById('btn-report');
   if (btnReport) btnReport.addEventListener('click', () => { pendingReportOpen = true; });
   const btnCam = document.getElementById('btn-cam');
@@ -2574,6 +2893,8 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
       for (const he of house.entities) sceneData.entities.push(he);
       staticGlbProps = house.staticGlbProps;
       houseWfcInfo = house.wfc;
+      houseSics = house.sics;
+      houseSicsReport = house.sicsReport;
 
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       maybeBuildGallery();
@@ -2871,6 +3192,7 @@ import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.
       }
       renderGalleryDolls();
       renderFacilityNpcs();
+      renderTransparentPass();
       renderDiagnostics3D();
     }
 

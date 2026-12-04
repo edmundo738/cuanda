@@ -231,6 +231,9 @@ uniform vec3 u_sky_zenith;
 uniform vec3 u_sky_horizon;
 uniform float u_night_factor;
 uniform int u_is_character;
+uniform float u_alpha;
+uniform int u_is_glass; // 0 = opaque, 1 = transparent architectural tinted blue reflective glass, 2 = reflective brook water
+uniform float u_emissive;
 
 // Live Tunable Anime-Realistic Shader Studio Uniforms ([F3] Panel!)
 uniform float u_exposure;
@@ -350,6 +353,57 @@ void main() {
   float ndv = max(dot(n, viewDir), 0.001);
 
   // =========================================================================
+  // ARCHITECTURAL TRANSPARENT BLUE REFLECTIVE GLASS & BROOK WATER SHADER
+  // =========================================================================
+  if (u_is_glass >= 1) {
+    vec3 gN = gl_FrontFacing ? n : -n;
+    float gNdv = clamp(dot(gN, viewDir), 0.0, 1.0);
+    // Physically-inspired Schlick Fresnel: clear straight-on, mirror-like sky reflection at grazing angles!
+    float f0 = (u_is_glass == 2) ? 0.08 : 0.14;
+    float gFresnel = clamp(f0 + (1.0 - f0) * pow(1.0 - gNdv, 3.2), 0.0, 1.0);
+    vec3 reflDir = reflect(-viewDir, gN);
+
+    // Rich sky dome + horizon + sun reflection sampled analytically!
+    float upF = clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0);
+    vec3 envRefl = mix(skyHor * 0.85, skyZen * 1.15, pow(upF, 0.72));
+    // Soft stylized anime cloud bands reflected in the glass panes
+    float cloudWave = sin(reflDir.x * 7.5 + reflDir.z * 5.2 + v_world_pos.y * 0.45) * 0.5 + 0.5;
+    envRefl = mix(envRefl, vec3(0.92, 0.96, 1.00), smoothstep(0.58, 0.92, cloudWave) * smoothstep(0.02, 0.45, reflDir.y) * 0.34 * (1.0 - u_night_factor * 0.7));
+
+    // Crisp sun specular sparkle + anime diagonal glass reflection sheen
+    vec3 gHalf = normalize(sunDir + viewDir);
+    float sunGlint = pow(max(dot(gN, gHalf), 0.0), (u_is_glass == 2) ? 64.0 : 120.0) * 1.65 * mix(0.35, 1.0, shadow);
+    float diagCoord = fract((v_world_pos.x + v_world_pos.z) * 0.32 + v_world_pos.y * 0.48);
+    float animeSheen = (smoothstep(0.18, 0.24, diagCoord) * (1.0 - smoothstep(0.28, 0.34, diagCoord))) * 0.24
+                     + (smoothstep(0.37, 0.40, diagCoord) * (1.0 - smoothstep(0.42, 0.45, diagCoord))) * 0.14;
+
+    // Deep sky-blue architectural tint (or turquoise brook water tint for u_is_glass == 2)
+    vec3 glassTint = (u_is_glass == 2)
+      ? vec3(0.16, 0.54, 0.72) * u_tint
+      : vec3(0.28, 0.58, 0.84) * u_tint;
+
+    vec3 glassLit = mix(glassTint * (0.45 + 0.55 * sunInt), envRefl * (0.88 + 0.25 * sunInt), clamp(gFresnel * 0.88 + 0.18, 0.0, 0.95));
+    glassLit += sunCol * (sunGlint + ((u_is_glass == 1) ? animeSheen * (0.4 + 0.6 * gFresnel) : 0.0));
+    if (u_highlight > 0.01) {
+      glassLit += vec3(0.98, 0.86, 0.45) * (0.32 * u_highlight);
+    }
+
+    float gFog = clamp((dist - 40.0) / 118.0, 0.0, 1.0) * fogStr;
+    vec3 gFogCol = skyHor * 0.78;
+    glassLit = mix(glassLit, gFogCol, gFog * 0.70);
+
+    vec3 gCol = acesAnimeToneMap(glassLit * exposure);
+    gCol = pow(max(gCol, vec3(0.0)), vec3(1.0 / 2.2));
+    gCol = clamp((gCol - 0.5) * contrast + 0.5, 0.0, 1.0);
+    gCol = adjustVibrance(gCol, vibrance);
+
+    float baseAlpha = (u_alpha > 0.01) ? u_alpha : ((u_is_glass == 2) ? 0.64 : 0.30);
+    float finalAlpha = clamp(baseAlpha + gFresnel * 0.46 + clamp(sunGlint, 0.0, 0.65) * 0.45 + ((u_is_glass == 1) ? animeSheen * 0.35 : 0.0), 0.22, 0.92);
+    outColor = vec4(gCol, finalAlpha);
+    return;
+  }
+
+  // =========================================================================
   // BALANCED ANIME-REALISTIC 3-BAND SOFT-CEL + PBR LIGHTING (NO WHITEOUT!)
   // =========================================================================
   float effLight = max(rawNdl, 0.0) * mix(0.18, 1.0, shadow);
@@ -414,6 +468,9 @@ void main() {
     lit = mix(lit, archInk, crease);
   }
 
+  if (u_emissive > 0.01) {
+    lit += baseAlbedo * (u_emissive * 1.45) + vec3(0.98, 0.90, 0.65) * (u_emissive * 0.35);
+  }
   if (u_highlight > 0.01) {
     lit = lit * (1.0 + 0.12 * u_highlight) + vec3(1.0, 0.84, 0.38) * (fresnel * 0.48 * u_highlight);
   }

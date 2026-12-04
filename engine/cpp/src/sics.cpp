@@ -71,6 +71,7 @@ void SicsWorldModel::clear() {
     openings_.clear();
     staircases_.clear();
     objects_.clear();
+    transitions_.clear();
     relations_.clear();
 }
 
@@ -114,9 +115,34 @@ void SicsWorldModel::add_object(const SicsObject& obj) {
     }
 }
 
+void SicsWorldModel::add_transition(const SicsTransition& tr) {
+    transitions_.push_back(tr);
+    if (!tr.from_zone.empty() && !tr.to_zone.empty()) {
+        relations_.push_back({tr.id, "transitions", tr.from_zone + "<->" + tr.to_zone});
+    }
+}
+
+bool SicsWorldModel::undo_last_object() {
+    if (objects_.empty()) return false;
+    const std::string id = objects_.back().id;
+    objects_.pop_back();
+    relations_.erase(
+        std::remove_if(relations_.begin(), relations_.end(),
+                       [&](const SpatialRelation& r) { return r.subject_id == id; }),
+        relations_.end());
+    return true;
+}
+
 const SicsWall* SicsWorldModel::find_wall(const std::string& id) const {
     for (const auto& w : walls_) {
         if (w.id == id) return &w;
+    }
+    return nullptr;
+}
+
+const SicsRoom* SicsWorldModel::find_room(const std::string& id) const {
+    for (const auto& r : rooms_) {
+        if (r.id == id) return &r;
     }
     return nullptr;
 }
@@ -169,23 +195,43 @@ StairPlanResult SicsWorldModel::plan_staircase(const StairPlanRequest& req) {
         res.reason = "INSUFFICIENT_STAIR_WIDTH";
         return res;
     }
-    if (total_run <= req.avail_length + 0.02f) {
+    if (total_run <= req.avail_length + 0.05f) {
         res.feasible = true;
         res.layout = "straight";
         res.required_opening_length = total_run + 0.20f;
         res.reason = "OK_STRAIGHT_STAIRCASE";
         return res;
     }
-    if (req.avail_length >= total_run * 0.55f && req.avail_width >= 2.2f) {
+    // Evaluate L-shaped staircase (2 perpendicular flights + corner landing)
+    const float flight_w = std::min(std::max(1.15f, 1.20f), req.avail_width * 0.55f);
+    const int steps1 = static_cast<int>(std::ceil(static_cast<float>(min_steps) * 0.55f));
+    const int steps2 = min_steps - steps1;
+    const float l_len = static_cast<float>(steps1) * run + flight_w;
+    const float l_wid = static_cast<float>(steps2) * run + flight_w;
+    if (l_len <= req.avail_length + 0.08f && l_wid <= req.avail_width + 0.08f && flight_w >= 1.15f) {
         res.feasible = true;
         res.layout = "L-shaped";
-        res.required_opening_length = total_run * 0.60f + 1.10f;
+        res.required_opening_length = l_len;
+        res.required_opening_width = l_wid;
         res.reason = "OK_L_SHAPED_STAIRCASE";
+        return res;
+    }
+    // Evaluate U-shaped staircase (2 parallel flights + intermediate landing)
+    const float u_fw = std::max(1.06f, (req.avail_width - 0.14f) * 0.5f);
+    const int half_steps = (min_steps + 1) / 2;
+    const float u_len = static_cast<float>(half_steps) * run + u_fw;
+    const float u_wid = u_fw * 2.0f + 0.14f;
+    if (u_len <= req.avail_length + 0.08f && u_wid <= req.avail_width + 0.08f && u_fw >= 1.02f) {
+        res.feasible = true;
+        res.layout = "U-shaped";
+        res.required_opening_length = u_len;
+        res.required_opening_width = u_wid;
+        res.reason = "OK_U_SHAPED_STAIRCASE";
         return res;
     }
     res.feasible = false;
     res.layout = "rejected";
-    res.reason = "INSUFFICIENT_RUN_LENGTH";
+    res.reason = "INSUFFICIENT_FOOTPRINT_FOR_STRAIGHT_L_OR_U";
     return res;
 }
 
@@ -303,6 +349,21 @@ ValidationReport SicsWorldModel::validate() const {
                            "Wall-mounted object '" + obj.id + "' floats " + std::to_string(dist) + "m away from wall '" + w->id + "'.",
                            "Snap object flush to wall face (wallFace + normal * 0.04m).");
                 }
+                // Verify wall mount never overlaps an opening on the same wall
+                const bool wall_along_x = std::fabs(w->x2 - w->x1) >= std::fabs(w->z2 - w->z1);
+                for (const auto& op : openings_) {
+                    if (op.wall_id != w->id) continue;
+                    AABB op_box = wall_along_x
+                        ? AABB{op.center_x - op.width * 0.5f, op.center_y, op.center_z - 0.35f,
+                               op.center_x + op.width * 0.5f, op.center_y + op.height, op.center_z + 0.35f}
+                        : AABB{op.center_x - 0.35f, op.center_y, op.center_z - op.width * 0.5f,
+                               op.center_x + 0.35f, op.center_y + op.height, op.center_z + op.width * 0.5f};
+                    if (aabb_overlap_3d(obj.physical_bounds, op_box, 0.02f)) {
+                        push_v(ConstraintLevel::Functional, "WALL_MOUNT_OVERLAPS_OPENING", obj.id, op.id,
+                               "Wall-mounted object '" + obj.id + "' overlaps opening '" + op.id + "'.",
+                               "Relocate wall object onto a solid wall segment.");
+                    }
+                }
             }
             if (!obj.uv_right_side_up) {
                 push_v(ConstraintLevel::Hard, "PAINTING_UPSIDE_DOWN", obj.id, "",
@@ -311,8 +372,16 @@ ValidationReport SicsWorldModel::validate() const {
             }
         }
 
-        // Physical non-overlap check between floor furniture on the same floor
+        // Physical non-overlap check against walls & other floor furniture on the same floor
         if (!obj.wall_mounted && obj.type != "carpet") {
+            for (const auto& w : walls_) {
+                if (w.floor_index != obj.floor_index) continue;
+                if (aabb_overlap_3d(obj.physical_bounds, wall_to_aabb(w), 0.06f)) {
+                    push_v(ConstraintLevel::Hard, "OBJECT_WALL_PENETRATION", obj.id, w.id,
+                           "Object '" + obj.id + "' penetrates wall '" + w.id + "'.",
+                           "Shift '" + obj.id + "' clear of wall thickness.");
+                }
+            }
             for (const auto& other : objects_) {
                 if (&other <= &obj) continue;
                 if (other.wall_mounted || other.type == "carpet" || other.floor_index != obj.floor_index) continue;
@@ -322,6 +391,22 @@ ValidationReport SicsWorldModel::validate() const {
                            "Separate furniture footprints by >= 0.05m.");
                 }
             }
+        }
+    }
+
+    // 3b. Validate Architectural Transitions (smooth vertical steps & comfortable clear width)
+    for (const auto& tr : transitions_) {
+        const float delta_y = std::fabs(tr.to_y - tr.from_y);
+        const float max_step = tr.is_ramp ? 0.65f : 0.24f;
+        if (delta_y > max_step) {
+            push_v(ConstraintLevel::Functional, "TRANSITION_STEP_TOO_HIGH", tr.id, "",
+                   "Transition '" + tr.id + "' vertical jump (" + std::to_string(delta_y) + "m) exceeds limit.",
+                   "Add intermediate landing step or gentle ramp.");
+        }
+        if (tr.clear_width < 0.85f) {
+            push_v(ConstraintLevel::Functional, "TRANSITION_NARROW", tr.id, "",
+                   "Transition '" + tr.id + "' width (" + std::to_string(tr.clear_width) + "m) < 0.85m.",
+                   "Widen passage to >= 0.90m.");
         }
     }
 
@@ -463,6 +548,129 @@ void SicsWorldModel::populate_cuanda_modern_house() {
                 {-56.40f, y1, 0.22f, -54.00f, y1 + 0.86f, 1.08f}, {}, true,  false, true, y1 + 0.42f});
     add_object({"Master_King_Bed",   "bed",     "F1_Master",  "", 1,
                 {-56.65f, y2, -2.85f, -54.55f, y2 + 0.56f, -0.70f}, {}, true, false, true, y2 + 0.56f});
+
+    // Architectural & World Transitions (Arena <-> Bridge <-> Yard <-> House <-> 2nd Floor <-> Balcony!)
+    add_transition({"Tr_Arena_WestBridge",   "Test_Grounds", "West_Bridge",  0.00f, 0.45f, 4.80f, true});
+    add_transition({"Tr_WestBridge_Yard",    "West_Bridge",  "House_Yard",   0.45f, 0.00f, 4.80f, true});
+    add_transition({"Tr_Yard_PorchStep",     "House_Yard",   "Porch_Step",   0.015f, 0.10f, 2.40f, false});
+    add_transition({"Tr_PorchStep_Porch",    "Porch_Step",   "Porch_Pad",    0.10f, 0.18f, 2.40f, false});
+    add_transition({"Tr_Porch_MainHall",     "Porch_Pad",    "F0_Hall",      0.18f, 0.20f, 1.30f, false});
+    add_transition({"Tr_Driveway_Garage",    "House_Yard",   "F0_Garage",    0.01f, 0.20f, 3.80f, true});
+    add_transition({"Tr_Kitchen_BackStep",   "F0_Kitchen",   "Back_Step",    0.20f, 0.10f, 1.50f, false});
+    add_transition({"Tr_BackStep_Patio",     "Back_Step",    "Back_Patio",   0.10f, 0.015f, 1.50f, false});
+    add_transition({"Tr_Stair_StepRiser",    "F0_Hall",      "F1_Hall",      0.00f, 0.20f, 1.80f, false});
+    add_transition({"Tr_UpperHall_Balcony",  "F1_Hall",      "F1_Balcony",   3.40f, 3.40f, 1.35f, false});
+}
+
+std::string SicsWorldModel::inspect_space_json(const std::string& room_id) const {
+    const SicsRoom* rm = find_room(room_id);
+    if (!rm) {
+        return "{\"ok\":false,\"error\":\"ROOM_NOT_FOUND:" + json_escape(room_id) + "\"}";
+    }
+    const auto& b = rm->bounds;
+    const float w = b.max_x - b.min_x;
+    const float d = b.max_z - b.min_z;
+    const float area_total = std::max(0.01f, w * d);
+    float area_occ = 0.0f;
+    std::vector<const SicsObject*> objs;
+    for (const auto& o : objects_) {
+        if (o.room_id == room_id) {
+            objs.push_back(&o);
+            if (!o.wall_mounted && o.type != "carpet") {
+                area_occ += (o.physical_bounds.max_x - o.physical_bounds.min_x) *
+                            (o.physical_bounds.max_z - o.physical_bounds.min_z);
+            }
+        }
+    }
+    const float free_ratio = std::clamp(1.0f - area_occ / area_total, 0.0f, 1.0f);
+    std::ostringstream ss;
+    ss << "{\"ok\":true,\"room\":{\"id\":\"" << json_escape(rm->id)
+       << "\",\"label\":\"" << json_escape(rm->label)
+       << "\",\"floor_index\":" << rm->floor_index << "},"
+       << "\"metrics\":{\"width\":" << w << ",\"depth\":" << d
+       << ",\"area_total\":" << area_total << ",\"area_occupied\":" << area_occ
+       << ",\"free_ratio\":" << free_ratio << "},\"objects\":[";
+    for (size_t i = 0; i < objs.size(); ++i) {
+        if (i > 0) ss << ",";
+        ss << "{\"id\":\"" << json_escape(objs[i]->id)
+           << "\",\"type\":\"" << json_escape(objs[i]->type)
+           << "\",\"wall_mounted\":" << (objs[i]->wall_mounted ? "true" : "false") << "}";
+    }
+    ss << "],\"openings\":[";
+    bool first_op = true;
+    for (const auto& op : openings_) {
+        if (op.floor_index != rm->floor_index) continue;
+        const bool linked = (op.connects_room_a == room_id || op.connects_room_b == room_id) ||
+                            (op.center_x >= b.min_x - 0.35f && op.center_x <= b.max_x + 0.35f &&
+                             op.center_z >= b.min_z - 0.35f && op.center_z <= b.max_z + 0.35f);
+        if (!linked) continue;
+        if (!first_op) ss << ",";
+        first_op = false;
+        ss << "{\"id\":\"" << json_escape(op.id) << "\",\"kind\":\"" << json_escape(op.kind)
+           << "\",\"wall_id\":\"" << json_escape(op.wall_id) << "\"}";
+    }
+    ss << "]}";
+    return ss.str();
+}
+
+std::string SicsWorldModel::find_available_space_json(const std::string& room_id, float width, float depth, float height) const {
+    const SicsRoom* rm = find_room(room_id);
+    if (!rm) {
+        return "{\"ok\":false,\"error\":\"ROOM_NOT_FOUND:" + json_escape(room_id) + "\",\"candidates\":[]}";
+    }
+    const auto& b = rm->bounds;
+    struct Cand { float x, y, z, wall_d; };
+    std::vector<Cand> cands;
+    const float pad = 0.24f;
+    for (float x = b.min_x + pad + width * 0.5f; x <= b.max_x - pad - width * 0.5f + 0.001f; x += 0.45f) {
+        for (float z = b.min_z + pad + depth * 0.5f; z <= b.max_z - pad - depth * 0.5f + 0.001f; z += 0.45f) {
+            AABB box{x - width * 0.5f, b.min_y, z - depth * 0.5f,
+                     x + width * 0.5f, b.min_y + height, z + depth * 0.5f};
+            bool blocked = false;
+            for (const auto& w : walls_) {
+                if (w.floor_index == rm->floor_index && aabb_overlap_3d(box, wall_to_aabb(w), 0.04f)) {
+                    blocked = true; break;
+                }
+            }
+            if (blocked) continue;
+            for (const auto& o : objects_) {
+                if (!o.wall_mounted && o.type != "carpet" && o.floor_index == rm->floor_index &&
+                    aabb_overlap_3d(box, o.physical_bounds, 0.08f)) {
+                    blocked = true; break;
+                }
+            }
+            if (blocked) continue;
+            for (const auto& op : openings_) {
+                if ((op.kind != "door" && op.kind != "garage_door") || op.floor_index != rm->floor_index) continue;
+                const SicsWall* w = find_wall(op.wall_id);
+                if (!w) continue;
+                const bool along_x = std::fabs(w->x2 - w->x1) >= std::fabs(w->z2 - w->z1);
+                const float cl = op.swing_clearance;
+                const float hw = op.width * 0.48f;
+                AABB sw = along_x
+                    ? AABB{op.center_x - hw, op.center_y, op.center_z - cl, op.center_x + hw, op.center_y + 2.0f, op.center_z + cl}
+                    : AABB{op.center_x - cl, op.center_y, op.center_z - hw, op.center_x + cl, op.center_y + 2.0f, op.center_z + hw};
+                if (aabb_overlap_3d(box, sw, 0.04f)) { blocked = true; break; }
+            }
+            if (blocked) continue;
+            const float wd = std::min({x - b.min_x - width * 0.5f, b.max_x - x - width * 0.5f,
+                                       z - b.min_z - depth * 0.5f, b.max_z - z - depth * 0.5f});
+            cands.push_back({x, b.min_y, z, wd});
+        }
+    }
+    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.wall_d < b.wall_d; });
+    std::ostringstream ss;
+    ss << "{\"ok\":" << (cands.empty() ? "false" : "true")
+       << ",\"room_id\":\"" << json_escape(room_id) << "\""
+       << ",\"found_count\":" << cands.size() << ",\"candidates\":[";
+    const size_t lim = std::min<size_t>(5, cands.size());
+    for (size_t i = 0; i < lim; ++i) {
+        if (i > 0) ss << ",";
+        ss << "{\"pos\":[" << cands[i].x << "," << cands[i].y << "," << cands[i].z
+           << "],\"wall_dist\":" << cands[i].wall_d << "}";
+    }
+    ss << "]}";
+    return ss.str();
 }
 
 std::string ValidationReport::to_json() const {
@@ -502,8 +710,9 @@ std::string SicsWorldModel::summary_json() const {
     std::ostringstream ss;
     ss << "{"
        << "\"system\":\"SICS (Spatial Intelligence & Construction System)\","
-       << "\"version\":\"1.0\","
+       << "\"version\":\"2.0\","
        << "\"validation\":" << rep.to_json() << ","
+       << "\"transitions_count\":" << transitions_.size() << ","
        << "\"relations\":[";
     for (size_t i = 0; i < relations_.size(); ++i) {
         if (i > 0) ss << ",";

@@ -1408,28 +1408,74 @@ void EngineServer::handle_client(int client_fd) {
         }
     }
 
-    // SICS — Spatial Intelligence & Construction System API (/api/sics/*)
+    // SICS v2.0 — Spatial Intelligence & Construction System API (/api/sics/*)
+    auto extract_json_f = [&](const std::string& src, const std::string& key, float def_v) -> float {
+        const std::string pat = "\"" + key + "\"";
+        size_t pos = src.find(pat);
+        if (pos == std::string::npos) return def_v;
+        pos = src.find(':', pos + pat.size());
+        if (pos == std::string::npos) return def_v;
+        try { return std::stof(src.substr(pos + 1)); } catch (...) { return def_v; }
+    };
+    auto extract_json_s = [&](const std::string& src, const std::string& key, const std::string& def_v) -> std::string {
+        const std::string pat = "\"" + key + "\"";
+        size_t pos = src.find(pat);
+        if (pos == std::string::npos) return def_v;
+        pos = src.find(':', pos + pat.size());
+        if (pos == std::string::npos) return def_v;
+        size_t q1 = src.find('"', pos + 1);
+        if (q1 == std::string::npos) return def_v;
+        size_t q2 = src.find('"', q1 + 1);
+        if (q2 == std::string::npos) return def_v;
+        return src.substr(q1 + 1, q2 - q1 - 1);
+    };
+    static std::mutex sics_mtx;
+    static sics::SicsWorldModel sics_session_model;
+    static bool sics_session_ready = false;
+    auto ensure_sics_locked = [&]() {
+        if (!sics_session_ready) {
+            sics_session_model.populate_cuanda_modern_house();
+            sics_session_ready = true;
+        }
+    };
+
     if (method == "GET" && path == "/api/sics/report") {
-        sics::SicsWorldModel model;
-        model.populate_cuanda_modern_house();
-        send_text(client_fd, 200, "OK", "application/json", model.summary_json(), config_.cors_origin);
+        std::lock_guard<std::mutex> lk(sics_mtx);
+        ensure_sics_locked();
+        send_text(client_fd, 200, "OK", "application/json", sics_session_model.summary_json(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/sics/inspect_space") {
+        std::string room_id = "F0_Living";
+        const size_t rpos = query.find("room=");
+        if (rpos != std::string::npos) {
+            size_t rend = query.find('&', rpos + 5);
+            room_id = query.substr(rpos + 5, rend == std::string::npos ? std::string::npos : rend - (rpos + 5));
+        }
+        std::lock_guard<std::mutex> lk(sics_mtx);
+        ensure_sics_locked();
+        send_text(client_fd, 200, "OK", "application/json", sics_session_model.inspect_space_json(room_id), config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/sics/find_space") {
+        const std::string room_id = extract_json_s(body, "room_id", "F0_Living");
+        const float w = extract_json_f(body, "width", 1.0f);
+        const float d = extract_json_f(body, "depth", 1.0f);
+        const float h = extract_json_f(body, "height", 0.85f);
+        std::lock_guard<std::mutex> lk(sics_mtx);
+        ensure_sics_locked();
+        send_text(client_fd, 200, "OK", "application/json", sics_session_model.find_available_space_json(room_id, w, d, h), config_.cors_origin);
         return;
     }
 
     if (method == "POST" && path == "/api/sics/plan_staircase") {
-        auto extract_f = [&](const std::string& key, float def_v) -> float {
-            const std::string pat = "\"" + key + "\"";
-            size_t pos = body.find(pat);
-            if (pos == std::string::npos) return def_v;
-            pos = body.find(':', pos + pat.size());
-            if (pos == std::string::npos) return def_v;
-            try { return std::stof(body.substr(pos + 1)); } catch (...) { return def_v; }
-        };
         sics::StairPlanRequest req;
-        req.y_bottom = extract_f("y_bottom", 0.20f);
-        req.y_top = extract_f("y_top", 3.40f);
-        req.avail_length = extract_f("avail_length", 5.00f);
-        req.avail_width = extract_f("avail_width", 1.80f);
+        req.y_bottom = extract_json_f(body, "y_bottom", 0.20f);
+        req.y_top = extract_json_f(body, "y_top", 3.40f);
+        req.avail_length = extract_json_f(body, "avail_length", 5.00f);
+        req.avail_width = extract_json_f(body, "avail_width", 1.80f);
         const auto plan = sics::SicsWorldModel::plan_staircase(req);
         std::ostringstream out;
         out << "{\"feasible\":" << (plan.feasible ? "true" : "false")
@@ -1442,6 +1488,67 @@ void EngineServer::handle_client(int client_fd) {
             << ",\"required_opening_width\":" << plan.required_opening_width
             << ",\"reason\":\"" << plan.reason << "\"}";
         send_text(client_fd, 200, "OK", "application/json", out.str(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/sics/tool") {
+        const std::string op = extract_json_s(body, "tool", "");
+        std::lock_guard<std::mutex> lk(sics_mtx);
+        ensure_sics_locked();
+        if (op == "inspect_space") {
+            const std::string room_id = extract_json_s(body, "room_id", "F0_Living");
+            send_text(client_fd, 200, "OK", "application/json", sics_session_model.inspect_space_json(room_id), config_.cors_origin);
+            return;
+        }
+        if (op == "find_available_space") {
+            const std::string room_id = extract_json_s(body, "room_id", "F0_Living");
+            const float w = extract_json_f(body, "width", 1.0f);
+            const float d = extract_json_f(body, "depth", 1.0f);
+            send_text(client_fd, 200, "OK", "application/json", sics_session_model.find_available_space_json(room_id, w, d, 0.85f), config_.cors_origin);
+            return;
+        }
+        if (op == "place_object") {
+            const std::string id = extract_json_s(body, "id", "AI_Prop");
+            const std::string type = extract_json_s(body, "type", "chair");
+            const std::string room_id = extract_json_s(body, "room_id", "F0_Living");
+            const int fl = static_cast<int>(extract_json_f(body, "floor_index", 0.0f));
+            const float x = extract_json_f(body, "x", -53.5f);
+            const float y = extract_json_f(body, "y", fl == 0 ? 0.20f : 3.40f);
+            const float z = extract_json_f(body, "z", 2.0f);
+            const float w = extract_json_f(body, "width", 0.6f);
+            const float h = extract_json_f(body, "height", 0.8f);
+            const float d = extract_json_f(body, "depth", 0.6f);
+            sics_session_model.add_object({id, type, room_id, "", fl,
+                {x - w * 0.5f, y, z - d * 0.5f, x + w * 0.5f, y + h, z + d * 0.5f},
+                {}, false, false, true, 0.0f});
+            const auto rep = sics_session_model.validate();
+            if (rep.status != sics::ValidationStatus::Pass) {
+                sics_session_model.undo_last_object();
+                send_text(client_fd, 200, "OK", "application/json",
+                          "{\"ok\":false,\"status\":\"REJECTED\",\"rolled_back\":true,\"validation\":" + rep.to_json() + "}",
+                          config_.cors_origin);
+                return;
+            }
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"status\":\"APPLIED\",\"id\":\"" + id + "\",\"validation\":" + rep.to_json() + "}",
+                      config_.cors_origin);
+            return;
+        }
+        if (op == "undo_transaction") {
+            const bool undone = sics_session_model.undo_last_object();
+            send_text(client_fd, 200, "OK", "application/json",
+                      std::string("{\"ok\":") + (undone ? "true" : "false") + ",\"tool\":\"undo_transaction\"}",
+                      config_.cors_origin);
+            return;
+        }
+        if (op == "reset") {
+            sics_session_model.populate_cuanda_modern_house();
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"status\":\"RESET\",\"validation\":" + sics_session_model.validate().to_json() + "}",
+                      config_.cors_origin);
+            return;
+        }
+        send_text(client_fd, 200, "OK", "application/json", sics_session_model.summary_json(), config_.cors_origin);
         return;
     }
 

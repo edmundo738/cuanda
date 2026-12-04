@@ -759,6 +759,43 @@ int main() {
         const auto bad_rep = broken.validate();
         check(bad_rep.status == sics::ValidationStatus::Fail && bad_rep.hard_violations >= 2 && bad_rep.functional_violations >= 1,
               "SICS: Validador Independente detecta quadro flutuando, quadro invertido e bancada bloqueando porta");
+
+        // SICS v2.0: Multi-topology staircase adaptation (L-shaped & U-shaped) + AI spatial tools + undo
+        const auto plan_l = sics::SicsWorldModel::plan_staircase({0.20f, 3.40f, 4.00f, 3.50f, 0.20f, 0.28f, 2.05f});
+        check(plan_l.feasible && plan_l.layout == "L-shaped",
+              "SICS v2.0: Adapta automaticamente para escada em L quando escada reta não cabe");
+
+        const auto plan_u = sics::SicsWorldModel::plan_staircase({0.20f, 3.40f, 3.60f, 2.40f, 0.20f, 0.28f, 2.05f});
+        check(plan_u.feasible && plan_u.layout == "U-shaped",
+              "SICS v2.0: Adapta automaticamente para escada em U em vão compacto");
+
+        const std::string insp = house.inspect_space_json("F0_Living");
+        const std::string spc  = house.find_available_space_json("F0_Living", 0.8f, 0.8f, 0.8f);
+        check(insp.find("\"ok\":true") != std::string::npos && spc.find("\"ok\":true") != std::string::npos,
+              "SICS v2.0: Ferramentas espaciais C++20 inspect_space & find_available_space retornam espaços livres válidos");
+
+        // Wall-mount over opening + transition jump too high + undo transaction
+        sics::SicsWorldModel tx_test;
+        tx_test.populate_cuanda_modern_house();
+        tx_test.add_object({"Bad_Paint_On_Window", "painting", "F0_Kitchen", "GF_Ext_South_Kitch", 0,
+                            {-63.6f, 1.4f, 3.82f, -62.4f, 2.2f, 3.90f}, {}, false, true, true, 0.0f});
+        const auto rep_over = tx_test.validate();
+        bool caught_win_overlap = false;
+        for (const auto& v : rep_over.violations) {
+            if (v.code == "WALL_MOUNT_OVERLAPS_OPENING") caught_win_overlap = true;
+        }
+        const bool undone = tx_test.undo_last_object();
+        const auto rep_clean = tx_test.validate();
+        check(caught_win_overlap && undone && rep_clean.status == sics::ValidationStatus::Pass,
+              "SICS v2.0: Deteta quadro sobrepondo janela e undo_last_object restaura estado PASS limpo");
+
+        tx_test.add_transition({"Bad_Jump_Step", "ZoneA", "ZoneB", 0.0f, 0.72f, 1.2f, false});
+        const auto rep_tr = tx_test.validate();
+        bool caught_tr = false;
+        for (const auto& v : rep_tr.violations) {
+            if (v.code == "TRANSITION_STEP_TOO_HIGH") caught_tr = true;
+        }
+        check(caught_tr, "SICS v2.0: Auditoria de transições deteta desnível não natural (>0.24m)");
     }
 
     std::cout << "\nResumo: " << g_pass << " PASSOU | " << g_fail << " FALHOU\n";

@@ -428,6 +428,8 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   const signs = [];
 
   const addBox = (name, tag, pbrMat, pos, size, color = [1, 1, 1], opts = {}) => {
+    const isGlassMat = (pbrMat === 'pbr_glass' && opts.isGlass !== false);
+    const isWaterMat = (pbrMat === 'pbr_water' || tag === 'water');
     const e = {
       id: nextId++,
       entity_id: name.toLowerCase().replace(/[^a-z0-9]+/g, '_') + '_' + (nextId - startId),
@@ -449,6 +451,11 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
       state_open: Boolean(opts.state_open),
       garageDoor: Boolean(opts.garageDoor),
       closedY: pos[1],
+      isGlass: Boolean(opts.isGlass ?? (isGlassMat || isWaterMat)),
+      glassMode: opts.glassMode ?? (isWaterMat ? 2 : (isGlassMat ? 1 : 0)),
+      alpha: opts.alpha ?? (isWaterMat ? 0.62 : (isGlassMat ? 0.30 : 1.0)),
+      emissive: opts.emissive ?? 0.0,
+      applianceKind: opts.applianceKind || '',
       houseZone: true,
     };
     entities.push(e);
@@ -475,9 +482,10 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     return e;
   };
 
-  // Interactive Furniture helpers (kind=6 Chair/Sofa [E] Sit, kind=7 Bed [E] Lie, kind=2 Door [E] Open!)
-  const addDoor = (name, pos, size, rotY = 0, label = '[E] Abrir / Fechar Porta', isGarage = false) => {
-    return addBox(name, isGarage ? 'garage_door' : 'door', isGarage ? 'pbr_metal' : 'pbr_doorwood', pos, size,
+  // Interactive Furniture & Architectural Door helpers (kind=6 Chair/Sofa, kind=7 Bed, kind=2 Door w/ SICS hinge + handle!)
+  const doorRegistry = [];
+  const addDoor = (name, pos, size, rotY = 0, label = '[E] Abrir / Fechar Porta', isGarage = false, opts = {}) => {
+    const d = addBox(name, isGarage ? 'garage_door' : 'door', isGarage ? 'pbr_metal' : 'pbr_doorwood', pos, size,
       isGarage ? [0.78, 0.80, 0.84] : [0.95, 0.88, 0.80], {
         kind: 2,
         interactable: true,
@@ -485,7 +493,16 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
         interact_label: label,
         rotation_y: rotY,
         garageDoor: isGarage,
+        isGlass: false,
       });
+    d.hasHandle = !isGarage;
+    d.hasGlassPanel = Boolean(opts.hasGlassPanel);
+    d.hingeSide = opts.hingeSide ?? -1;
+    d.swingSign = opts.swingSign ?? 1;
+    d.preferredRoom = opts.preferredRoom || '';
+    d.wallId = opts.wallId || '';
+    doorRegistry.push(d);
+    return d;
   };
 
   const addSeat = (name, pos, size, pbrMat, color, rotY = 0, label = '[E] Sentar', seatStyle = 'chair') => {
@@ -592,22 +609,26 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
 
   // Paved Asphalt Driveway from West Bridge directly to Garage! (z=-7.2, x=-52..-34)
   addBox('House_Driveway', 'road', 'pbr_asphalt', [-43.0, 0.01, -7.2], [18.4, 0.05, 5.2], [0.95, 0.95, 0.98], { solid: false, uvScale: [0.35, 0.35] });
-  // Stone Paver Footpath branching from Driveway to Main Entrance Porch (z=-3.0)!
-  addBox('House_FrontPath_Main', 'sidewalk', 'pbr_pavers', [-47.8, 0.015, -3.0], [8.6, 0.05, 2.4], [0.98, 0.96, 0.92], { solid: false });
-  addBox('House_FrontPath_Link', 'sidewalk', 'pbr_pavers', [-44.2, 0.015, -5.0], [2.2, 0.05, 3.0], [0.98, 0.96, 0.92], { solid: false });
+  // Stone Paver Footpath aligned EXACTLY to Main Entrance Porch axis (z=-2.2) with smooth branch from Driveway!
+  addBox('House_FrontPath_Main', 'sidewalk', 'pbr_pavers', [-47.4, 0.015, -2.2], [9.4, 0.05, 2.4], [0.98, 0.96, 0.92], { solid: false });
+  addBox('House_FrontPath_Link', 'sidewalk', 'pbr_pavers', [-43.8, 0.015, -4.6], [2.4, 0.05, 3.6], [0.98, 0.96, 0.92], { solid: false });
   // Back Garden Stone Patio (behind Living & Kitchen on West/South side!)
-  addBox('House_BackPatio', 'sidewalk', 'pbr_pavers', [-68.2, 0.015, 0.5], [4.4, 0.06, 7.6], [0.96, 0.94, 0.90], { solid: false });
+  addBox('House_BackPatio', 'sidewalk', 'pbr_pavers', [-68.4, 0.015, 0.8], [4.6, 0.06, 7.8], [0.96, 0.94, 0.90], { solid: false });
 
   // Low decorative stone perimeter walls connected flush to WestBridge_Wing_WN/WS at x=-35.2 (same 1.12m height!)
   addBox('Garden_LowWall_N', 'wall', 'pbr_stone', [-35.2, 0.0, -15.4], [0.42, 1.12, 11.6], [0.92, 0.90, 0.86]);
   addBox('Garden_LowWall_S', 'wall', 'pbr_stone', [-35.2, 0.0, 6.2],   [0.42, 1.12, 22.0], [0.92, 0.90, 0.86]);
-  // Mailbox + Properly Modeled Multi-Part Garden Bench + Front Yard Lamp Posts!
+  // Mailbox + Properly Modeled Multi-Part Garden Bench + Interactive Front Yard Lamp Posts!
   addBox('Garden_Mailbox_Post', 'decor', 'pbr_metal', [-36.8, 0.0, -3.6], [0.14, 1.08, 0.14], [0.65, 0.68, 0.72]);
   addBox('Garden_Mailbox_Box',  'decor', 'pbr_metal', [-36.8, 1.08, -3.6], [0.42, 0.26, 0.24], [0.88, 0.36, 0.30]);
   addSeat('Garden_Bench', [-44.5, 0.0, 3.6], [1.85, 0.42, 0.58], 'pbr_cedar', [0.96, 0.86, 0.74], 0, '[E] Sentar no Banco do Jardim', 'bench');
-  for (const [lx, lz] of [[-42.0, -3.6], [-48.5, 1.8], [-68.0, -8.0]]) {
+  for (const [lx, lz] of [[-41.8, -0.6], [-48.5, 1.8], [-68.0, -8.0]]) {
     addBox(`GardenLamp_Pole_${lx}`, 'decor', 'pbr_metal', [lx, 0.0, lz], [0.14, 2.35, 0.14], [0.68, 0.72, 0.76]);
-    addBox(`GardenLamp_Head_${lx}`, 'decor', 'pbr_glass', [lx, 2.35, lz], [0.34, 0.32, 0.34], [1.0, 0.94, 0.72], { solid: false });
+    addBox(`GardenLamp_Head_${lx}`, 'appliance', 'pbr_glass', [lx, 2.35, lz], [0.34, 0.32, 0.34], [1.0, 0.94, 0.72], {
+      kind: 12, solid: false, interactable: true, interact_type: 'toggle_appliance',
+      interact_label: '[E] Acender / Apagar Candeeiro do Jardim', applianceKind: 'lamp',
+      state_open: true, emissive: 0.75, isGlass: false,
+    });
   }
 
   // =========================================================================
@@ -636,10 +657,25 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   sics.registerRoom('F1_Bed2',    'Quarto 2 / Estúdio',       1, { minX: -66, maxX: -62, minY: y2, maxY: yRoof, minZ: -10, maxZ: -4 });
 
   addBox('House_Foundation', 'structure', 'pbr_stone', [(xMin + xMax) * 0.5, 0.0, (zMin + zMax) * 0.5], [14.4, baseY, 14.4], [0.88, 0.88, 0.86]);
-  // Porch entry step aligned with Main Front Door (z = -2.2)!
+  // Smooth two-step Front Porch Entry aligned EXACTLY with Main Front Door (z = -2.2): Yard 0.015 -> Step 0.10 -> Pad 0.18 -> Hall 0.20!
+  addBox('House_Porch_Step', 'stairs', 'pbr_pavers', [xMax + 2.15, 0.0, -2.2], [0.65, 0.10, 2.6], [0.96, 0.94, 0.90]);
   addBox('House_Porch_Pad',  'stairs', 'pbr_pavers', [xMax + 0.95, 0.0, -2.2], [1.9, 0.18, 2.8], [0.98, 0.96, 0.92]);
+  // Smooth Back Patio Transition Step aligned with House_Back_Patio_Door (z = +2.0): Hall 0.20 -> Step 0.10 -> Patio 0.015!
+  addBox('House_BackPatio_Step', 'stairs', 'pbr_pavers', [xMin - 0.55, 0.0, 2.0], [0.75, 0.10, 1.9], [0.96, 0.94, 0.90]);
   // Garage entry ramp lip (smooth 0.20m curb ramp for car & player!)
   addRamp('Garage_Entry_Ramp', 'pbr_concrete', [xMax + 0.65, 0.0, -7.0], [1.3, baseY, 4.2], 3, [0.90, 0.90, 0.92]);
+
+  // Register ALL World & Architectural Transitions in SICS for smooth-step & width verification!
+  sics.registerTransition({ id: 'Tr_Arena_WestBridge',  fromZone: 'Test_Grounds', toZone: 'West_Bridge', fromY: 0.00,  toY: 0.45,  clearWidth: 4.80, isRamp: true });
+  sics.registerTransition({ id: 'Tr_WestBridge_Yard',   fromZone: 'West_Bridge',  toZone: 'House_Yard',  fromY: 0.45,  toY: 0.00,  clearWidth: 4.80, isRamp: true });
+  sics.registerTransition({ id: 'Tr_Yard_PorchStep',    fromZone: 'House_Yard',   toZone: 'Porch_Step',  fromY: 0.015, toY: 0.10,  clearWidth: 2.40, isRamp: false });
+  sics.registerTransition({ id: 'Tr_PorchStep_Porch',   fromZone: 'Porch_Step',   toZone: 'Porch_Pad',   fromY: 0.10,  toY: 0.18,  clearWidth: 2.40, isRamp: false });
+  sics.registerTransition({ id: 'Tr_Porch_MainHall',    fromZone: 'Porch_Pad',    toZone: 'F0_Hall',     fromY: 0.18,  toY: 0.20,  clearWidth: 1.30, isRamp: false });
+  sics.registerTransition({ id: 'Tr_Driveway_Garage',   fromZone: 'House_Yard',   toZone: 'F0_Garage',   fromY: 0.01,  toY: 0.20,  clearWidth: 3.80, isRamp: true });
+  sics.registerTransition({ id: 'Tr_Kitchen_BackStep',  fromZone: 'F0_Kitchen',   toZone: 'Back_Step',   fromY: 0.20,  toY: 0.10,  clearWidth: 1.50, isRamp: false });
+  sics.registerTransition({ id: 'Tr_BackStep_Patio',    fromZone: 'Back_Step',    toZone: 'Back_Patio',  fromY: 0.10,  toY: 0.015, clearWidth: 1.50, isRamp: false });
+  sics.registerTransition({ id: 'Tr_Stair_StepRiser',   fromZone: 'F0_Hall',      toZone: 'F1_Hall',     fromY: 0.00,  toY: 0.20,  clearWidth: 1.80, isRamp: false });
+  sics.registerTransition({ id: 'Tr_UpperHall_Balcony', fromZone: 'F1_Hall',      toZone: 'F1_Balcony',  fromY: 3.40,  toY: 3.40,  clearWidth: 1.35, isRamp: false });
 
   // Floor finish overlays per room (visual PBR differentiation, thin non-blocking overlays at y1+0.005)
   addBox('Floor_Garage',  'floor', 'pbr_concrete', [x0 + 11.0, y1, z0 + 3.0],  [5.8, 0.018, 5.8], [0.82, 0.84, 0.86], { solid: false });
@@ -705,14 +741,47 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     if (opening.type === 'window' || opening.type === 'panorama') {
       const gw = oEnd - oStart;
       const gh = topY - sillY;
-      addBox(`${name}_Glass`, 'window', 'pbr_glass', [ox, yBase + sillY, oz],
-        alongX ? [gw, gh, 0.08] : [0.08, gh, gw], [0.85, 0.95, 1.0], { solid: true });
-      addBox(`${name}_FrameB`, 'decor', 'pbr_metal', [ox, yBase + sillY, oz],
-        alongX ? [gw + 0.06, 0.08, wallT + 0.04] : [wallT + 0.04, 0.08, gw + 0.06], [0.35, 0.38, 0.42], { solid: false });
-      addBox(`${name}_FrameT`, 'decor', 'pbr_metal', [ox, yBase + topY - 0.08, oz],
-        alongX ? [gw + 0.06, 0.08, wallT + 0.04] : [wallT + 0.04, 0.08, gw + 0.06], [0.35, 0.38, 0.42], { solid: false });
-      addBox(`${name}_Mullion`, 'decor', 'pbr_metal', [ox, yBase + sillY, oz],
-        alongX ? [0.07, gh, wallT + 0.03] : [wallT + 0.03, gh, 0.07], [0.35, 0.38, 0.42], { solid: false });
+      // Interactive Architectural Window (kind=11): transparent blue reflective Fresnel glass + sliding sash [E]!
+      const win = addBox(`${name}_Window`, 'window', 'pbr_glass', [ox, yBase + sillY, oz],
+        alongX ? [gw, gh, 0.10] : [0.10, gh, gw], [0.82, 0.94, 1.0], {
+          kind: 11,
+          solid: true,
+          interactable: true,
+          interact_type: 'window',
+          interact_label: opening.type === 'panorama' ? '[E] Abrir / Fechar Janela Panorâmica' : '[E] Abrir / Fechar Janela',
+          isGlass: true,
+          glassMode: 1,
+          alpha: 0.28,
+        });
+      win.alongX = alongX;
+      win.windowStyle = opening.type;
+      win.slideFrac = 0;
+      win.wallT = wallT;
+      // Outer architectural dark-metal sill & header trim (flush with wall thickness)
+      addBox(`${name}_FrameB`, 'decor', 'pbr_metal', [ox, yBase + sillY - 0.02, oz],
+        alongX ? [gw + 0.10, 0.07, wallT + 0.06] : [wallT + 0.06, 0.07, gw + 0.10], [0.30, 0.34, 0.38], { solid: false });
+      addBox(`${name}_FrameT`, 'decor', 'pbr_metal', [ox, yBase + topY - 0.05, oz],
+        alongX ? [gw + 0.10, 0.07, wallT + 0.05] : [wallT + 0.05, 0.07, gw + 0.10], [0.30, 0.34, 0.38], { solid: false });
+    } else if (opening.type === 'door') {
+      // Architectural Door Jambs (Left & Right), Header Trim & Floor Transition Threshold!
+      const dw = oEnd - oStart;
+      const dh = topY - sillY;
+      const jambT = 0.055;
+      const jCol = [0.36, 0.28, 0.22];
+      const pL = oStart + jambT * 0.5;
+      const pR = oEnd - jambT * 0.5;
+      const jLx = alongX ? (Math.min(x1, x2) + pL) : cx;
+      const jLz = alongX ? cz : (Math.min(z1, z2) + pL);
+      const jRx = alongX ? (Math.min(x1, x2) + pR) : cx;
+      const jRz = alongX ? cz : (Math.min(z1, z2) + pR);
+      addBox(`${name}_JambL`, 'decor', 'pbr_doorwood', [jLx, yBase, jLz],
+        alongX ? [jambT, dh, wallT + 0.03] : [wallT + 0.03, dh, jambT], jCol, { solid: false });
+      addBox(`${name}_JambR`, 'decor', 'pbr_doorwood', [jRx, yBase, jRz],
+        alongX ? [jambT, dh, wallT + 0.03] : [wallT + 0.03, dh, jambT], jCol, { solid: false });
+      addBox(`${name}_HeaderTrim`, 'decor', 'pbr_doorwood', [ox, yBase + dh - jambT, oz],
+        alongX ? [dw + 0.06, jambT, wallT + 0.03] : [wallT + 0.03, jambT, dw + 0.06], jCol, { solid: false });
+      addBox(`${name}_Threshold`, 'decor', 'pbr_stone', [ox, yBase, oz],
+        alongX ? [dw, 0.018, wallT + 0.06] : [wallT + 0.06, 0.018, dw], [0.76, 0.74, 0.70], { solid: false });
     }
   };
 
@@ -744,11 +813,13 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   // East Facade (Front, x = xMax = -52.0): Garage door (z=-10..-4), Main Door (z=-4..0 at z=-2.2), Living Panorama (z=0..+4)
   addWallSegment('GF_Ext_East_Garage', 'pbr_concrete', xMax, zMin,     xMax, zMin + 6, y1, floorH, gfCol,
     { id: 'Garage_Sectional_Door', type: 'garage', offset: 3.0, width: 3.8, sillY: 0, topY: 2.50, roomA: 'Exterior', roomB: 'F0_Garage' });
-  addDoor('Garage_Sectional_Door', [xMax, y1, zMin + 3.0], [0.16, 2.48, 3.74], 0, '[E] Abrir / Fechar Portão da Garagem', true);
+  addDoor('Garage_Sectional_Door', [xMax, y1, zMin + 3.0], [0.16, 2.48, 3.74], 0, '[E] Abrir / Fechar Portão da Garagem', true,
+    { wallId: 'GF_Ext_East_Garage', preferredRoom: 'F0_Garage' });
 
   addWallSegment('GF_Ext_East_Hall', 'pbr_concrete', xMax, zMin + 6, xMax, zMin + 10, y1, floorH, gfCol,
     { id: 'House_Main_Front_Door', type: 'door', offset: 1.8, width: 1.30, sillY: 0, topY: 2.28, roomA: 'Exterior', roomB: 'F0_Hall' });
-  addDoor('House_Main_Front_Door', [xMax, y1, zMin + 7.8], [0.12, 2.24, 1.24], 0, '[E] Abrir / Fechar Porta Principal');
+  addDoor('House_Main_Front_Door', [xMax, y1, zMin + 7.8], [0.10, 2.22, 1.18], 0, '[E] Abrir / Fechar Porta Principal', false,
+    { wallId: 'GF_Ext_East_Hall', preferredRoom: 'F0_Hall', hasGlassPanel: true });
 
   addWallSegment('GF_Ext_East_Living', 'pbr_concrete', xMax, zMin + 10, xMax, zMax, y1, floorH, gfCol,
     { type: 'panorama', offset: 2.0, width: 3.1, sillY: 0.42, topY: 2.75 });
@@ -766,7 +837,8 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     { type: 'window', offset: 2.0, width: 1.1, sillY: 1.45, topY: 2.35 });
   addWallSegment('GF_Ext_West_Patio', 'pbr_concrete', xMin, zMin + 10, xMin, zMax,     y1, floorH, gfCol,
     { id: 'House_Back_Patio_Door', type: 'door', offset: 2.0, width: 1.50, sillY: 0, topY: 2.30, roomA: 'Exterior', roomB: 'F0_Kitchen' });
-  addDoor('House_Back_Patio_Door', [xMin, y1, zMin + 12.0], [0.12, 2.26, 1.44], 0, '[E] Abrir / Fechar Porta do Pátio');
+  addDoor('House_Back_Patio_Door', [xMin, y1, zMin + 12.0], [0.10, 2.24, 1.38], 0, '[E] Abrir / Fechar Porta do Pátio', false,
+    { wallId: 'GF_Ext_West_Patio', preferredRoom: 'F0_Kitchen', hasGlassPanel: true });
 
   // North Facade (z = zMin = -10.0): Guest + Bright Stairwell Window + Garage Wall
   addWallSegment('GF_Ext_North_Guest',  'pbr_concrete', xMin,     zMin, xMin + 8, zMin, y1, floorH, gfCol,
@@ -778,18 +850,21 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   // Garage South Wall (door into Hall at x=-56.4, leaving East section x=-55..-52.3 solid for Living_Painting!)
   addWallSegment('GF_Int_Garage_S', 'pbr_plaster', xMin + 8, zMin + 6, xMax, zMin + 6, y1, floorH, intCol,
     { id: 'Door_Garage_To_Hall', type: 'door', offset: 1.6, width: 1.25, sillY: 0, topY: 2.25, roomA: 'F0_Garage', roomB: 'F0_Hall' });
-  addDoor('Door_Garage_To_Hall', [xMin + 9.6, y1, zMin + 6.0], [1.18, 2.22, 0.12], 0, '[E] Porta Interna da Garagem');
+  addDoor('Door_Garage_To_Hall', [xMin + 9.6, y1, zMin + 6.0], [1.14, 2.20, 0.10], 0, '[E] Porta Interna da Garagem', false,
+    { wallId: 'GF_Int_Garage_S', preferredRoom: 'F0_Hall' });
   // Garage West Wall (solid architectural spine supporting the straight staircase!)
   addWallSegment('GF_Int_Garage_W', 'pbr_plaster', xMin + 8, zMin, xMin + 8, zMin + 6, y1, floorH, intCol, null);
-  // Guest Bedroom East & South Walls (door at z=-5.5 opens into wide 2.0m corridor west of stairs!)
+  // Guest Bedroom East & South Walls (door at z=-5.5 opens into Guest Bedroom — SICS verifies clearance!)
   addWallSegment('GF_Int_Guest_E', 'pbr_plaster', xMin + 4, zMin, xMin + 4, zMin + 6, y1, floorH, intCol,
     { id: 'Door_Guest_Bedroom', type: 'door', offset: 4.5, width: 1.20, sillY: 0, topY: 2.24, roomA: 'F0_Hall', roomB: 'F0_Guest' });
-  addDoor('Door_Guest_Bedroom', [xMin + 4.0, y1, zMin + 4.5], [0.12, 2.20, 1.14], 0, '[E] Porta do Quarto de Hóspedes');
+  addDoor('Door_Guest_Bedroom', [xMin + 4.0, y1, zMin + 4.5], [0.10, 2.18, 1.08], 0, '[E] Porta do Quarto de Hóspedes', false,
+    { wallId: 'GF_Int_Guest_E', preferredRoom: 'F0_Guest' });
   addWallSegment('GF_Int_Guest_S', 'pbr_plaster', xMin, zMin + 6, xMin + 4, zMin + 6, y1, floorH, intCol, null);
   // Ground Bathroom East & South Walls (clean doorway at z=-2.0!)
   addWallSegment('GF_Int_Bath1_E', 'pbr_plaster', xMin + 4, zMin + 6, xMin + 4, zMin + 10, y1, floorH, intCol,
     { id: 'Door_Ground_Bath', type: 'door', offset: 2.0, width: 1.12, sillY: 0, topY: 2.22, roomA: 'F0_Hall', roomB: 'F0_Bath1' });
-  addDoor('Door_Ground_Bath', [xMin + 4.0, y1, zMin + 8.0], [0.12, 2.18, 1.06], 0, '[E] Porta da Casa de Banho');
+  addDoor('Door_Ground_Bath', [xMin + 4.0, y1, zMin + 8.0], [0.10, 2.16, 1.00], 0, '[E] Porta da Casa de Banho', false,
+    { wallId: 'GF_Int_Bath1_E', preferredRoom: 'F0_Bath1' });
   addWallSegment('GF_Int_Bath1_S', 'pbr_plaster', xMin, zMin + 10, xMin + 4, zMin + 10, y1, floorH, intCol, null);
 
   // --- 4. SICS-PLANNED ARCHITECTURAL STRAIGHT STAIRCASE (Floor 0 y=0.20m -> Floor 1 y=3.40m!) ---
@@ -811,12 +886,19 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     // Solid architectural oak step block from floor to topY (zero gaps underneath!)
     addBox(`House_Stair_Step_${s + 1}`, 'stairs', 'pbr_parquet', [stairX, y1, sz], [stairW, topY - y1, stepRun + 0.03], [0.96, 0.88, 0.76]);
   }
-  // Sleek dark-metal balusters along the open West side of the staircase (x = -60.05)
-  for (let p = 0; p <= 4; p++) {
-    const frac = p / 4;
+  // Sleek dark-metal balusters + continuous stepped handrail along the open West side of the staircase (x = -60.05)!
+  for (let p = 0; p <= 8; p++) {
+    const frac = p / 8;
     const pz = stairStartZ - frac * (numSteps * stepRun);
     const py = y1 + frac * floorH;
-    addBox(`Stair_Baluster_${p}`, 'decor', 'pbr_metal', [stairX - stairW * 0.5 - 0.04, py, pz], [0.06, 0.96, 0.06], [0.32, 0.36, 0.40], { solid: false });
+    if (p % 2 === 0) {
+      addBox(`Stair_Baluster_${p}`, 'decor', 'pbr_metal', [stairX - stairW * 0.5 - 0.04, py, pz], [0.06, 0.96, 0.06], [0.30, 0.34, 0.38], { solid: false });
+    }
+    if (p < 8) {
+      const segZ = stairStartZ - ((p + 0.5) / 8) * (numSteps * stepRun);
+      const segY = y1 + ((p + 0.5) / 8) * floorH + 0.92;
+      addBox(`Stair_Handrail_${p}`, 'decor', 'pbr_doorwood', [stairX - stairW * 0.5 - 0.04, segY, segZ], [0.08, 0.06, (numSteps * stepRun) / 8 + 0.06], [0.72, 0.58, 0.44], { solid: false });
+    }
   }
   sics.registerStaircase({
     id: 'House_Main_Staircase', fromFloor: 0, toFloor: 1,
@@ -878,21 +960,25 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   // Balcony Access Walls: Door directly at Upper North Landing (z = -9.0) + Panoramic Window facing Master Suite!
   addWallSegment('F2_Balcony_Wall_W', 'pbr_cedar', xMin + 8, zMin, xMin + 8, zMin + 6, y2, f2H, cedarCol,
     { id: 'Door_Balcony_Terrace', type: 'door', offset: 1.0, width: 1.35, sillY: 0, topY: 2.30, roomA: 'F1_Hall', roomB: 'F1_Balcony' });
-  addDoor('Door_Balcony_Terrace', [xMin + 8.0, y2, zMin + 1.0], [0.12, 2.26, 1.28], 0, '[E] Abrir / Fechar Porta da Varanda');
+  addDoor('Door_Balcony_Terrace', [xMin + 8.0, y2, zMin + 1.0], [0.10, 2.24, 1.24], 0, '[E] Abrir / Fechar Porta da Varanda', false,
+    { wallId: 'F2_Balcony_Wall_W', preferredRoom: 'F1_Balcony', hasGlassPanel: true });
   // Solid cedar/plaster partition between Master Suite and Balcony (supports Master_Painting cleanly!)
   addWallSegment('F2_Balcony_Wall_S', 'pbr_cedar', xMin + 8, zMin + 6, xMax, zMin + 6, y2, f2H, cedarCol, null);
 
   // Second Floor Interior Partitions (4 clean doorways off the upper corridor — ZERO redundant walls!)
   addWallSegment('F2_Int_Master_W', 'pbr_plaster', xMin + 8, zMin + 6, xMin + 8, zMax, y2, f2H, intCol,
     { id: 'Door_Master_Suite', type: 'door', offset: 2.0, width: 1.22, sillY: 0, topY: 2.24, roomA: 'F1_Hall', roomB: 'F1_Master' });
-  addDoor('Door_Master_Suite', [xMin + 8.0, y2, zMin + 8.0], [0.12, 2.20, 1.16], 0, '[E] Porta da Suíte Master');
+  addDoor('Door_Master_Suite', [xMin + 8.0, y2, zMin + 8.0], [0.10, 2.18, 1.10], 0, '[E] Porta da Suíte Master', false,
+    { wallId: 'F2_Int_Master_W', preferredRoom: 'F1_Master' });
   addWallSegment('F2_Int_Bed2_E', 'pbr_plaster', xMin + 4, zMin, xMin + 4, zMin + 6, y2, f2H, intCol,
     { id: 'Door_Bed2_Studio', type: 'door', offset: 4.5, width: 1.18, sillY: 0, topY: 2.22, roomA: 'F1_Hall', roomB: 'F1_Bed2' });
-  addDoor('Door_Bed2_Studio', [xMin + 4.0, y2, zMin + 4.5], [0.12, 2.18, 1.12], 0, '[E] Porta do Quarto 2');
+  addDoor('Door_Bed2_Studio', [xMin + 4.0, y2, zMin + 4.5], [0.10, 2.16, 1.06], 0, '[E] Porta do Quarto 2', false,
+    { wallId: 'F2_Int_Bed2_E', preferredRoom: 'F1_Bed2' });
   addWallSegment('F2_Int_Bed2_S', 'pbr_plaster', xMin, zMin + 6, xMin + 4, zMin + 6, y2, f2H, intCol, null);
   addWallSegment('F2_Int_MBath_E', 'pbr_plaster', xMin + 4, zMin + 6, xMin + 4, zMin + 10, y2, f2H, intCol,
     { id: 'Door_Master_Bath', type: 'door', offset: 2.0, width: 1.12, sillY: 0, topY: 2.20, roomA: 'F1_Hall', roomB: 'F1_Bath2' });
-  addDoor('Door_Master_Bath', [xMin + 4.0, y2, zMin + 8.0], [0.12, 2.16, 1.06], 0, '[E] Porta do Banho da Suíte');
+  addDoor('Door_Master_Bath', [xMin + 4.0, y2, zMin + 8.0], [0.10, 2.14, 1.00], 0, '[E] Porta do Banho da Suíte', false,
+    { wallId: 'F2_Int_MBath_E', preferredRoom: 'F1_Bath2' });
   addWallSegment('F2_Int_MBath_S', 'pbr_plaster', xMin, zMin + 10, xMin + 4, zMin + 10, y2, f2H, intCol, null);
 
   // --- 7. CONTEMPORARY SLOPED SHED ROOF WITH OVERHANGING EAVES (matching images-2.jpg!) ---
@@ -917,20 +1003,35 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addBox('Living_CoffeeTable', 'furniture', 'pbr_doorwood', [-54.8, y1, 2.1], [1.35, 0.42, 0.78], [0.88, 0.74, 0.58]);
   registerFurn('Living_CoffeeTable', 'table', 'F0_Living', 0, [-54.8, y1, 2.1], [1.35, 0.42, 0.78]);
   addBox('Living_TV_Stand', 'furniture', 'pbr_doorwood', [-54.8, y1, 3.45], [2.2, 0.52, 0.48], [0.76, 0.62, 0.48]);
-  addBox('Living_TV_Screen', 'decor', 'pbr_metal', [-54.8, y1 + 0.62, 3.55], [1.65, 0.95, 0.08], [0.22, 0.25, 0.30]);
+  addBox('Living_TV_Screen', 'appliance', 'pbr_metal', [-54.8, y1 + 0.62, 3.55], [1.65, 0.95, 0.08], [0.22, 0.34, 0.52], {
+    kind: 12, interactable: true, interact_type: 'toggle_appliance', interact_label: '[E] Ligar / Desligar TV da Sala',
+    applianceKind: 'tv', state_open: false, emissive: 0.0,
+  });
   addBox('Living_FloorLamp_Base', 'decor', 'pbr_metal', [-53.1, y1, 0.65], [0.28, 1.55, 0.28], [0.45, 0.48, 0.52]);
-  addBox('Living_FloorLamp_Shade', 'decor', 'pbr_fabric', [-53.1, y1 + 1.55, 0.65], [0.46, 0.34, 0.46], [1.0, 0.94, 0.76], { solid: false });
+  addBox('Living_FloorLamp_Shade', 'appliance', 'pbr_fabric', [-53.1, y1 + 1.55, 0.65], [0.46, 0.34, 0.46], [1.0, 0.94, 0.76], {
+    kind: 12, solid: false, interactable: true, interact_type: 'toggle_appliance', interact_label: '[E] Acender / Apagar Abajur',
+    applianceKind: 'lamp', state_open: true, emissive: 0.72,
+  });
   // SICS Wall Painting #1: mounted flush on South face (+Z) of GF_Int_Garage_S (x=-53.8, z=-3.86)!
   addWallPainting('Living_Painting', 'GF_Int_Garage_S', 4.2, y1 + 1.65, 1.40, 0.95, 'pbr_paint_forest', +1, 'F0_Hall');
 
   // 2. KITCHEN & DINING ROOM (x: -66..-58, z: 0..+4) — North & South counters leave Back Patio Door (x=-66, z=2.0) 100% CLEAR!
   addBox('Kitchen_Counter_N', 'furniture', 'pbr_granite', [-64.0, y1, 0.48], [3.4, 0.90, 0.75], [0.88, 0.88, 0.90]);
   registerFurn('Kitchen_Counter_N', 'counter', 'F0_Kitchen', 0, [-64.0, y1, 0.48], [3.4, 0.90, 0.75]);
-  addBox('Kitchen_Sink',      'decor',     'pbr_metal',   [-64.5, y1 + 0.90, 0.48], [0.76, 0.06, 0.52], [0.78, 0.82, 0.86], { solid: false });
-  addBox('Kitchen_Stove',     'furniture', 'pbr_metal',   [-63.0, y1, 0.48], [0.85, 0.92, 0.78], [0.48, 0.52, 0.56]);
+  addBox('Kitchen_Sink',      'appliance', 'pbr_metal',   [-64.5, y1 + 0.90, 0.48], [0.76, 0.06, 0.52], [0.78, 0.82, 0.86], {
+    kind: 12, solid: false, interactable: true, interact_type: 'toggle_appliance', interact_label: '[E] Abrir / Fechar Torneira da Pia',
+    applianceKind: 'sink', state_open: false,
+  });
+  addBox('Kitchen_Stove',     'appliance', 'pbr_metal',   [-63.0, y1, 0.48], [0.85, 0.92, 0.78], [0.48, 0.52, 0.56], {
+    kind: 12, interactable: true, interact_type: 'toggle_appliance', interact_label: '[E] Ligar / Desligar Fogão',
+    applianceKind: 'stove', state_open: false,
+  });
   addBox('Kitchen_Counter_S', 'furniture', 'pbr_granite', [-64.2, y1, 3.50], [2.8, 0.90, 0.75], [0.88, 0.88, 0.90]);
   registerFurn('Kitchen_Counter_S', 'counter', 'F0_Kitchen', 0, [-64.2, y1, 3.50], [2.8, 0.90, 0.75]);
-  addBox('Kitchen_Fridge',    'furniture', 'pbr_metal',   [-62.35, y1, 3.48], [0.85, 1.98, 0.82], [0.86, 0.88, 0.92]);
+  addBox('Kitchen_Fridge',    'appliance', 'pbr_metal',   [-62.35, y1, 3.48], [0.85, 1.98, 0.82], [0.86, 0.88, 0.92], {
+    kind: 12, interactable: true, interact_type: 'toggle_appliance', interact_label: '[E] Abrir / Fechar Geladeira',
+    applianceKind: 'fridge', state_open: false,
+  });
   registerFurn('Kitchen_Fridge', 'appliance', 'F0_Kitchen', 0, [-62.35, y1, 3.48], [0.85, 1.98, 0.82]);
   // Dining Table + 4 Sit-able Chairs facing table + SICS Wall Painting #2 on South wall!
   addBox('Dining_Table', 'furniture', 'pbr_doorwood', [-60.0, y1, 1.8], [2.05, 0.78, 1.05], [0.92, 0.78, 0.62]);
@@ -944,7 +1045,7 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
 
   // 3. GROUND BATHROOM (x: -66..-62, z: -4..0)
   addBox('Bath1_Vanity', 'furniture', 'pbr_granite', [-65.35, y1, -2.2], [0.62, 0.84, 1.35], [0.92, 0.92, 0.95]);
-  addBox('Bath1_Mirror', 'decor',     'pbr_glass',   [-65.82, y1 + 1.15, -2.2], [0.06, 0.95, 1.10], [0.90, 0.96, 1.0], { solid: false });
+  addBox('Bath1_Mirror', 'decor',     'pbr_glass',   [-65.82, y1 + 1.15, -2.2], [0.06, 0.95, 1.10], [0.90, 0.96, 1.0], { solid: false, alpha: 0.84 });
   addBox('Bath1_Toilet', 'furniture', 'pbr_ceramic', [-64.0,  y1, -0.65], [0.46, 0.46, 0.62], [0.98, 0.98, 1.0]);
   addBox('Bath1_Tank',   'furniture', 'pbr_ceramic', [-64.0,  y1 + 0.46, -0.40], [0.44, 0.44, 0.22], [0.98, 0.98, 1.0]);
 
@@ -972,14 +1073,18 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   registerFurn('Master_King_Bed', 'bed', 'F1_Master', 1, [-55.4, y2, -1.8], [2.10, 0.56, 2.15]);
   addBox('Master_Nightstand_L', 'furniture', 'pbr_doorwood', [-56.8, y2, -2.5], [0.52, 0.56, 0.48], [0.82, 0.68, 0.54]);
   addBox('Master_Nightstand_R', 'furniture', 'pbr_doorwood', [-54.0, y2, -2.5], [0.52, 0.56, 0.48], [0.82, 0.68, 0.54]);
-  addBox('Master_Wardrobe',     'furniture', 'pbr_doorwood', [-57.3, y2, 1.8],  [0.72, 2.25, 2.20], [0.84, 0.70, 0.54]);
+  addBox('Master_Wardrobe',     'appliance', 'pbr_doorwood', [-57.3, y2, 1.8],  [0.72, 2.25, 2.20], [0.84, 0.70, 0.54], {
+    kind: 12, interactable: true, interact_type: 'toggle_appliance', interact_label: '[E] Abrir / Fechar Guarda-Roupa',
+    applianceKind: 'wardrobe', state_open: false,
+  });
+  registerFurn('Master_Wardrobe', 'wardrobe', 'F1_Master', 1, [-57.3, y2, 1.8], [0.72, 2.25, 2.20]);
   // SICS Wall Painting #3: mounted flush on South face (+Z) of F2_Balcony_Wall_S (x=-55.4, z=-3.86)!
   addWallPainting('Master_Painting', 'F2_Balcony_Wall_S', 2.6, y2 + 1.65, 1.45, 0.92, 'pbr_paint_mountains', +1, 'F1_Master');
 
   // 7. 2ND FLOOR MASTER BATH (x: -66..-62, z: -4..0)
   addBox('MBath_Bathtub', 'furniture', 'pbr_ceramic', [-64.8, y2, -3.3], [1.75, 0.60, 0.88], [0.98, 0.98, 1.0]);
   addBox('MBath_Vanity',  'furniture', 'pbr_granite', [-65.35, y2, -1.2], [0.64, 0.86, 1.50], [0.92, 0.92, 0.96]);
-  addBox('MBath_Mirror',  'decor',     'pbr_glass',   [-65.82, y2 + 1.18, -1.2], [0.06, 0.95, 1.30], [0.90, 0.96, 1.0], { solid: false });
+  addBox('MBath_Mirror',  'decor',     'pbr_glass',   [-65.82, y2 + 1.18, -1.2], [0.06, 0.95, 1.30], [0.90, 0.96, 1.0], { solid: false, alpha: 0.84 });
   addBox('MBath_Toilet',  'furniture', 'pbr_ceramic', [-63.6, y2, -0.65], [0.46, 0.46, 0.62], [0.98, 0.98, 1.0]);
 
   // 8. 2ND FLOOR BEDROOM 2 / STUDIO (x: -66..-62, z: -10..-4) — Door at x=-62, z=-5.5 kept 100% clear!
@@ -1067,12 +1172,25 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addGlb('psx_battery', [-54.7, y1 + 0.89, -9.32], 3.2, 0.80);
   addGlb('psx_medkit',  [-65.3, y1 + 0.86, -2.55], 0.032, Math.PI * 0.5);
 
-  const sicsReport = sics.validate();
+  // SICS AUTOMATIC DOOR HINGE & SWING SOLVER: solves the physically clear side for EVERY hinged door!
+  for (const doorEnt of doorRegistry) {
+    if (doorEnt.garageDoor || !doorEnt.wallId) continue;
+    const op = sics.openings.find((o) => o.id === doorEnt.name);
+    if (!op) continue;
+    const solved = sics.solveDoorSwing(doorEnt.wallId, op, doorEnt.preferredRoom || op.roomB);
+    doorEnt.hingeSide = solved.hingeSide;
+    doorEnt.swingSign = solved.swingSign;
+    doorEnt.swingNormal = solved.swingNormal;
+    doorEnt.opensIntoRoom = solved.opensIntoRoom;
+  }
+
+  const sicsReport = sics.validate({ runNavSim: true });
 
   return {
     entities,
     staticGlbProps,
     signs,
+    sics,
     sicsReport,
     wfc: {
       seed,
