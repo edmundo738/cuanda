@@ -369,21 +369,22 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
       sample = idleSample;
       animState.activeClipName = 'idle';
     } else {
-      // Physically distance-matched stride cycle frequency (measured directly from Ana's 19-bone rig!):
-      //   walk: 0.84 m/cycle, jog: 1.42 m/cycle, run: 1.68 m/cycle
-      // Guarantees feet step in true 1:1 cadence with actual ground displacement (ZERO dragging or moonwalking!)
-      const WALK_STRIDE = 0.88;
-      const JOG_STRIDE  = 1.42;
-      const RUN_STRIDE  = 1.68;
+      // Smooth, natural human stride cadence (avoids fast-forward arms/legs!):
+      //   Walk @ 1.42 m/s -> ~0.95 cycles/s (~1.9 steps/s, calm & graceful 03# Walk!)
+      //   Jog  @ 2.85 m/s -> ~1.46 cycles/s (smooth athletic 05# Jog)
+      //   Run  @ 4.45 m/s -> ~1.68 cycles/s (fluid powerful #Run)
+      const WALK_STRIDE = 1.48;
+      const JOG_STRIDE  = 1.95;
+      const RUN_STRIDE  = 2.65;
       let stridePerCycle = WALK_STRIDE;
-      if (speed > 2.05) {
-        const tWJ = clamp((speed - 2.05) / (2.85 - 2.05), 0, 1);
-        const tJR = clamp((speed - 2.85) / (3.85 - 2.85), 0, 1);
+      if (speed > 1.95) {
+        const tWJ = clamp((speed - 1.95) / (2.85 - 1.95), 0, 1);
+        const tJR = clamp((speed - 2.85) / (4.10 - 2.85), 0, 1);
         stridePerCycle = speed <= 2.85
           ? (WALK_STRIDE * (1 - tWJ) + JOG_STRIDE * tWJ)
           : (JOG_STRIDE * (1 - tJR) + RUN_STRIDE * tJR);
       }
-      const cyclesPerSec = clamp(speed / stridePerCycle, 0.55, 2.55);
+      const cyclesPerSec = clamp(speed / stridePerCycle, 0.45, 1.85);
       animState.locoPhase = (animState.locoPhase + safeDt * cyclesPerSec) % 1;
 
       const walkS = sampleRetargetedClip(walkClip, animState.locoPhase);
@@ -1050,9 +1051,9 @@ export function evaluateSimpleRigFromPack(animState, pack, loco, ctx, dt) {
     if (speed < 0.08) {
       pose = idleP;
     } else {
-      // Physically distance-matched stride cadence for 12-bone NPCs (Mateus/Kito) — matches ground speed 1:1!
-      const stridePerCycle = speed > 2.85 ? 1.68 : (speed > 2.05 ? 1.42 : 0.92);
-      const cyclesPerSec = clamp(speed / stridePerCycle, 0.55, 2.40);
+      // Smooth natural stride cadence for 12-bone NPCs (Mateus/Kito) — never fast-forward!
+      const stridePerCycle = speed > 2.85 ? 2.65 : (speed > 1.95 ? 1.95 : 1.48);
+      const cyclesPerSec = clamp(speed / stridePerCycle, 0.45, 1.85);
       animState.locoPhase = (animState.locoPhase + safeDt * cyclesPerSec) % 1;
       const walkP = sampleSimpleRigClip(clips.walk, animState.locoPhase);
       const lerpObj = (a, b, w) => {

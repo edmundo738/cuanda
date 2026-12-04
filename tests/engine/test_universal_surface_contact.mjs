@@ -194,15 +194,15 @@ await test('SURF-04: Synchronized crisp leg stepping during Push (+1) and Pull (
   assert.ok(delta < -0.01, `Pulling backward must advance leg stride in reverse! delta=${delta.toFixed(4)}`);
 });
 
-await test('SURF-05: Live HTTP 200 serving of ?v=7.3 universal surface contact & locomotion modules', async () => {
+await test('SURF-05: Live HTTP 200 serving of ?v=7.4 universal surface contact & locomotion modules', async () => {
   for (const path of [
     '/js/surface_contact_system.js?v=7.1',
     '/js/sokoban_puzzle.js?v=7.1',
     '/js/player_controller.js?v=7.3',
-    '/js/animation_runtime.js?v=7.3',
+    '/js/animation_runtime.js?v=7.4',
     '/js/npc_locomotion.js?v=7.3',
     '/js/facility_npcs.js?v=7.1',
-    '/renderer.js?v=7.3',
+    '/renderer.js?v=7.4',
   ]) {
     const r = await httpGet(`http://127.0.0.1:8080${path}`);
     assert.equal(r.status, 200, `${path} returned HTTP ${r.status}`);
@@ -235,13 +235,16 @@ await test('SURF-06: Standing on top of ANY wall/barrier/railing (incl. Sokoban_
   assert.ok(gFloor.y < 0.20, `Ground-level probe must ignore 1.65m wall overhead! got ${gFloor.y}`);
 });
 
-await test('LOCO-01: Gait mapping exact: Walk(1.75)->walk, Jog(2.95)->jog, Sprint(4.45)->run (NEVER sprint clip)', () => {
+await test('LOCO-01: Smooth gait mapping: Walk(1.42)->calm walk (~0.96 cyc/s), Jog(2.85)->jog, Sprint(4.45)->run', () => {
   const st = createCharacterAnimState();
-  for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 1.75, sprinting: false }, 1 / 60);
-  assert.equal(st.activeClipName, 'walk', `Walking at 1.75m/s must play 'walk', got ${st.activeClipName}`);
+  const phase0 = st.locoPhase;
+  for (let i = 0; i < 30; i++) stepRetargetedAnimation(st, animPack, { speed: 1.42, sprinting: false }, 1 / 60);
+  const cycPerSec = ((st.locoPhase - phase0 + 1) % 1) / 0.5;
+  assert.equal(st.activeClipName, 'walk', `Walking at 1.42m/s must play 'walk', got ${st.activeClipName}`);
+  assert.ok(cycPerSec >= 0.75 && cycPerSec <= 1.15, `Walk cadence too fast/slow: ${cycPerSec.toFixed(2)} cyc/s`);
 
-  for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 2.95, sprinting: false }, 1 / 60);
-  assert.equal(st.activeClipName, 'jog', `Jogging at 2.95m/s must play 'jog', got ${st.activeClipName}`);
+  for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 2.85, sprinting: false }, 1 / 60);
+  assert.equal(st.activeClipName, 'jog', `Jogging at 2.85m/s must play 'jog', got ${st.activeClipName}`);
 
   for (let i = 0; i < 15; i++) stepRetargetedAnimation(st, animPack, { speed: 4.45, sprinting: true }, 1 / 60);
   assert.equal(st.activeClipName, 'run', `Sprinting at 4.45m/s must play 'run', got ${st.activeClipName}`);

@@ -26,7 +26,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=7.3';
+} from '/js/animation_runtime.js?v=7.4';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -579,10 +579,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   let pendingBonusKz = 0;
 
   const PHYS = {
-    // Calibrated 1:1 to Ana's stride clips:
-    //   WASD -> WALK (1.75 m/s -> 03# Walk)
-    //   Shift -> JOG (2.95 m/s -> 05# Jog) -> ramps smoothly into SPRINT (4.45 m/s -> #Run)
-    GRAVITY: -22.0, WALK: 1.75, JOG: 2.95, SPRINT: 4.45, ACCEL: 24.0, AIR_ACCEL: 11.0, FRICTION: 12.5,
+    // Calibrated for smooth natural gait:
+    //   WASD -> WALK (1.42 m/s -> calm 03# Walk ~0.95 cycles/s!)
+    //   Shift -> JOG (2.85 m/s -> smooth 05# Jog) -> ramps smoothly into SPRINT (4.45 m/s -> #Run)
+    GRAVITY: -22.0, WALK: 1.42, JOG: 2.85, SPRINT: 4.45, ACCEL: 20.0, AIR_ACCEL: 11.0, FRICTION: 12.5,
     JUMP: 7.9, STEP_H: 0.34, CLIMB_H: 0.34, COYOTE: 0.12, JBUF: 0.12, MANTLE_T: 0.0,
     RADIUS: 0.34, HEIGHT: 1.76, SKIN: 0.002, VERT_INSET: 0.008, INTERACT_RANGE: 3.0,
   };
