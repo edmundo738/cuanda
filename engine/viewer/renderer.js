@@ -68,7 +68,7 @@ import {
 } from '/js/parkour_system.js?v=5.7';
 import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=5.7';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
-import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
+import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
 
 (() => {
   'use strict';
@@ -659,6 +659,30 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
     return true;
   }
 
+  // Surface-Aware Seating Pose Calculator:
+  // Uses exact ana_animations.json rig metrics: pelvisRestY (0.5746) + sit_idle root.p.y (-0.2195) - hip radius (0.075) = 0.28m.
+  // Guarantees Ana's seated hip/thigh underside ALWAYS rests flush ON TOP of seatSurfaceY (ZERO sinking into benches/chairs/sofas!).
+  function computeSurfaceSeatPose(seatEnt, fallbackYaw = 0) {
+    const floorY = seatEnt.pos[1];
+    const seatSurfaceY = seatEnt.seatSurfaceY ?? (floorY + Math.min(0.46, seatEnt.size[1] || 0.44));
+    const ANA_SIT_THIGH_BASE_H = 0.28;
+    const sitY = Math.max(floorY, seatSurfaceY - ANA_SIT_THIGH_BASE_H);
+    const seatYaw = (seatEnt.seatYaw !== undefined) ? seatEnt.seatYaw : (seatEnt.rotation_y || fallbackYaw);
+    // Forward direction (+fwd is where Ana faces when seated; -fwd is toward the backrest!)
+    const fwdX = Math.sin(seatYaw);
+    const fwdZ = -Math.cos(seatYaw);
+    // Depth along Ana's forward axis so back clears backrest and knees clear front lip
+    const seatDepth = Math.abs(fwdX) > 0.7 ? seatEnt.size[0] : seatEnt.size[2];
+    const fwdOffset = Math.min(0.24, Math.max(0.12, seatDepth * 0.30));
+    return {
+      x: seatEnt.pos[0] + fwdX * fwdOffset,
+      y: sitY,
+      z: seatEnt.pos[2] + fwdZ * fwdOffset,
+      yaw: seatYaw,
+      seatSurfaceY,
+    };
+  }
+
   function stepPhysics(dt, fIn, rIn, sprint, jumpPressed, interactPressed, grabPressed = false, crouchPressed = false) {
     if (!sceneData) return;
 
@@ -953,11 +977,28 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
         const d = Math.hypot(doll.x - player.x, doll.z - player.z);
         if (d < nearDollD) { nearDollD = d; nearDoll = doll; }
       }
-      // 3. Check nearby Facility interactive furniture (Chair/Bed in Zone E)
+      // 3. Check nearby Interactive Doors & Garage Door (NEVER trigger sitting — ALWAYS open/close!)
+      let nearDoor = null, nearDoorD = 2.65;
+      for (const e of sceneData.entities) {
+        const isDoor = e.kind === 2 || e.interact_type === 'door' || e.interact_type === 'garage_door';
+        if (!isDoor) continue;
+        if (Math.abs(e.pos[1] - player.y) > 1.85) continue;
+        const dx = Math.max(0, Math.abs(player.x - e.pos[0]) - e.size[0] * 0.5);
+        const dz = Math.max(0, Math.abs(player.z - e.pos[2]) - e.size[2] * 0.5);
+        const d = Math.hypot(dx, dz);
+        if (d < nearDoorD) { nearDoorD = d; nearDoor = e; }
+      }
+      // 4. Check nearby Interactive Seating / Sleeping Furniture ONLY (strictly excludes doors/garage!)
       let nearFacFurn = null, nearFurnD = 2.15;
       for (const e of sceneData.entities) {
-        if (!e.interactable || !e.interact_type) continue;
-        const d = Math.hypot(e.pos[0] - player.x, e.pos[2] - player.z);
+        if (!e.interactable) continue;
+        const isSeat = e.kind === 6 || e.interact_type === 'sit' || e.interact_type === 'chair';
+        const isBed  = e.kind === 7 || e.interact_type === 'lie' || e.interact_type === 'bed';
+        if (!isSeat && !isBed) continue;
+        if (Math.abs(e.pos[1] - player.y) > 1.65) continue;
+        const dx = Math.max(0, Math.abs(player.x - e.pos[0]) - e.size[0] * 0.5);
+        const dz = Math.max(0, Math.abs(player.z - e.pos[2]) - e.size[2] * 0.5);
+        const d = Math.hypot(dx, dz);
         if (d < nearFurnD) { nearFurnD = d; nearFacFurn = e; }
       }
 
@@ -978,6 +1019,24 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
           player.lastEvent = `Boneca #${nearDoll.index+1} (${nearDoll.clipKey}): ${nearDoll.paused ? 'PAUSADA' : 'EM REPRODUÇÃO'}`;
           return;
         }
+      } else if (nearDoor) {
+        player.focusId = nearDoor.id;
+        const verb = nearDoor.state_open ? 'Fechar' : 'Abrir';
+        const doorKindLabel = nearDoor.garageDoor ? 'Portão da Garagem' : nearDoor.name;
+        player.focusLabel = `${doorKindLabel} [E: ${verb}]`;
+        if (interactPressed) {
+          nearDoor.state_open = !nearDoor.state_open;
+          player.lastEvent = nearDoor.garageDoor
+            ? `Portão da Garagem ${nearDoor.state_open ? 'ABERTO (a subir)' : 'FECHADO (a descer)'}.`
+            : `${nearDoor.name} ${nearDoor.state_open ? 'ABERTA' : 'FECHADA'}.`;
+          if (nearDoor.entity_id) {
+            fetch('/api/sim/action', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ type: 'toggle_object', entity_id: nearDoor.entity_id, open: nearDoor.state_open })
+            }).catch(() => {});
+          }
+          return;
+        }
       } else if (nearFacFurn) {
         player.focusId = nearFacFurn.id;
         player.focusLabel = nearFacFurn.interact_label || `${nearFacFurn.name} [E: Interagir]`;
@@ -985,17 +1044,22 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
           player.exitStandPos = [player.x, player.y, player.z];
           player.activeFurnitureId = nearFacFurn.id;
           player.vx = player.vy = player.vz = 0;
-          const isLie = nearFacFurn.interact_type === 'lie';
-          player.x = nearFacFurn.pos[0];
-          player.y = isLie ? (nearFacFurn.pos[1] + nearFacFurn.size[1]) : nearFacFurn.pos[1];
-          player.z = nearFacFurn.pos[2];
+          const isLie = nearFacFurn.kind === 7 || nearFacFurn.interact_type === 'lie' || nearFacFurn.interact_type === 'bed';
           if (isLie) {
+            player.x = nearFacFurn.pos[0];
+            player.y = nearFacFurn.pos[1] + Math.max(0.45, nearFacFurn.size[1] || 0.54);
+            player.z = nearFacFurn.pos[2];
             // Align head/body strictly along the long axis of the bed (90° lying alignment, zero 180° flip!)
             player.yaw = (nearFacFurn.size[0] > nearFacFurn.size[2])
               ? (nearFacFurn.rotation_y || 0) + Math.PI * 0.5
               : (nearFacFurn.rotation_y || 0) + Math.PI;
           } else {
-            player.yaw = nearFacFurn.rotation_y || 0;
+            // Surface-aware seating: sits ON TOP of the seat surface, legs clear in front, never sinking!
+            const pose = computeSurfaceSeatPose(nearFacFurn, player.yaw);
+            player.x = pose.x;
+            player.y = pose.y;
+            player.z = pose.z;
+            player.yaw = pose.yaw;
           }
           player.posture = isLie ? 'lying' : 'sitting';
           player.crouching = false;
@@ -1055,10 +1119,11 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
               player.lastEvent = `${bestEnt.name} já está ocupada por ${wo.occupied_by}!`;
             } else {
               player.exitStandPos = [player.x, player.y, player.z];
-              player.x = bestEnt.pos[0]; player.y = bestEnt.pos[1]; player.z = bestEnt.pos[2];
-              player.vx = player.vy = player.vz = 0; player.yaw = bestEnt.rotation_y || 0;
+              const pose = computeSurfaceSeatPose(bestEnt, player.yaw);
+              player.x = pose.x; player.y = pose.y; player.z = pose.z;
+              player.vx = player.vy = player.vz = 0; player.yaw = pose.yaw;
               player.posture = 'sitting'; player.activeFurnitureId = bestEnt.id;
-              player.lastEvent = `Sentado em ${bestEnt.name} (E ou WASD para levantar).`;
+              player.lastEvent = `Sentada em ${bestEnt.name} (E ou WASD para levantar).`;
               fetch('/api/sim/action', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ type: 'claim_slot', entity_id: bestEnt.entity_id || '' })
@@ -1323,13 +1388,16 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
     }
   }
 
-  function drawPart(parentM, lx, ly, lz, sx, sy, sz, mat, tint, hl = 0, useTex = true) {
+  function drawPart(parentM, lx, ly, lz, sx, sy, sz, mat, tint, hl = 0, useTex = true, pbrMatKey = null) {
     const m = mat4.mul(parentM, mat4.mul(mat4.translate(lx, ly, lz), mat4.scale(sx, sy, sz)));
-    drawVAO(unitBoxVAO, m, mat, tint, [0.5, 0.5], 0, [sx, sy, sz], hl, useTex);
+    const pm = pbrMatKey && pbrLib[pbrMatKey];
+    const uvs = pm ? pm.uvScale : [0.5, 0.5];
+    drawVAO(unitBoxVAO, m, mat, tint, uvs, 0, [sx, sy, sz], hl, useTex, null, false, pbrMatKey);
   }
 
   function renderEntity(e) {
     if (e.disabled) return;
+    if (e.invisibleCollider && !diagFlags.showColliders) return;
     const hl = (e.id === player.focusId) ? 1.0 : (diagFlags.showColliders && e.solid && e.tag !== 'ground' && e.tag !== 'road' ? 0.35 : 0.0);
     const c = e.color;
 
@@ -1411,20 +1479,83 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
       return;
     }
 
-    // 5. Compound Chair / Modern House Sofa (kind = 6)
+    // 5. Compound Bench / Sofa / Chair (kind = 6) — Real legs, open under-seat legroom, surface plank/cushion & backrest!
     if (e.kind === 6) {
       if (e.houseZone && e.pbrMat) {
-        const pm = pbrLib[e.pbrMat];
-        const uvs = e.uvScale || (pm ? pm.uvScale : [0.7, 0.7]);
-        let m = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
-        if (e.rotation_y) m = mat4.mul(m, mat4.rotateY(e.rotation_y));
-        m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
-        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat);
+        const yaw = (e.seatYaw !== undefined) ? e.seatYaw : (e.rotation_y || 0);
+        // Right-handed rotateY(-yaw) puts backrest at local +Z and sitting front at local -Z (matches Ana's rotateY(-player.yaw)!)
+        const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(-yaw));
+        const [w, h, d] = e.size;
+        const seatH = Math.max(0.36, (e.seatSurfaceY !== undefined ? (e.seatSurfaceY - e.pos[1]) : h));
+        const style = e.seatStyle || (w > 1.3 ? 'bench' : 'chair');
+        const darkMetal = [0.28, 0.30, 0.34];
+        const woodLegCol = [c[0] * 0.78, c[1] * 0.75, c[2] * 0.72];
+
+        if (style === 'bench') {
+          // Properly Modeled Park / Garden Bench: 4 cast-iron/metal legs, open legroom, slatted cedar seat at seatH, slatted backrest & armrests!
+          const plankT = 0.055;
+          const legH = seatH - plankT;
+          const lx = w * 0.5 - 0.14, lz = d * 0.5 - 0.08;
+          // 4 sturdy legs + side stretchers (OPEN space beneath seat for legs/feet!)
+          drawPart(base, -lx, 0, -lz, 0.065, legH, 0.065, 'metal', darkMetal, hl, true, 'pbr_metal');
+          drawPart(base,  lx, 0, -lz, 0.065, legH, 0.065, 'metal', darkMetal, hl, true, 'pbr_metal');
+          drawPart(base, -lx, 0,  lz, 0.065, seatH + 0.44, 0.065, 'metal', darkMetal, hl, true, 'pbr_metal');
+          drawPart(base,  lx, 0,  lz, 0.065, seatH + 0.44, 0.065, 'metal', darkMetal, hl, true, 'pbr_metal');
+          drawPart(base, -lx, legH * 0.45, 0, 0.05, 0.05, d - 0.14, 'metal', darkMetal, hl, true, 'pbr_metal');
+          drawPart(base,  lx, legH * 0.45, 0, 0.05, 0.05, d - 0.14, 'metal', darkMetal, hl, true, 'pbr_metal');
+          // 3 horizontal cedar seat slats forming flat seat surface at y = seatH!
+          drawPart(base, 0, legH, -d * 0.28, w, plankT, d * 0.27, e.material, c, hl, true, e.pbrMat);
+          drawPart(base, 0, legH,  0.0,      w, plankT, d * 0.27, e.material, c, hl, true, e.pbrMat);
+          drawPart(base, 0, legH,  d * 0.28, w, plankT, d * 0.27, e.material, c, hl, true, e.pbrMat);
+          // 2 slatted backrest planks at local +Z
+          drawPart(base, 0, seatH + 0.12, lz, w, 0.11, 0.045, e.material, c, hl, true, e.pbrMat);
+          drawPart(base, 0, seatH + 0.28, lz, w, 0.12, 0.045, e.material, c, hl, true, e.pbrMat);
+          // Left & right armrests
+          drawPart(base, -lx, seatH + 0.16, 0, 0.07, 0.045, d - 0.08, e.material, woodLegCol, hl, true, e.pbrMat);
+          drawPart(base,  lx, seatH + 0.16, 0, 0.07, 0.045, d - 0.08, e.material, woodLegCol, hl, true, e.pbrMat);
+          drawPart(base, -lx, seatH, -lz, 0.055, 0.16, 0.055, 'metal', darkMetal, hl, true, 'pbr_metal');
+          drawPart(base,  lx, seatH, -lz, 0.055, 0.16, 0.055, 'metal', darkMetal, hl, true, 'pbr_metal');
+          return;
+        }
+
+        if (style === 'sofa') {
+          // Modern Living Room Sofa / Balcony Lounge Chair: 4 timber feet, frame base, thick seat cushion to seatH, plush backrest & side arms!
+          const footH = 0.12;
+          const baseH = 0.14;
+          const cushH = Math.max(0.10, seatH - footH - baseH);
+          const lx = w * 0.5 - 0.10, lz = d * 0.5 - 0.10;
+          const armW = Math.min(0.15, w * 0.14);
+          const backT = Math.min(0.20, d * 0.24);
+          // 4 short wooden feet
+          for (const fx of [-lx, lx]) for (const fz of [-lz, lz]) {
+            drawPart(base, fx, 0, fz, 0.07, footH, 0.07, 'wood', [0.46, 0.36, 0.28], hl, true, 'pbr_doorwood');
+          }
+          // Sofa frame deck + seat cushion (top EXACTLY at seatH!)
+          drawPart(base, 0, footH, 0, w, baseH, d, e.material, woodLegCol, hl, true, e.pbrMat);
+          drawPart(base, 0, footH + baseH, -backT * 0.35, w - armW * 1.9, cushH, d - backT * 0.85, e.material, c, hl, true, e.pbrMat);
+          // Plush backrest at local +Z
+          drawPart(base, 0, footH + baseH, d * 0.5 - backT * 0.5, w, 0.56, backT, e.material, woodLegCol, hl, true, e.pbrMat);
+          // Side armrests
+          drawPart(base, -(w * 0.5 - armW * 0.5), footH + baseH, 0, armW, 0.34, d, e.material, woodLegCol, hl, true, e.pbrMat);
+          drawPart(base,  (w * 0.5 - armW * 0.5), footH + baseH, 0, armW, 0.34, d, e.material, woodLegCol, hl, true, e.pbrMat);
+          return;
+        }
+
+        // Modern Dining / Desk Chair: 4 slim legs, open legroom, seat cushion at seatH, ergonomic backrest!
+        const seatT = 0.055;
+        const legH = seatH - seatT;
+        const lx = w * 0.5 - 0.05, lz = d * 0.5 - 0.05;
+        drawPart(base, -lx, 0, -lz, 0.048, legH, 0.048, 'wood', woodLegCol, hl, true, 'pbr_doorwood');
+        drawPart(base,  lx, 0, -lz, 0.048, legH, 0.048, 'wood', woodLegCol, hl, true, 'pbr_doorwood');
+        drawPart(base, -lx, 0,  lz, 0.048, seatH + 0.44, 0.048, 'wood', woodLegCol, hl, true, 'pbr_doorwood');
+        drawPart(base,  lx, 0,  lz, 0.048, seatH + 0.44, 0.048, 'wood', woodLegCol, hl, true, 'pbr_doorwood');
+        drawPart(base, 0, legH, 0, w, seatT, d, e.material, c, hl, true, e.pbrMat);
+        drawPart(base, 0, seatH + 0.16, lz, w - 0.04, 0.26, 0.045, e.material, c, hl, true, e.pbrMat);
         return;
       }
-      const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
+      const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(-(e.rotation_y || 0)));
       const [w, h, d] = e.size;
-      const seatY = 0.45, legW = 0.055;
+      const seatY = 0.42, legW = 0.055;
       const lx = w * 0.5 - 0.05, lz = d * 0.5 - 0.05;
       drawPart(base, -lx, 0, -lz, legW, seatY, legW, 'wood', c, hl);
       drawPart(base,  lx, 0, -lz, legW, seatY, legW, 'wood', c, hl);
@@ -1436,15 +1567,19 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
       return;
     }
 
-    // 6. Compound Bed / Modern House Bed Mattress (kind = 7)
+    // 6. Compound Bed / Modern House Bed Mattress (kind = 7) — Wooden frame, headboard, mattress & pillows!
     if (e.kind === 7) {
       if (e.houseZone && e.pbrMat) {
-        const pm = pbrLib[e.pbrMat];
-        const uvs = e.uvScale || (pm ? pm.uvScale : [0.8, 0.8]);
-        let m = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
-        if (e.rotation_y) m = mat4.mul(m, mat4.rotateY(e.rotation_y));
-        m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
-        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat);
+        const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(-(e.rotation_y || 0)));
+        const [w, h, d] = e.size;
+        const frameH = 0.22;
+        const mattH = Math.max(0.20, h - frameH);
+        drawPart(base, 0, 0, 0, w + 0.06, frameH, d + 0.06, 'wood', [0.68, 0.54, 0.40], hl, true, 'pbr_doorwood');
+        drawPart(base, 0, 0, -d * 0.5 - 0.03, w + 0.08, 1.05, 0.08, 'wood', [0.62, 0.48, 0.36], hl, true, 'pbr_doorwood');
+        drawPart(base, 0, frameH, 0, w, mattH, d, e.material, c, hl, true, e.pbrMat);
+        // 2 crisp pillows at headboard end (-Z)
+        drawPart(base, -w * 0.24, h, -d * 0.34, w * 0.38, 0.11, 0.36, 'fabric', [0.96, 0.96, 0.94], hl, true, 'pbr_fabric');
+        drawPart(base,  w * 0.24, h, -d * 0.34, w * 0.38, 0.11, 0.36, 'fabric', [0.96, 0.96, 0.94], hl, true, 'pbr_fabric');
         return;
       }
       const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));

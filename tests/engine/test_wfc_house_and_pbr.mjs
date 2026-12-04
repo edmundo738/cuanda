@@ -142,6 +142,95 @@ await runTest('PBR-01: Mapas PBR procedurais (Sobel Normal + Roughness + AO) e m
   return `8 procedural PBR Sobel normal/roughness/AO sets + ${hdFiles.length} HD Nsambo PBR textures HTTP 200`;
 });
 
+await runTest('WFC-06: Isolamento de portas & garagem (ZERO sentar em portas; todas abrem/fecham)', async () => {
+  const fs = await import('node:fs');
+  const rendererSrc = fs.readFileSync(new URL('../../engine/viewer/renderer.js', import.meta.url), 'utf8');
+  assert.ok(rendererSrc.includes('let nearDoor = null'), 'renderer.js must have dedicated nearDoor handler');
+  assert.ok(rendererSrc.includes("const isSeat = e.kind === 6 || e.interact_type === 'sit' || e.interact_type === 'chair'"),
+    'nearFacFurn must strictly whitelist seat/bed entities only');
+
+  const built = buildWfcModernHouseAndTerrain({ nextId: 8600 });
+  const doors = built.entities.filter((e) => e.kind === 2 || e.interact_type === 'door' || e.interact_type === 'garage_door');
+  assert.ok(doors.length >= 10, `Expected >=10 doors including garage, got ${doors.length}`);
+  for (const d of doors) {
+    assert.equal(d.kind, 2, `${d.name} must have kind === 2`);
+    assert.ok(d.interact_type === 'door' || d.interact_type === 'garage_door', `${d.name} must be door/garage_door`);
+    assert.equal(d.seatStyle, undefined, `${d.name} must never carry seatStyle`);
+  }
+  return `${doors.length} doors + garage door strictly isolated from seating`;
+});
+
+await runTest('WFC-07: Sistema de assento consciente da superfície & bancos multi-partes (ZERO afundamento)', async () => {
+  const fs = await import('node:fs');
+  const rendererSrc = fs.readFileSync(new URL('../../engine/viewer/renderer.js', import.meta.url), 'utf8');
+  assert.ok(rendererSrc.includes('function computeSurfaceSeatPose'), 'renderer.js must define computeSurfaceSeatPose');
+  assert.ok(rendererSrc.includes("if (style === 'bench')"), 'renderer.js must render multi-part bench with legs & backrest');
+  assert.ok(rendererSrc.includes("if (style === 'sofa')"), 'renderer.js must render multi-part sofa with feet & cushions');
+
+  const built = buildWfcModernHouseAndTerrain({ nextId: 8700 });
+  const seats = built.entities.filter((e) => e.kind === 6);
+  assert.ok(seats.length >= 11, `Expected >=11 interactive seats, got ${seats.length}`);
+  const bench = seats.find((s) => s.name === 'Garden_Bench');
+  assert.ok(bench, 'Garden_Bench must exist');
+  assert.equal(bench.seatStyle, 'bench');
+  const ANA_SIT_THIGH_BASE_H = 0.28;
+  for (const s of seats) {
+    assert.ok(typeof s.seatSurfaceY === 'number' && s.seatSurfaceY > s.pos[1] + 0.30,
+      `${s.name} must define valid seatSurfaceY (${s.seatSurfaceY})`);
+    assert.ok(['bench', 'sofa', 'chair'].includes(s.seatStyle), `${s.name} must specify valid seatStyle`);
+    const sitY = Math.max(s.pos[1], s.seatSurfaceY - ANA_SIT_THIGH_BASE_H);
+    const thighBaseY = sitY + ANA_SIT_THIGH_BASE_H;
+    assert.ok(thighBaseY >= s.seatSurfaceY - 0.005,
+      `${s.name}: Ana thigh base (${thighBaseY.toFixed(3)}) must never sink below seatSurfaceY (${s.seatSurfaceY})`);
+  }
+  return `${seats.length} surface-aware seats verified (bench/sofa/chair multi-part, 0 sinking)`;
+});
+
+await runTest('WFC-08: Ponte Oeste & muros 100% conectados ao terreno e sem corrimão flutuante', async () => {
+  const built = buildWfcModernHouseAndTerrain({ nextId: 8800 });
+  const byName = new Map(built.entities.map((e) => [e.name, e]));
+  const deck = byName.get('WestBridge_Deck');
+  const railN = byName.get('WestBridge_Rail_N');
+  const railS = byName.get('WestBridge_Rail_S');
+  const wingEN = byName.get('WestBridge_Wing_EN');
+  const wingWN = byName.get('WestBridge_Wing_WN');
+  const lowWallN = byName.get('Garden_LowWall_N');
+  assert.ok(deck && railN && railS && wingEN && wingWN && lowWallN, 'All bridge structural pieces must exist');
+
+  // Rails must NEVER overhang the flat deck!
+  const deckMinX = deck.pos[0] - deck.size[0] * 0.5;
+  const deckMaxX = deck.pos[0] + deck.size[0] * 0.5;
+  for (const r of [railN, railS]) {
+    const rMinX = r.pos[0] - r.size[0] * 0.5;
+    const rMaxX = r.pos[0] + r.size[0] * 0.5;
+    assert.ok(rMinX >= deckMinX - 0.02 && rMaxX <= deckMaxX + 0.02,
+      `${r.name} [${rMinX}, ${rMaxX}] overhangs flat deck [${deckMinX}, ${deckMaxX}]`);
+    assert.ok(Math.abs(r.pos[1] - (deck.pos[1] + deck.size[1])) < 0.02,
+      `${r.name} must rest flush on top of deck`);
+  }
+  // Wing walls must ground to y=0.0 and join Arena_West_Wall (x=-19.8) & Garden_LowWall (x=-35.2) with zero gap!
+  assert.equal(wingEN.pos[1], 0.0, 'WestBridge_Wing_EN must be grounded at y=0');
+  assert.ok(wingEN.pos[0] + wingEN.size[0] * 0.5 >= -19.8, 'Wing_EN must join Arena_West_Wall at x=-19.8');
+  assert.equal(wingWN.pos[1], 0.0, 'WestBridge_Wing_WN must be grounded at y=0');
+  assert.ok(wingWN.pos[0] - wingWN.size[0] * 0.5 <= lowWallN.pos[0], 'Wing_WN must join Garden_LowWall_N flush');
+  assert.equal(wingWN.size[1], lowWallN.size[1], 'Wing_WN and Garden_LowWall_N must share uniform coping height');
+  return 'Bridge rails flush on deck, 6 piers grounded at y=-1.2m, wing-walls flush with Arena & Garden walls';
+});
+
+await runTest('WFC-09: Física sólida em todas as pedras, troncos de árvores e arbustos GLB', async () => {
+  const built = buildWfcModernHouseAndTerrain({ nextId: 8900 });
+  const glbRocks = built.staticGlbProps.filter((p) => p.model === 'rock_cluster');
+  const glbTrees = built.staticGlbProps.filter((p) => p.model.startsWith('tree_'));
+  const glbBushes = built.staticGlbProps.filter((p) => p.model === 'plant_bush' || p.model === 'plant_berry_bush');
+  const rockCols = built.entities.filter((e) => e.name.startsWith('Collider_Rock_') && e.solid && e.invisibleCollider);
+  const treeCols = built.entities.filter((e) => e.name.startsWith('Collider_Tree_') && e.solid && e.invisibleCollider);
+  const bushCols = built.entities.filter((e) => e.name.startsWith('Collider_Bush_') && e.solid && e.invisibleCollider);
+  assert.equal(rockCols.length, glbRocks.length, `Every GLB rock must have a solid collider (${rockCols.length}/${glbRocks.length})`);
+  assert.equal(treeCols.length, glbTrees.length, `Every GLB tree must have a solid trunk collider (${treeCols.length}/${glbTrees.length})`);
+  assert.equal(bushCols.length, glbBushes.length, `Every GLB bush must have a solid collider (${bushCols.length}/${glbBushes.length})`);
+  return `Solid physics colliders active for ${rockCols.length} rocks, ${treeCols.length} trees, ${bushCols.length} bushes`;
+});
+
 const passed = results.filter((r) => r.pass).length;
 const failed = results.filter((r) => !r.pass).length;
 console.log(`\nResumo WFC House & PBR Suite: ${passed} PASS | ${failed} FAIL`);

@@ -486,14 +486,18 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
       });
   };
 
-  const addSeat = (name, pos, size, pbrMat, color, rotY = 0, label = '[E] Sentar') => {
-    return addBox(name, 'furniture', pbrMat, pos, size, color, {
+  const addSeat = (name, pos, size, pbrMat, color, rotY = 0, label = '[E] Sentar', seatStyle = 'chair') => {
+    const e = addBox(name, 'furniture', pbrMat, pos, size, color, {
       kind: 6,
       interactable: true,
       interact_type: 'chair',
       interact_label: label,
       rotation_y: rotY,
     });
+    e.seatStyle = seatStyle;
+    e.seatSurfaceY = pos[1] + Math.min(0.46, Math.max(0.38, size[1]));
+    e.seatYaw = rotY;
+    return e;
   };
 
   const addBed = (name, pos, size, color, rotY = 0, label = '[E] Deitar na Cama') => {
@@ -526,31 +530,43 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   // 1. Shimmering Blue Brook Valley between Test_Grounds (x=-20) and House Lot (x=-34)
   addBox('West_Brook_Bed',   'ground', 'pbr_stone', [-27.0, -1.60, -2.0], [16.0, 0.60, 56.0], [0.65, 0.68, 0.70]);
   addBox('West_Brook_Water', 'water',  'pbr_water', [-27.0, -0.58, -2.0], [11.5, 0.35, 54.0], [0.76, 0.92, 1.00], { solid: false, uvScale: [0.22, 0.22] });
-  // Voxel-stepped stone & grass banks along both sides of the brook!
-  addBox('West_Bank_E1', 'terrain', 'pbr_stone', [-20.8, -1.0, -2.0], [1.8, 0.85, 54.0], [0.78, 0.76, 0.72]);
-  addBox('West_Bank_W1', 'terrain', 'pbr_stone', [-33.2, -1.0, -2.0], [1.8, 0.85, 54.0], [0.78, 0.76, 0.72]);
+  // Voxel-stepped stone banks grounded from brook bed (-1.2m) flush up to terrain grade (0.0m)!
+  addBox('West_Bank_E1', 'terrain', 'pbr_stone', [-20.4, -1.20, -2.0], [1.4, 1.20, 54.0], [0.80, 0.78, 0.74]);
+  addBox('West_Bank_W1', 'terrain', 'pbr_stone', [-33.6, -1.20, -2.0], [1.4, 1.20, 54.0], [0.80, 0.78, 0.74]);
 
-  // 2. WEST ACCESS BRIDGE (connects Test_Grounds Road_Test_Strip at x=-20, z=-7.2 -> House Lot x=-34, z=-7.2!)
-  // Gentle 0.45m arch: East Ramp (-20..-23, rises toward -X: ramp_dir=3), Central Deck (-23..-31), West Ramp (-31..-34, rises toward +X: ramp_dir=2)
-  addRamp('WestBridge_Ramp_E', 'pbr_pavers', [-21.5, 0.0, -7.2], [3.2, 0.45, 5.2], 3, [0.96, 0.94, 0.90]);
-  addBox('WestBridge_Deck',    'bridge',     'pbr_pavers', [-27.0, 0.0, -7.2], [8.2, 0.45, 5.2], [0.96, 0.94, 0.90]);
-  addRamp('WestBridge_Ramp_W', 'pbr_pavers', [-32.5, 0.0, -7.2], [3.2, 0.45, 5.2], 2, [0.96, 0.94, 0.90]);
-  // Bridge stone piers in the brook + modern wood/metal railings + lantern posts!
-  addBox('WestBridge_Pier_N1', 'structure', 'pbr_concrete', [-24.0, -1.2, -9.4], [0.8, 1.65, 0.8], [0.82, 0.84, 0.86]);
-  addBox('WestBridge_Pier_S1', 'structure', 'pbr_concrete', [-24.0, -1.2, -5.0], [0.8, 1.65, 0.8], [0.82, 0.84, 0.86]);
-  addBox('WestBridge_Pier_N2', 'structure', 'pbr_concrete', [-30.0, -1.2, -9.4], [0.8, 1.65, 0.8], [0.82, 0.84, 0.86]);
-  addBox('WestBridge_Pier_S2', 'structure', 'pbr_concrete', [-30.0, -1.2, -5.0], [0.8, 1.65, 0.8], [0.82, 0.84, 0.86]);
-  addBox('WestBridge_Rail_N',  'wall',      'pbr_cedar',    [-27.0, 0.45, -9.65], [12.0, 0.88, 0.20], [0.96, 0.88, 0.78]);
-  addBox('WestBridge_Rail_S',  'wall',      'pbr_cedar',    [-27.0, 0.45, -4.75], [12.0, 0.88, 0.20], [0.96, 0.88, 0.78]);
-  for (const bx of [-21.0, -27.0, -33.0]) {
-    for (const bz of [-9.65, -4.75]) {
-      addBox(`BridgePost_${bx}_${bz}`, 'decor', 'pbr_metal', [bx, 0.45, bz], [0.24, 1.15, 0.24], [0.82, 0.84, 0.88]);
-      addBox(`BridgeLamp_${bx}_${bz}`, 'decor', 'pbr_glass', [bx, 1.60, bz], [0.28, 0.26, 0.28], [1.0, 0.94, 0.72], { solid: false });
+  // 2. WEST ACCESS BRIDGE — 100% flush level-to-level connection from Test_Grounds (x=-19.8) -> House Lot (x=-34.2)!
+  // Connector asphalt strip linking Road_Test_Strip (x=-18) directly to East Ramp foot (x=-19.8)
+  addBox('WestBridge_Road_Link', 'road', 'pbr_asphalt', [-18.9, 0.005, -7.2], [2.0, 0.03, 5.2], [0.95, 0.95, 0.98], { solid: false });
+  // East Ramp (-19.8 -> -23.0, rises smoothly from y=0.0 to y=0.45, ramp_dir=3)
+  addRamp('WestBridge_Ramp_E', 'pbr_pavers', [-21.4, 0.0, -7.2], [3.2, 0.45, 5.2], 3, [0.96, 0.94, 0.90]);
+  // Central Flat Deck (-23.0 -> -31.0, exact length 8.0m, top at y=0.45)
+  addBox('WestBridge_Deck',    'bridge',     'pbr_pavers', [-27.0, 0.0, -7.2], [8.0, 0.45, 5.2], [0.96, 0.94, 0.90]);
+  // West Ramp (-31.0 -> -34.2, descends smoothly from y=0.45 to y=0.0, ramp_dir=2)
+  addRamp('WestBridge_Ramp_W', 'pbr_pavers', [-32.6, 0.0, -7.2], [3.2, 0.45, 5.2], 2, [0.96, 0.94, 0.90]);
+
+  // Grounded stone piers seated firmly into the brook bed (y=-1.20 -> y=0.45)
+  for (const px of [-23.2, -27.0, -30.8]) {
+    addBox(`WestBridge_Pier_N_${px}`, 'structure', 'pbr_concrete', [px, -1.20, -9.55], [0.65, 1.65, 0.65], [0.82, 0.84, 0.86]);
+    addBox(`WestBridge_Pier_S_${px}`, 'structure', 'pbr_concrete', [px, -1.20, -4.85], [0.65, 1.65, 0.65], [0.82, 0.84, 0.86]);
+  }
+  // Cedar deck railings span EXACTLY the flat 8.0m deck (x=-31.0..-23.0) — ZERO overhanging/floating rails!
+  addBox('WestBridge_Rail_N', 'wall', 'pbr_cedar', [-27.0, 0.45, -9.72], [8.0, 0.88, 0.22], [0.96, 0.88, 0.78]);
+  addBox('WestBridge_Rail_S', 'wall', 'pbr_cedar', [-27.0, 0.45, -4.68], [8.0, 0.88, 0.22], [0.96, 0.88, 0.78]);
+  // Grounded ramp approach wing-walls (y=0.0 -> 1.15m) seamlessly joining Bridge Ends to Arena_West_Wall (-19.8) & Garden_LowWall (-35.2)!
+  addBox('WestBridge_Wing_EN', 'wall', 'pbr_stone', [-21.4, 0.0, -9.75], [3.4, 1.12, 0.36], [0.92, 0.90, 0.86]);
+  addBox('WestBridge_Wing_ES', 'wall', 'pbr_stone', [-21.4, 0.0, -4.65], [3.4, 1.12, 0.36], [0.92, 0.90, 0.86]);
+  addBox('WestBridge_Wing_WN', 'wall', 'pbr_stone', [-33.1, 0.0, -9.75], [4.4, 1.12, 0.36], [0.92, 0.90, 0.86]);
+  addBox('WestBridge_Wing_WS', 'wall', 'pbr_stone', [-33.1, 0.0, -4.65], [4.4, 1.12, 0.36], [0.92, 0.90, 0.86]);
+  // Bridge lantern posts grounded cleanly on the deck piers (x=-23.2, -27.0, -30.8) & approach ends!
+  for (const bx of [-23.1, -27.0, -30.9]) {
+    for (const bz of [-9.72, -4.68]) {
+      addBox(`BridgePost_${bx}_${bz}`, 'decor', 'pbr_metal', [bx, 0.45, bz], [0.26, 1.18, 0.26], [0.82, 0.84, 0.88]);
+      addBox(`BridgeLamp_${bx}_${bz}`, 'decor', 'pbr_glass', [bx, 1.63, bz], [0.30, 0.26, 0.30], [1.0, 0.94, 0.72], { solid: false });
     }
   }
 
-  // Welcome Billboard at West Bridge entrance
-  const bSign = addBox('Sign_HouseEstate', 'billboard', 'pbr_metal', [-34.6, 0.0, -10.8], [0.18, 2.8, 3.6], [0.88, 0.90, 0.94]);
+  // Welcome Billboard grounded cleanly at West Bridge entrance
+  const bSign = addBox('Sign_HouseEstate', 'billboard', 'pbr_metal', [-35.6, 0.0, -11.4], [0.18, 2.8, 3.6], [0.88, 0.90, 0.94]);
   bSign.signSpec = { title: 'RESIDÊNCIA MODERNA WFC', subtitle: '2 ANDARES · GARAGEM · JARDIM · PBR', accent: '#6be585' };
   signs.push(bSign);
 
@@ -580,14 +596,13 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   // Back Garden Stone Patio (behind Living & Kitchen on West/South side!)
   addBox('House_BackPatio', 'sidewalk', 'pbr_pavers', [-68.2, 0.015, 0.5], [4.4, 0.06, 7.6], [0.96, 0.94, 0.90], { solid: false });
 
-  // Low decorative stone perimeter wall + wooden slats along front edge near brook
-  addBox('Garden_LowWall_N', 'wall', 'pbr_stone', [-35.2, 0.0, -15.5], [0.42, 0.82, 10.5], [0.94, 0.92, 0.88]);
-  addBox('Garden_LowWall_S', 'wall', 'pbr_stone', [-35.2, 0.0, 6.2],   [0.42, 0.82, 20.0], [0.94, 0.92, 0.88]);
-  // Mailbox + Garden Bench + Front Yard Lamp Posts!
-  addBox('Garden_Mailbox_Post', 'decor', 'pbr_metal', [-36.8, 0.0, -3.8], [0.14, 1.08, 0.14], [0.65, 0.68, 0.72]);
-  addBox('Garden_Mailbox_Box',  'decor', 'pbr_metal', [-36.8, 1.08, -3.8], [0.42, 0.26, 0.24], [0.88, 0.36, 0.30]);
-  addSeat('Garden_Bench', [-44.5, 0.0, 3.6], [1.85, 0.48, 0.62], 'pbr_cedar', [0.96, 0.86, 0.74], 0, '[E] Sentar no Banco do Jardim');
-  addBox('Garden_Bench_Back', 'decor', 'pbr_cedar', [-44.5, 0.48, 3.88], [1.85, 0.44, 0.10], [0.92, 0.82, 0.70]);
+  // Low decorative stone perimeter walls connected flush to WestBridge_Wing_WN/WS at x=-35.2 (same 1.12m height!)
+  addBox('Garden_LowWall_N', 'wall', 'pbr_stone', [-35.2, 0.0, -15.4], [0.42, 1.12, 11.6], [0.92, 0.90, 0.86]);
+  addBox('Garden_LowWall_S', 'wall', 'pbr_stone', [-35.2, 0.0, 6.2],   [0.42, 1.12, 22.0], [0.92, 0.90, 0.86]);
+  // Mailbox + Properly Modeled Multi-Part Garden Bench + Front Yard Lamp Posts!
+  addBox('Garden_Mailbox_Post', 'decor', 'pbr_metal', [-36.8, 0.0, -3.6], [0.14, 1.08, 0.14], [0.65, 0.68, 0.72]);
+  addBox('Garden_Mailbox_Box',  'decor', 'pbr_metal', [-36.8, 1.08, -3.6], [0.42, 0.26, 0.24], [0.88, 0.36, 0.30]);
+  addSeat('Garden_Bench', [-44.5, 0.0, 3.6], [1.85, 0.42, 0.58], 'pbr_cedar', [0.96, 0.86, 0.74], 0, '[E] Sentar no Banco do Jardim', 'bench');
   for (const [lx, lz] of [[-42.0, -3.6], [-48.5, 1.8], [-68.0, -8.0]]) {
     addBox(`GardenLamp_Pole_${lx}`, 'decor', 'pbr_metal', [lx, 0.0, lz], [0.14, 2.35, 0.14], [0.68, 0.72, 0.76]);
     addBox(`GardenLamp_Head_${lx}`, 'decor', 'pbr_glass', [lx, 2.35, lz], [0.34, 0.32, 0.34], [1.0, 0.94, 0.72], { solid: false });
@@ -822,11 +837,10 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   // =========================================================================
   // PART C: COHERENT & INTERACTIVE FURNITURE FOR EVERY SINGLE ROOM!
   // =========================================================================
-  // 1. LIVING ROOM (x: -58..-52, z: 0..+4)
+  // 1. LIVING ROOM (x: -58..-52, z: 0..+4) — Sofa faces TV (+Z, rotY=Math.PI)!
   addBox('Living_Carpet', 'decor', 'pbr_carpet', [-55.0, y1 + 0.02, 1.9], [3.6, 0.025, 2.6], [0.90, 0.88, 0.84], { solid: false });
-  addSeat('Living_Sofa_Main', [-55.2, y1, 0.7],  [2.5, 0.46, 0.90], 'pbr_fabric', [0.84, 0.80, 0.74], 0, '[E] Sentar no Sofá da Sala');
-  addBox('Living_Sofa_Back',  'furniture', 'pbr_fabric', [-55.2, y1 + 0.46, 0.30], [2.5, 0.48, 0.20], [0.80, 0.76, 0.70]);
-  addSeat('Living_Sofa_Arm',  [-56.2, y1, 1.75], [0.88, 0.46, 1.30], 'pbr_fabric', [0.84, 0.80, 0.74], Math.PI * 0.5, '[E] Sentar no Sofá');
+  addSeat('Living_Sofa_Main', [-55.2, y1, 0.65], [2.4, 0.42, 0.86], 'pbr_fabric', [0.84, 0.80, 0.74], Math.PI, '[E] Sentar no Sofá da Sala', 'sofa');
+  addSeat('Living_Sofa_Arm',  [-56.3, y1, 1.85], [1.25, 0.42, 0.82], 'pbr_fabric', [0.84, 0.80, 0.74], Math.PI * 0.5, '[E] Sentar no Sofá', 'sofa');
   addBox('Living_CoffeeTable', 'furniture', 'pbr_doorwood', [-54.8, y1, 2.1], [1.35, 0.42, 0.78], [0.88, 0.74, 0.58]);
   // Media Console + Flat-screen TV + Floor Lamp + Framed Painting!
   addBox('Living_TV_Stand', 'furniture', 'pbr_doorwood', [-54.8, y1, 3.45], [2.2, 0.52, 0.48], [0.76, 0.62, 0.48]);
@@ -841,12 +855,12 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addBox('Kitchen_Sink',      'decor',     'pbr_metal',   [-65.35, y1 + 0.90, 2.0], [0.54, 0.06, 0.72], [0.78, 0.82, 0.86], { solid: false });
   addBox('Kitchen_Stove',     'furniture', 'pbr_metal',   [-63.8,  y1, 0.52], [0.85, 0.92, 0.78], [0.48, 0.52, 0.56]);
   addBox('Kitchen_Fridge',    'furniture', 'pbr_metal',   [-62.55, y1, 0.55], [0.85, 1.98, 0.82], [0.86, 0.88, 0.92]);
-  // Dining Table + 4 Sit-able Chairs + Framed Ship Painting!
+  // Dining Table + 4 Sit-able Chairs facing table + Framed Ship Painting!
   addBox('Dining_Table', 'furniture', 'pbr_doorwood', [-60.0, y1, 1.8], [2.05, 0.78, 1.05], [0.92, 0.78, 0.62]);
-  addSeat('Dining_Chair_1', [-60.5, y1, 1.00], [0.48, 0.46, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], 0, '[E] Sentar à Mesa');
-  addSeat('Dining_Chair_2', [-59.5, y1, 1.00], [0.48, 0.46, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], 0, '[E] Sentar à Mesa');
-  addSeat('Dining_Chair_3', [-60.5, y1, 2.60], [0.48, 0.46, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], Math.PI, '[E] Sentar à Mesa');
-  addSeat('Dining_Chair_4', [-59.5, y1, 2.60], [0.48, 0.46, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], Math.PI, '[E] Sentar à Mesa');
+  addSeat('Dining_Chair_1', [-60.5, y1, 0.92], [0.48, 0.43, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], Math.PI, '[E] Sentar à Mesa', 'chair');
+  addSeat('Dining_Chair_2', [-59.5, y1, 0.92], [0.48, 0.43, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], Math.PI, '[E] Sentar à Mesa', 'chair');
+  addSeat('Dining_Chair_3', [-60.5, y1, 2.68], [0.48, 0.43, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], 0, '[E] Sentar à Mesa', 'chair');
+  addSeat('Dining_Chair_4', [-59.5, y1, 2.68], [0.48, 0.43, 0.48], 'pbr_doorwood', [0.86, 0.70, 0.54], 0, '[E] Sentar à Mesa', 'chair');
   addBox('Dining_Painting', 'decor', 'pbr_paint_ship', [-60.0, y1 + 1.55, 3.82], [1.30, 0.88, 0.06], [1, 1, 1], { solid: false, uvScale: [1, 1] });
 
   // 3. GROUND BATHROOM (x: -66..-62, z: -4..0)
@@ -893,21 +907,35 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addSeat('Studio_Chair', [-64.8, y2, -5.8], [0.50, 0.46, 0.50], 'pbr_fabric', [0.76, 0.62, 0.58], 0, '[E] Sentar no Estúdio');
   addBox('Studio_Bookshelf', 'furniture', 'pbr_doorwood', [-62.45, y2, -8.5], [0.44, 2.05, 1.45], [0.80, 0.66, 0.50]);
 
-  // 9. 2ND FLOOR BALCONY LOUNGE (x: -58..-52, z: -10..-4)
-  addSeat('Balcony_Chair_1', [-54.0, y2, -8.2], [0.78, 0.46, 0.78], 'pbr_cedar', [0.96, 0.88, 0.76], -Math.PI * 0.5, '[E] Sentar na Varanda');
-  addSeat('Balcony_Chair_2', [-54.0, y2, -5.8], [0.78, 0.46, 0.78], 'pbr_cedar', [0.96, 0.88, 0.76], -Math.PI * 0.5, '[E] Sentar na Varanda');
-  addBox('Balcony_Table',    'furniture', 'pbr_metal', [-54.0, y2, -7.0], [0.68, 0.52, 0.68], [0.55, 0.58, 0.64]);
+  // 9. 2ND FLOOR BALCONY LOUNGE (x: -58..-52, z: -10..-4) — Chairs face East (+X, rotY=Math.PI*0.5) toward view!
+  addSeat('Balcony_Chair_1', [-54.4, y2, -8.2], [0.78, 0.42, 0.72], 'pbr_cedar', [0.96, 0.88, 0.76], Math.PI * 0.5, '[E] Sentar na Varanda', 'sofa');
+  addSeat('Balcony_Chair_2', [-54.4, y2, -5.8], [0.78, 0.42, 0.72], 'pbr_cedar', [0.96, 0.88, 0.76], Math.PI * 0.5, '[E] Sentar na Varanda', 'sofa');
+  addBox('Balcony_Table',    'furniture', 'pbr_metal', [-53.4, y2, -7.0], [0.68, 0.52, 0.68], [0.55, 0.58, 0.64]);
 
   // =========================================================================
-  // PART D: 45+ REAL 3D STYLIZED GLB NATURE ASSETS (edmundo738/Blessed) + NSAMBO PROPS!
+  // PART D: 45+ REAL 3D STYLIZED GLB NATURE ASSETS (edmundo738/Blessed) + SOLID PHYSICS COLLIDERS!
   // =========================================================================
   const addGlb = (model, pos, scale = 1.0, rotY = 0) => {
     staticGlbProps.push({ model, pos: [pos[0], pos[1], pos[2]], scale, rotY });
+    // Attach real physical solid colliders to rocks, tree trunks, and dense bushes (ZERO ghost walk-through!)
+    if (model === 'rock_cluster') {
+      const col = addBox(`Collider_Rock_${staticGlbProps.length}`, 'rock', 'pbr_stone',
+        [pos[0], Math.max(-1.0, pos[1]), pos[2]], [1.45 * scale, 0.92 * scale, 1.10 * scale], [0.7, 0.7, 0.7], { rotation_y: rotY });
+      col.invisibleCollider = true;
+    } else if (model.startsWith('tree_')) {
+      const col = addBox(`Collider_Tree_${staticGlbProps.length}`, 'tree_trunk', 'pbr_cedar',
+        [pos[0], pos[1], pos[2]], [0.68 * scale, 3.40 * scale, 0.68 * scale], [0.5, 0.4, 0.3]);
+      col.invisibleCollider = true;
+    } else if (model === 'plant_bush' || model === 'plant_berry_bush') {
+      const col = addBox(`Collider_Bush_${staticGlbProps.length}`, 'bush', 'pbr_grass',
+        [pos[0], pos[1], pos[2]], [1.05 * scale, 0.82 * scale, 1.05 * scale], [0.3, 0.6, 0.3]);
+      col.invisibleCollider = true;
+    }
   };
 
   // Mature stylized trees framing the house exactly like the 3D render in images-2.jpg!
-  addGlb('tree_oak',    [-46.5, 0.0, 5.2],   0.92, 0.4);
-  addGlb('tree_birch',  [-48.2, 0.0, -12.6], 0.88, 1.2);
+  addGlb('tree_oak',    [-46.5, 0.0, 6.4],   0.92, 0.4);
+  addGlb('tree_birch',  [-48.2, 0.0, -12.8], 0.88, 1.2);
   addGlb('tree_oak',    [-56.5, 0.0, 10.5],  1.05, 2.1);
   addGlb('tree_sakura', [-42.0, 0.0, 9.8],   0.95, 0.8);
   addGlb('tree_pine',   [-70.5, 0.0, -14.5], 1.05, 0.3);
@@ -919,9 +947,9 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
 
   // Ornamental bushes & berry bushes hugging the house foundation & front lawn!
   const bushSpots = [
-    [-51.2, 0.0, 3.8, 'plant_bush', 0.95],
-    [-51.2, 0.0, 0.2, 'plant_berry_bush', 0.82],
-    [-51.2, 0.0, -10.5, 'plant_bush', 0.90],
+    [-51.0, 0.0, 3.8, 'plant_bush', 0.95],
+    [-51.0, 0.0, 0.2, 'plant_berry_bush', 0.82],
+    [-51.0, 0.0, -10.5, 'plant_bush', 0.90],
     [-54.5, 0.0, 5.1, 'plant_berry_bush', 0.88],
     [-60.5, 0.0, 5.1, 'plant_bush', 0.92],
     [-67.2, 0.0, -6.5, 'plant_bush', 0.96],
@@ -931,10 +959,11 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   ];
   for (const [bx, by, bz, m, s] of bushSpots) addGlb(m, [bx, by, bz], s, rng() * Math.PI * 2);
 
-  // Rocks along the brook banks & hillside!
+  // Solid natural rock clusters grounded cleanly on terrain & brook bed (well clear of bridge walls!)
   const rockSpots = [
-    [-21.8, -0.45, -12.5, 1.1], [-32.2, -0.45, -2.0, 1.2], [-32.0, -0.45, -14.2, 0.95],
-    [-22.0, -0.45, 3.8, 1.05],  [-70.5, 0.0, 1.5, 1.25],   [-50.0, 0.0, -15.5, 0.90],
+    [-25.5, -1.00, -14.8, 1.15], [-28.5, -1.00, 1.8, 1.25], [-29.2, -1.00, -16.8, 1.0],
+    [-24.8, -1.00, 6.5, 1.10],   [-70.5, 0.0, 1.5, 1.25],   [-50.0, 0.0, -15.5, 0.95],
+    [-40.5, 0.0, 13.5, 1.15],    [-64.0, 0.0, 13.0, 1.05],
   ];
   for (const [rx, ry, rz, s] of rockSpots) addGlb('rock_cluster', [rx, ry, rz], s, rng() * Math.PI * 2);
 
