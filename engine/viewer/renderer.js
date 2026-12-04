@@ -65,13 +65,13 @@ import {
 import {
   createParkourState,
   stepPlayerParkour,
-} from '/js/parkour_system.js?v=5.7';
+} from '/js/parkour_system.js?v=6.5';
 import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
-import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.4';
+import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.5';
 
 (() => {
   'use strict';
@@ -1472,7 +1472,8 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       } else {
         e._lastVisualCarrier = '';
       }
-      if (e.targetPos) {
+      if (e.targetPos && e.targetPos.length >= 3 && !e.sokobanBox &&
+          Number.isFinite(e.targetPos[0]) && Number.isFinite(e.targetPos[1]) && Number.isFinite(e.targetPos[2])) {
         e.pos[0] += (e.targetPos[0] - e.pos[0]) * propAlpha;
         e.pos[1] += (e.targetPos[1] - e.pos[1]) * propAlpha;
         e.pos[2] += (e.targetPos[2] - e.pos[2]) * propAlpha;
@@ -2995,7 +2996,6 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
         onStateChange: () => { if (sokobanHud) sokobanHud.update(); },
       });
       for (const se of sokobanSanctuary.entities) sceneData.entities.push(se);
-      for (const sg of sokobanSanctuary.signs) sceneData.entities.push(sg);
       if (!sokobanHud) {
         sokobanHud = initSokobanHudUI({
           getSanctuary: () => sokobanSanctuary,

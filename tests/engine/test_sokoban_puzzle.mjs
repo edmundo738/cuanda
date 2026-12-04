@@ -185,17 +185,39 @@ await test('SOKO-05: Full Level 1 Solution Replay -> Victory, Glass Gate Open & 
 });
 
 await test('SOKO-06: Live HTTP server serves Sokoban module, updated renderer & index.html', async () => {
-  const r1 = await httpGet('http://127.0.0.1:8080/js/sokoban_puzzle.js?v=6.4');
+  const r1 = await httpGet('http://127.0.0.1:8080/js/sokoban_puzzle.js?v=6.5');
   assert.equal(r1.status, 200, 'sokoban_puzzle.js must return HTTP 200');
-  assert.ok(r1.body.includes('createSokobanSanctuary') && r1.body.includes('solveSokobanLevel'));
+  assert.ok(r1.body.includes('createSokobanSanctuary') && r1.body.includes('sokTargetXZ'));
+  assert.ok(!r1.body.includes('.targetPos'), 'Sokoban crates must NEVER set .targetPos (conflicts with renderer 3D interpolation)');
 
-  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=6.4');
+  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=6.5');
   assert.equal(r2.status, 200, 'renderer.js must return HTTP 200');
   assert.ok(r2.body.includes('createSokobanSanctuary') && r2.body.includes('Arena_South_Wall_East'));
+  assert.ok(r2.body.includes('!e.sokobanBox'), 'renderer.js must guard 3D targetPos interpolation against sokobanBox');
 
   const r3 = await httpGet('http://127.0.0.1:8080/');
   assert.equal(r3.status, 200, 'index.html must return HTTP 200');
-  assert.ok(r3.body.includes('btn-puzzle') && r3.body.includes('/renderer.js?v=6.4'));
+  assert.ok(r3.body.includes('btn-puzzle') && r3.body.includes('/renderer.js?v=6.5'));
+});
+
+await test('SOKO-07: Regression guard — all active crates stay grounded at y=0.02 with finite XYZ & zero targetPos conflict', () => {
+  const s = createSokobanSanctuary(3400);
+  const activeCrates = s.entities.filter((e) => e.sokobanBox && !e.disabled);
+  assert.equal(activeCrates.length, 2, 'Level 1 must have 2 visible active pushable crates');
+  for (const c of activeCrates) {
+    assert.equal(c.targetPos, undefined, 'Crate must NOT define targetPos (uses sokTargetXZ)');
+    assert.ok(Number.isFinite(c.pos[0]) && Number.isFinite(c.pos[1]) && Number.isFinite(c.pos[2]), 'Crate pos must be finite');
+    assert.ok(Math.abs(c.pos[1] - 0.02) < 1e-4, `Crate must sit flush on floor at y=0.02 (got ${c.pos[1]})`);
+  }
+  // Push crate and step animation — verify pos stays grounded at y=0.02 and finite at every frame
+  assert.equal(s.tryPushBox(0, 0, 1), true);
+  for (let i = 0; i < 15; i++) {
+    s.update(0.03, null, 0, 0);
+    for (const c of activeCrates) {
+      assert.ok(Number.isFinite(c.pos[0]) && Number.isFinite(c.pos[1]) && Number.isFinite(c.pos[2]));
+      assert.ok(Math.abs(c.pos[1] - 0.02) < 1e-4, `Crate y drifted during slide: ${c.pos[1]}`);
+    }
+  }
 });
 
 console.log(`\n=== SOKOBAN SUITE SUMMARY: ${passed} PASS | ${failed} FAIL ===\n`);

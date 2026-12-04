@@ -363,10 +363,10 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
   }
   const cratePool = [];
   for (let i = 0; i < 6; i++) {
-    cratePool.push(mkBox(dynamicEntities, `Sokoban_Crate_${i}`, 'sokoban_crate', 'pbr_doorwood', [0, -10, 0], [1.34, 1.16, 1.34], [0.96, 0.78, 0.54], {
+    cratePool.push(mkBox(dynamicEntities, `Sokoban_Crate_${i}`, 'sokoban_crate', 'pbr_doorwood', [0, -10, 0], [1.34, 1.18, 1.34], [0.96, 0.78, 0.54], {
       kind: 13, disabled: true, solid: true, interactable: true, interact_type: 'sokoban_crate',
-      interact_label: '[E] Empurrar Caixa Sokoban',
-      extra: { sokobanBox: true, boxIndex: i, gridCol: 0, gridRow: 0, onGoal: false, animT: 1, startPos: [0, 0], targetPos: [0, 0] },
+      interact_label: '[Andar contra ou E] Empurrar Caixa Sokoban',
+      extra: { sokobanBox: true, boxIndex: i, gridCol: 0, gridRow: 0, onGoal: false, animT: 1, sokStartXZ: [0, 0], sokTargetXZ: [0, 0] },
     }));
   }
 
@@ -504,8 +504,8 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
         ent.pos[0] = wx; ent.pos[1] = 0.02; ent.pos[2] = wz;
         ent.gridCol = c; ent.gridRow = r;
         ent.animT = 1.0;
-        ent.startPos = [wx, wz];
-        ent.targetPos = [wx, wz];
+        ent.sokStartXZ = [wx, wz];
+        ent.sokTargetXZ = [wx, wz];
         state.boxes.push({ col: c, row: r, ent });
       } else {
         ent.disabled = true;
@@ -548,9 +548,9 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     state.history.push(state.boxes.map((x) => [x.col, x.row]));
     if (state.history.length > 80) state.history.shift();
 
-    b.ent.startPos = [b.ent.pos[0], b.ent.pos[2]];
+    b.ent.sokStartXZ = [b.ent.pos[0], b.ent.pos[2]];
     const [tx, tz] = cellToWorld(destC, destR);
-    b.ent.targetPos = [tx, tz];
+    b.ent.sokTargetXZ = [tx, tz];
     b.ent.animT = 0.0;
     b.col = destC;
     b.row = destR;
@@ -583,8 +583,8 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
       b.col = c; b.row = r;
       b.ent.gridCol = c; b.ent.gridRow = r;
       b.ent.pos[0] = wx; b.ent.pos[2] = wz;
-      b.ent.startPos = [wx, wz];
-      b.ent.targetPos = [wx, wz];
+      b.ent.sokStartXZ = [wx, wz];
+      b.ent.sokTargetXZ = [wx, wz];
       b.ent.animT = 1.0;
     }
     state.moves = Math.max(0, state.moves - 1);
@@ -639,10 +639,11 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     for (const b of state.boxes) {
       const e = b.ent;
       if (e.animT < 1.0) {
-        e.animT = Math.min(1.0, e.animT + dt * 4.8);
+        e.animT = Math.min(1.0, e.animT + dt * 5.2);
         const s = 1 - Math.pow(1 - e.animT, 3); // Cubic ease-out
-        e.pos[0] = e.startPos[0] + (e.targetPos[0] - e.startPos[0]) * s;
-        e.pos[2] = e.startPos[1] + (e.targetPos[1] - e.startPos[1]) * s;
+        e.pos[0] = e.sokStartXZ[0] + (e.sokTargetXZ[0] - e.sokStartXZ[0]) * s;
+        e.pos[1] = 0.02;
+        e.pos[2] = e.sokStartXZ[1] + (e.sokTargetXZ[1] - e.sokStartXZ[1]) * s;
       }
     }
 
@@ -675,12 +676,12 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
       const dx = e.pos[0] - player.x;
       const dz = e.pos[2] - player.z;
       const dist = Math.hypot(dx, dz);
-      if (dist > 1.28) continue;
+      if (dist > 1.42) continue;
       const [dc, dr] = cardinalPushFromPlayer(player, e);
       // Player must be pushing roughly aligned with the box normal AND centered along that face
       const align = wx * dc + wz * dr;
       const lateral = dc !== 0 ? Math.abs(dz) : Math.abs(dx);
-      if (align > 0.62 && lateral < 0.68) {
+      if (align > 0.55 && lateral < 0.74) {
         candidate = { idx: i, dc, dr, key: `${i}:${dc},${dr}` };
         break;
       }
@@ -689,7 +690,7 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     if (candidate) {
       if (state.pushHoldKey === candidate.key) {
         state.pushHoldTimer += dt;
-        if (state.pushHoldTimer >= 0.14) {
+        if (state.pushHoldTimer >= 0.08) {
           if (tryPushBox(candidate.idx, candidate.dc, candidate.dr)) {
             state.pushHoldTimer = -0.10; // Gentle cooldown before consecutive push
           } else {

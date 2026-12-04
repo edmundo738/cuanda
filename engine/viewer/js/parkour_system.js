@@ -106,6 +106,7 @@ function isClimbableWallEntity(e) {
   if (!e || e.disabled || !e.solid) return false;
   if (e.carrier_actor_id) return false;
   if (e.kind === 4) return false; // sloped ramps are walked, not wall-climbed
+  if (e.kind === 13 || e.sokobanBox) return false; // pushable Sokoban crates are pushed, not climbed!
   if (e.kind === 2 && e.state_open) return false;
   if (e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk' || e.tag === 'stairs') return false;
   if (e.tag === 'billboard' || e.tag === 'sign_pillar' || e.signSpec) return false;
