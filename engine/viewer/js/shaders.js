@@ -109,10 +109,30 @@ uniform float u_highlight;
 uniform int u_psx_mode;
 uniform int u_use_tex;
 uniform int u_has_shadow;
+uniform int u_use_pbr;
+uniform float u_roughness_val;
+uniform float u_metallic_val;
+uniform float u_normal_strength;
 uniform sampler2D u_tex;
+uniform sampler2D u_normal_map;
+uniform sampler2D u_rough_map;
 uniform sampler2DShadow u_shadow_map;
 
 out vec4 outColor;
+
+// Screen-space cotangent frame for tangent-space PBR Normal Mapping on any box, ramp, or GLB mesh!
+mat3 calcCotangentFrame(vec3 N, vec3 p, vec2 uv) {
+  vec3 dp1 = dFdx(p);
+  vec3 dp2 = dFdy(p);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-6);
+  return mat3(T * invmax, B * invmax, N);
+}
 
 float bayer2(float x, float y) {
   return mod(2.0 * x + 3.0 * y, 4.0);
@@ -140,21 +160,55 @@ float calcShadow(vec4 lp, vec3 n, vec3 ldir) {
 }
 
 void main() {
-  vec3 n = normalize(v_world_norm);
+  vec3 geomN = normalize(v_world_norm);
+  vec3 n = geomN;
   vec3 sunDir = normalize(vec3(0.46, 0.78, 0.42));
+  vec3 viewDir = normalize(u_cam_pos - v_world_pos);
   vec3 texCol = (u_use_tex == 1) ? texture(u_tex, v_uv).rgb : vec3(1.0);
   vec3 albedo = texCol * u_tint;
 
+  float rough = 0.72;
+  float metal = 0.0;
+  float matAO = 1.0;
+
+  if (u_use_pbr == 1) {
+    vec3 mapN = texture(u_normal_map, v_uv).xyz * 2.0 - 1.0;
+    float nStr = (u_normal_strength > 0.001) ? u_normal_strength : 0.75;
+    mapN.xy *= nStr;
+    mat3 TBN = calcCotangentFrame(geomN, -viewDir, v_uv);
+    n = normalize(TBN * mapN);
+    vec3 rSample = texture(u_rough_map, v_uv).rgb;
+    rough = clamp(rSample.r * max(0.15, u_roughness_val), 0.08, 0.98);
+    matAO = clamp(mix(1.0, rSample.g, 0.65), 0.45, 1.0);
+    metal = clamp(u_metallic_val, 0.0, 1.0);
+  }
+
   float ndl = max(dot(n, sunDir), 0.0);
-  float shadow = calcShadow(v_light_pos, n, sunDir);
-  vec3 viewDir = normalize(u_cam_pos - v_world_pos);
-  float rim = pow(1.0 - max(dot(n, viewDir), 0.0), 2.8);
-  vec3 hemi = mix(vec3(0.32, 0.27, 0.23), vec3(0.56, 0.64, 0.76), n.y * 0.5 + 0.5);
-  float ao = mix(0.84, 1.0, clamp(v_world_pos.y * 1.4, 0.0, 1.0));
-  vec3 sunCol = vec3(1.04, 0.94, 0.80) * ndl * mix(0.24, 1.0, shadow);
+  float shadow = calcShadow(v_light_pos, geomN, sunDir);
+  float ndv = max(dot(n, viewDir), 0.001);
+  float rim = pow(1.0 - ndv, 2.8);
+  vec3 hemi = mix(vec3(0.34, 0.29, 0.25), vec3(0.58, 0.66, 0.78), n.y * 0.5 + 0.5);
+  float ao = mix(0.84, 1.0, clamp(v_world_pos.y * 1.4, 0.0, 1.0)) * matAO;
+  vec3 sunCol = vec3(1.06, 0.96, 0.82) * ndl * mix(0.26, 1.0, shadow);
+
+  // PBR microfacet-style specular highlight + sky Fresnel reflection
+  vec3 specCol = vec3(0.0);
+  if (u_use_pbr == 1) {
+    vec3 halfVec = normalize(sunDir + viewDir);
+    float ndh = max(dot(n, halfVec), 0.0);
+    float shininess = mix(96.0, 8.0, rough * rough);
+    float specNorm = (shininess + 8.0) / 28.0;
+    vec3 F0 = mix(vec3(0.04), albedo, metal);
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - max(dot(halfVec, viewDir), 0.0), 5.0);
+    float specAmt = pow(ndh, shininess) * specNorm * (1.0 - rough * 0.65) * mix(0.25, 1.0, shadow);
+    vec3 skyReflect = mix(vec3(0.45, 0.55, 0.66), vec3(0.75, 0.86, 0.98), clamp(reflect(-viewDir, n).y * 0.5 + 0.5, 0.0, 1.0));
+    specCol = F * (vec3(1.04, 0.96, 0.84) * specAmt * 0.55 + skyReflect * (1.0 - rough) * 0.28);
+    albedo *= (1.0 - metal * 0.55);
+  }
+
   // Subtle stylized cool sky rim catches sculpted low-poly facets cleanly
   vec3 rimLight = vec3(0.58, 0.72, 0.88) * (rim * 0.14 * (0.35 + 0.65 * max(n.y, 0.0)));
-  vec3 lit = albedo * (hemi * 0.58 * ao + sunCol * 0.84) + rimLight;
+  vec3 lit = albedo * (hemi * 0.60 * ao + sunCol * 0.84) + specCol + rimLight;
 
   if (u_highlight > 0.01) {
     // Crisp golden Fresnel rim highlight — preserves character colors & sculpted facets (no beige washout!)
@@ -162,9 +216,9 @@ void main() {
   }
 
   float dist = length(u_cam_pos - v_world_pos);
-  float fog = clamp((dist - 22.0) / 52.0, 0.0, 1.0);
+  float fog = clamp((dist - 30.0) / 88.0, 0.0, 1.0);
   vec3 skyFog = vec3(0.68, 0.79, 0.91);
-  vec3 col = mix(lit, skyFog, fog * 0.80);
+  vec3 col = mix(lit, skyFog, fog * 0.76);
 
   if (u_psx_mode == 1) {
     float d = bayer4x4(gl_FragCoord.xy) / 32.0;

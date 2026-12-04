@@ -32,10 +32,12 @@ export const FACILITY_ZONES = [
   { id: 'ground_lab',   name: 'Zone D: Ground Contact Lab', pos: [41.0, 0.03, 25.0], yaw: Math.PI * 0.5 },
   { id: 'physics_lab',  name: 'Zone E: Physics & Combat Lab', pos: [68.0, 0.03, 25.0], yaw: Math.PI * 0.5 },
   { id: 'parkour',      name: 'Parkour & High-Wall Course', pos: [9.5, 0.0, 12.5], yaw: Math.PI * 0.5 },
+  { id: 'west_bridge',  name: 'Ponte Oeste -> Casa WFC', pos: [-18.5, 0.05, -7.2], yaw: -Math.PI * 0.5 },
+  { id: 'house_wfc',    name: 'Casa Moderna WFC (2 Andares)', pos: [-38.5, 0.05, -4.8], yaw: -Math.PI * 0.5 },
 ];
 
 export const FACILITY_WORLD_BOUNDS = {
-  minX: -19.2,
+  minX: -78.0,
   maxX: 95.2,
   minZ: -31.2,
   maxZ: 33.2,

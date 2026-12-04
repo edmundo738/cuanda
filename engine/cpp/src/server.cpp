@@ -786,8 +786,8 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
         if (ent->carrier_actor_id == "player_001" || ent->carrier_actor_id.empty()) {
             const bool was_held = (ent->carrier_actor_id == "player_001");
             ent->carrier_actor_id.clear();
-            const float dx = clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 96.0f);
-            const float dy = clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 16.0f);
+            const float dx = clampf(extract_json_float(body, "x", ent->position.x), -82.0f, 96.0f);
+            const float dy = clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 18.0f);
             const float dz = clampf(extract_json_float(body, "z", ent->position.z), -34.0f, 36.0f);
             ent->position = {dx, dy, dz};
             ent->rotation_y = extract_json_float(body, "rotation_y", ent->rotation_y);
@@ -807,8 +807,8 @@ std::string EngineServer::handle_action_json_locked(const std::string& body) {
         if (!ent && num_id > 0) ent = scene_.find_by_id(num_id);
         if (ent && ent->carrier_actor_id == "player_001") {
             ent->position = {
-                clampf(extract_json_float(body, "x", ent->position.x), -19.2f, 96.0f),
-                clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 16.0f),
+                clampf(extract_json_float(body, "x", ent->position.x), -82.0f, 96.0f),
+                clampf(extract_json_float(body, "y", ent->position.y), 0.0f, 18.0f),
                 clampf(extract_json_float(body, "z", ent->position.z), -34.0f, 36.0f),
             };
             ent->rotation_y = extract_json_float(body, "rotation_y", ent->rotation_y);
@@ -999,6 +999,30 @@ void EngineServer::handle_client(int client_fd) {
         } else {
             send_text(client_fd, 404, "Not Found", "application/json",
                       "{\"ok\":false,\"code\":\"ANIM_PACK_NOT_FOUND\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path.rfind("/assets/house_pack/", 0) == 0) {
+        std::string rel = path.substr(19); // e.g. "models/tree_oak.glb" or "textures/concrete-wall.jpg"
+        // Strict path validation (only models/* or textures/*, no traversal)
+        const bool valid_sub = (rel.rfind("models/", 0) == 0 || rel.rfind("textures/", 0) == 0);
+        const bool has_bad = (rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos);
+        if (!valid_sub || has_bad) {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"code\":\"INVALID_ASSET_PATH\"}", config_.cors_origin);
+            return;
+        }
+        std::vector<uint8_t> bytes;
+        if (read_file_bytes(config_.repo_root + "/assets/house_pack/" + rel, bytes)) {
+            std::string mime = "application/octet-stream";
+            if (rel.size() > 4 && rel.substr(rel.size() - 4) == ".glb") mime = "model/gltf-binary";
+            else if (rel.size() > 4 && rel.substr(rel.size() - 4) == ".jpg") mime = "image/jpeg";
+            else if (rel.size() > 4 && rel.substr(rel.size() - 4) == ".png") mime = "image/png";
+            send_http(client_fd, 200, "OK", mime, bytes.data(), bytes.size(), config_.cors_origin, "public, max-age=3600");
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json",
+                      "{\"ok\":false,\"code\":\"ASSET_NOT_FOUND\"}", config_.cors_origin);
         }
         return;
     }

@@ -211,7 +211,8 @@ export function probeWallAndLedge(player, sceneData, dirX, dirZ, maxDist = PARKO
         // Keep within outer playable world bounds (avoid vaulting outside perimeter into void!)
         const inTestGrounds = (vx >= -19.2 && vx <= 19.2 && vz >= -19.2 && vz <= 19.2);
         const inFacility = (vx >= 18.0 && vx <= 95.5 && vz >= -33.5 && vz <= 35.5);
-        if (inTestGrounds || inFacility) {
+        const inHouseEstate = (vx >= -77.5 && vx <= -19.0 && vz >= -25.5 && vz <= 21.5);
+        if (inTestGrounds || inFacility || inHouseEstate) {
           const gProbe = probeGroundAt(sceneData, vx, vz, topY + 0.3);
           const gy = (gProbe && typeof gProbe === 'object' && Number.isFinite(gProbe.y)) ? gProbe.y : 0.0;
           // If the far side is a steep drop (e.g. elevated bridge railing), release cleanly into natural gravity!

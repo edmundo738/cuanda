@@ -1,5 +1,5 @@
-import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=5.6';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=4.0';
+import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=5.7';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=5.7';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
 import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
@@ -30,7 +30,7 @@ import {
   stepAnimationGallery,
   stepDynamicProps,
   createSignTexture,
-} from '/js/facility_world.js?v=5.5';
+} from '/js/facility_world.js?v=5.7';
 import {
   createPlayerControllerState,
   triggerPlayerAction,
@@ -65,7 +65,10 @@ import {
 import {
   createParkourState,
   stepPlayerParkour,
-} from '/js/parkour_system.js?v=5.6';
+} from '/js/parkour_system.js?v=5.7';
+import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=5.7';
+import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
+import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.7';
 
 (() => {
   'use strict';
@@ -139,7 +142,13 @@ import {
     psxMode: gl.getUniformLocation(mainProg, 'u_psx_mode'),
     useTex: gl.getUniformLocation(mainProg, 'u_use_tex'),
     hasShadow: gl.getUniformLocation(mainProg, 'u_has_shadow'),
+    usePbr: gl.getUniformLocation(mainProg, 'u_use_pbr'),
+    roughnessVal: gl.getUniformLocation(mainProg, 'u_roughness_val'),
+    metallicVal: gl.getUniformLocation(mainProg, 'u_metallic_val'),
+    normalStrength: gl.getUniformLocation(mainProg, 'u_normal_strength'),
     tex: gl.getUniformLocation(mainProg, 'u_tex'),
+    normalMap: gl.getUniformLocation(mainProg, 'u_normal_map'),
+    roughMap: gl.getUniformLocation(mainProg, 'u_rough_map'),
     shadowMap: gl.getUniformLocation(mainProg, 'u_shadow_map'),
   };
   const smLoc = {
@@ -167,6 +176,23 @@ import {
   let dynamicProps = [];
   const facilityNavGrid = new FacilityNavGrid();
   const signTextures = new Map();
+
+  // Real PBR Material Library (Albedo + Sobel Normal Map + Roughness + AO) + Stylized GLB Nature Models
+  const pbrLib = createPbrMaterialLibrary(gl);
+  const staticGlbModels = new Map();
+  let staticGlbProps = [];
+  let houseWfcInfo = null;
+  const HOUSE_GLB_NAMES = [
+    'tree_oak', 'tree_birch', 'tree_pine', 'tree_sakura',
+    'grass_clump', 'flower_clump', 'fern_clump',
+    'plant_bush', 'plant_berry_bush', 'rock_cluster',
+    'psx_medkit', 'psx_battery', 'psx_crowbar',
+  ];
+  for (const name of HOUSE_GLB_NAMES) {
+    loadStaticGlb(gl, `/assets/house_pack/models/${name}.glb`)
+      .then((m) => staticGlbModels.set(name, m))
+      .catch((err) => console.warn(`[CUANDA][GLB] ${name}:`, err.message));
+  }
   const diagFlags = { showRoutes: false, showFootContacts: false, showColliders: false };
   let facilityInjected = false;
   let nextDevSpawnId = 6000;
@@ -823,7 +849,8 @@ import {
     // Main playable ground plane safety floor (prevents any sub-floor clipping on low-FPS frames!)
     const overPlayableFloor =
       (player.x >= -20.0 && player.x <= 20.0 && player.z >= -20.0 && player.z <= 20.0) ||
-      (player.x >= 18.0 && player.x <= 96.5 && player.z >= -34.5 && player.z <= 36.5);
+      (player.x >= 18.0 && player.x <= 96.5 && player.z >= -34.5 && player.z <= 36.5) ||
+      (player.x >= -78.5 && player.x <= -33.6 && player.z >= -26.5 && player.z <= 22.5);
     if (overPlayableFloor && player.y < 0.0) {
       player.y = 0.0;
       if (player.vy < 0) player.vy = 0;
@@ -1215,7 +1242,7 @@ import {
   let activePass = 'main';
   let curVP = null, curLightVP = null;
 
-  function drawVAO(vaoInfo, model, matName, tint, uvScale, uvMode, boxSize, highlight, useTex = true, overrideTex = null, doubleSided = false) {
+  function drawVAO(vaoInfo, model, matName, tint, uvScale, uvMode, boxSize, highlight, useTex = true, overrideTex = null, doubleSided = false, pbrMatName = null) {
     if (doubleSided) gl.disable(gl.CULL_FACE);
     if (activePass === 'shadow') {
       gl.uniformMatrix4fv(sLoc.model, false, model);
@@ -1230,14 +1257,70 @@ import {
     gl.uniform1i(mLoc.uvMode, uvMode);
     gl.uniform3f(mLoc.boxSize, boxSize[0], boxSize[1], boxSize[2]);
     gl.uniform1f(mLoc.highlight, highlight);
-    gl.uniform1i(mLoc.useTex, useTex ? 1 : 0);
-    if (useTex) {
-      const tex = overrideTex || textures.get(matName) || textures.get('concrete');
-      if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); }
+    const pm = (pbrMatName && pbrLib) ? pbrLib[pbrMatName] : null;
+    if (pm && useTex && !overrideTex) {
+      gl.uniform1i(mLoc.useTex, 1);
+      gl.uniform1i(mLoc.usePbr, 1);
+      gl.uniform1f(mLoc.roughnessVal, pm.roughness);
+      gl.uniform1f(mLoc.metallicVal, pm.metallic);
+      gl.uniform1f(mLoc.normalStrength, pm.normalStrength);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pm.albedoTex);
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, pm.normalTex);
+      gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, pm.roughTex);
+    } else {
+      gl.uniform1i(mLoc.usePbr, 0);
+      gl.uniform1i(mLoc.useTex, useTex ? 1 : 0);
+      if (useTex) {
+        const tex = overrideTex || textures.get(matName) || textures.get('concrete');
+        if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); }
+      }
     }
     gl.bindVertexArray(vaoInfo.vao);
     gl.drawElements(gl.TRIANGLES, vaoInfo.count, vaoInfo.idxType, 0);
     if (doubleSided) gl.enable(gl.CULL_FACE);
+  }
+
+  function renderStaticGlbProps() {
+    if (!staticGlbProps || staticGlbProps.length === 0) return;
+    for (const item of staticGlbProps) {
+      const mdl = staticGlbModels.get(item.model);
+      if (!mdl || !mdl.primitives) continue;
+      let m = mat4.translate(item.pos[0], item.pos[1], item.pos[2]);
+      if (item.rotY) m = mat4.mul(m, mat4.rotateY(item.rotY));
+      const sc = item.scale || 1.0;
+      m = mat4.mul(m, mat4.scale(sc, sc, sc));
+
+      if (activePass === 'shadow') {
+        gl.uniformMatrix4fv(sLoc.model, false, m);
+        for (const pr of mdl.primitives) {
+          if (pr.doubleSided) gl.disable(gl.CULL_FACE);
+          gl.bindVertexArray(pr.vao);
+          gl.drawArrays(gl.TRIANGLES, 0, pr.count);
+          if (pr.doubleSided) gl.enable(gl.CULL_FACE);
+        }
+        continue;
+      }
+
+      gl.uniformMatrix4fv(mLoc.model, false, m);
+      gl.uniform2f(mLoc.uvScale, 1, 1);
+      gl.uniform1i(mLoc.uvMode, 1);
+      gl.uniform3f(mLoc.boxSize, 1, 1, 1);
+      gl.uniform1f(mLoc.highlight, 0);
+      gl.uniform1i(mLoc.usePbr, 0);
+      for (const pr of mdl.primitives) {
+        if (pr.doubleSided) gl.disable(gl.CULL_FACE);
+        gl.uniform3fv(mLoc.tint, pr.color);
+        if (pr.tex) {
+          gl.uniform1i(mLoc.useTex, 1);
+          gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pr.tex);
+        } else {
+          gl.uniform1i(mLoc.useTex, 0);
+        }
+        gl.bindVertexArray(pr.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, pr.count);
+        if (pr.doubleSided) gl.enable(gl.CULL_FACE);
+      }
+    }
   }
 
   function drawPart(parentM, lx, ly, lz, sx, sy, sz, mat, tint, hl = 0, useTex = true) {
@@ -1275,22 +1358,41 @@ import {
       return;
     }
 
-    // 2. Sloped Ramp (kind = 4 — supports all 4 ramp_dir orientations [BUG-002]!)
+    // 2. Sloped Ramp (kind = 4 — supports all 4 ramp_dir orientations [BUG-002] + PBR!)
     if (e.kind === 4) {
       let m = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.scale(e.size[0], e.size[1], e.size[2]));
       const dir = Math.max(0, Math.min(3, e.ramp_dir || 0));
-      drawVAO(unitRampVAOs[dir], m, e.material, c, [0.5, 0.5], 0, e.size, hl, true);
+      const pm = e.pbrMat && pbrLib[e.pbrMat];
+      const uvs = e.uvScale || (pm ? pm.uvScale : [0.5, 0.5]);
+      drawVAO(unitRampVAOs[dir], m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat || null);
       return;
     }
 
-    // 3. Hinged Door (kind = 2) — local UV moves WITH door, ZERO texture swimming!
+    // 3. Hinged Door / Overhead Garage Door (kind = 2) — local UV moves WITH door, ZERO texture swimming!
     if (e.kind === 2) {
-      const hx = e.pos[0] - e.size[0] * 0.5;
-      let m = mat4.translate(hx, e.pos[1], e.pos[2]);
-      m = mat4.mul(m, mat4.rotateY(e.animAngle || 0));
-      m = mat4.mul(m, mat4.translate(e.size[0] * 0.5, 0, 0));
+      const pm = e.pbrMat && pbrLib[e.pbrMat];
+      const uvs = e.uvScale || (pm ? pm.uvScale : [0.5, 0.5]);
+      if (e.garageDoor) {
+        const lift = ((e.animAngle || 0) / 1.56) * Math.max(2.1, e.size[1] - 0.15);
+        const m = mat4.mul(mat4.translate(e.pos[0], (e.closedY ?? e.pos[1]) + lift, e.pos[2]), mat4.scale(e.size[0], e.size[1], e.size[2]));
+        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat || null);
+        return;
+      }
+      const isZAligned = e.size[2] > e.size[0];
+      let m;
+      if (isZAligned) {
+        const hz = e.pos[2] - e.size[2] * 0.5;
+        m = mat4.translate(e.pos[0], e.pos[1], hz);
+        m = mat4.mul(m, mat4.rotateY(e.animAngle || 0));
+        m = mat4.mul(m, mat4.translate(0, 0, e.size[2] * 0.5));
+      } else {
+        const hx = e.pos[0] - e.size[0] * 0.5;
+        m = mat4.translate(hx, e.pos[1], e.pos[2]);
+        m = mat4.mul(m, mat4.rotateY(e.animAngle || 0));
+        m = mat4.mul(m, mat4.translate(e.size[0] * 0.5, 0, 0));
+      }
       m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
-      drawVAO(unitBoxVAO, m, e.material, c, [0.5, 0.5], 0, e.size, hl, true);
+      drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat || null);
       return;
     }
 
@@ -1309,8 +1411,17 @@ import {
       return;
     }
 
-    // 5. Compound Chair (kind = 6): 4 legs + seat + cushion + backrest
+    // 5. Compound Chair / Modern House Sofa (kind = 6)
     if (e.kind === 6) {
+      if (e.houseZone && e.pbrMat) {
+        const pm = pbrLib[e.pbrMat];
+        const uvs = e.uvScale || (pm ? pm.uvScale : [0.7, 0.7]);
+        let m = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
+        if (e.rotation_y) m = mat4.mul(m, mat4.rotateY(e.rotation_y));
+        m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
+        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat);
+        return;
+      }
       const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
       const [w, h, d] = e.size;
       const seatY = 0.45, legW = 0.055;
@@ -1325,8 +1436,17 @@ import {
       return;
     }
 
-    // 6. Compound Bed (kind = 7): wooden frame + headboard + mattress + woven blanket + pillow
+    // 6. Compound Bed / Modern House Bed Mattress (kind = 7)
     if (e.kind === 7) {
+      if (e.houseZone && e.pbrMat) {
+        const pm = pbrLib[e.pbrMat];
+        const uvs = e.uvScale || (pm ? pm.uvScale : [0.8, 0.8]);
+        let m = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
+        if (e.rotation_y) m = mat4.mul(m, mat4.rotateY(e.rotation_y));
+        m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
+        drawVAO(unitBoxVAO, m, e.material, c, uvs, 0, e.size, hl, true, null, false, e.pbrMat);
+        return;
+      }
       const base = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.rotateY(e.rotation_y || 0));
       const [w, h, d] = e.size;
       drawPart(base, 0, 0.12, 0, w, 0.16, d, 'wood', [0.88, 0.80, 0.72], hl);
@@ -1377,11 +1497,15 @@ import {
       return;
     }
 
-    // 9. Standard Architectural Box (Road uses centered UV mode 2; everything else aligned local mode 0)
-    const uvMode = (e.material === 'asphalt') ? 2 : 0;
-    const uvScale = e.material === 'concrete' ? [0.35, 0.35] : [0.5, 0.5];
-    const m = mat4.mul(mat4.translate(e.pos[0], e.pos[1], e.pos[2]), mat4.scale(e.size[0], e.size[1], e.size[2]));
-    drawVAO(unitBoxVAO, m, e.material, c, uvScale, uvMode, e.size, hl, true);
+    // 9. Standard Architectural Box (supports real PBR Normal+Roughness+AO materials & paintings!)
+    const pm = e.pbrMat && pbrLib[e.pbrMat];
+    const isPainting = e.pbrMat && e.pbrMat.startsWith('pbr_paint_');
+    const uvMode = isPainting ? 1 : ((e.material === 'asphalt' && !pm) ? 2 : 0);
+    const uvScale = e.uvScale || (pm ? pm.uvScale : (e.material === 'concrete' ? [0.35, 0.35] : [0.5, 0.5]));
+    let m = mat4.translate(e.pos[0], e.pos[1], e.pos[2]);
+    if (e.rotation_y) m = mat4.mul(m, mat4.rotateY(e.rotation_y));
+    m = mat4.mul(m, mat4.scale(e.size[0], e.size[1], e.size[2]));
+    drawVAO(unitBoxVAO, m, e.material, c, uvScale, uvMode, e.size, hl, true, null, false, e.pbrMat || null);
   }
 
   function ensureNpcSkinInstance(npc) {
@@ -2151,12 +2275,36 @@ import {
 
   function applyScene(data, isSceneReset = false) {
     sceneData = data;
-    // Inject non-destructive CÚANDA ANIMATION & PHYSICS RESEARCH FACILITY east of Test_Grounds (+X)!
+    // Inject non-destructive CÚANDA ANIMATION & PHYSICS RESEARCH FACILITY (+X) & WFC MODERN HOUSE ESTATE (-X)!
     if (!facilityInjected) {
       facilityInjected = true;
+      // Open clean 5.8m road portals at z=-7.2 in Arena_West_Wall & Arena_East_Wall so both Bridges connect seamlessly!
+      for (const wallName of ['Arena_West_Wall', 'Arena_East_Wall']) {
+        const w = sceneData.entities.find((e) => e.name === wallName);
+        if (w && w.size[2] > 30) {
+          // South segment: z in [-4.2 .. +19.6] (length 23.8m, center +7.7m)
+          w.pos[2] = 7.7;
+          w.size[2] = 23.8;
+          // North segment: z in [-19.6 .. -10.2] (length 9.4m, center -14.9m)
+          sceneData.entities.push({
+            ...w,
+            id: (wallName === 'Arena_West_Wall' ? 991 : 992),
+            entity_id: wallName.toLowerCase() + '_north',
+            name: wallName + '_North',
+            pos: [w.pos[0], w.pos[1], -14.9],
+            size: [w.size[0], w.size[1], 9.4],
+          });
+        }
+      }
       const fac = buildFacilityExpansion(1000);
       for (const fe of fac.entities) sceneData.entities.push(fe);
       dynamicProps = fac.dynamicProps;
+
+      const house = buildWfcModernHouseAndTerrain(2600, 2026);
+      for (const he of house.entities) sceneData.entities.push(he);
+      staticGlbProps = house.staticGlbProps;
+      houseWfcInfo = house.wfc;
+
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       maybeBuildGallery();
     }
@@ -2377,6 +2525,7 @@ import {
       activePass = 'shadow';
       if (sceneData) {
         for (const e of sceneData.entities) renderEntity(e);
+        renderStaticGlbProps();
         renderDynamicProps();
         for (const n of npcs) renderNpc(n);
         if (player.rigSkinFlat) {
@@ -2404,12 +2553,16 @@ import {
     gl.uniform1i(mLoc.hasShadow, shadowOK ? 1 : 0);
     gl.uniform1i(mLoc.tex, 0);
     gl.uniform1i(mLoc.shadowMap, 1);
+    gl.uniform1i(mLoc.normalMap, 2);
+    gl.uniform1i(mLoc.roughMap, 3);
+    gl.uniform1i(mLoc.usePbr, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 
     activePass = 'main';
     if (sceneData) {
       for (const e of sceneData.entities) renderEntity(e);
+      renderStaticGlbProps();
       renderDynamicProps();
       for (const n of npcs) renderNpc(n);
       // Render Playable Ana in Third Person & Free Cam (hide in First Person so head/hair NEVER obstruct view!)

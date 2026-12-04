@@ -175,7 +175,7 @@ export function computePlacementSpot(ent, player, sceneData, probeGroundFn = pro
   const sz = ent.size || [0.3, 0.3, 0.3];
   const reach = isHeavyCarryEntity(ent) ? (0.72 + Math.max(sz[0], sz[2]) * 0.45) : 0.78;
 
-  const tx = Math.max(-19.0, Math.min(96.0, player.x + sinY * reach));
+  const tx = Math.max(-78.0, Math.min(96.0, player.x + sinY * reach));
   const tz = Math.max(-34.0, Math.min(36.0, player.z - cosY * reach));
   const ty = probePlacementHeight(tx, tz, player.y || 0, sceneData, ent.id, probeGroundFn);
 
@@ -203,7 +203,7 @@ export function stepThrownEntities(thrownList, dt, sceneData, onLand = null) {
     t.vy -= 14.5 * dt;
     const prevX = ent.pos[0];
     const prevZ = ent.pos[2];
-    let nextX = Math.max(-19.2, Math.min(96.0, prevX + t.vx * dt));
+    let nextX = Math.max(-78.0, Math.min(96.0, prevX + t.vx * dt));
     let nextZ = Math.max(-34.0, Math.min(36.0, prevZ + t.vz * dt));
     const nextY = ent.pos[1] + t.vy * dt;
 
