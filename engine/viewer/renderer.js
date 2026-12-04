@@ -1,5 +1,5 @@
-import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=5.7';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=5.7';
+import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=6.0';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, SKY_VS, SKY_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=6.0';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
 import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
@@ -66,9 +66,9 @@ import {
   createParkourState,
   stepPlayerParkour,
 } from '/js/parkour_system.js?v=5.7';
-import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=5.7';
+import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
-import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
+import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
 
 (() => {
   'use strict';
@@ -113,16 +113,28 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
                    gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
   const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
 
-  let shadowProg, mainProg, skinShadowProg, skinMainProg;
+  let shadowProg, mainProg, skinShadowProg, skinMainProg, skyProg;
   try {
     shadowProg     = linkProgram(gl, SHADOW_VS, SHADOW_FS);
     mainProg       = linkProgram(gl, MAIN_VS, MAIN_FS);
     skinShadowProg = linkProgram(gl, SKIN_SHADOW_VS, SHADOW_FS);
     skinMainProg   = linkProgram(gl, SKIN_MAIN_VS, MAIN_FS);
+    skyProg        = linkProgram(gl, SKY_VS, SKY_FS);
   } catch (err) {
     showFatalError(err.message || String(err));
     return;
   }
+  const skyVao = gl.createVertexArray();
+  const skyLoc = {
+    invVP:       gl.getUniformLocation(skyProg, 'u_inv_vp'),
+    camPos:      gl.getUniformLocation(skyProg, 'u_cam_pos'),
+    sunDir:      gl.getUniformLocation(skyProg, 'u_sun_dir'),
+    skyZenith:   gl.getUniformLocation(skyProg, 'u_sky_zenith'),
+    skyHorizon:  gl.getUniformLocation(skyProg, 'u_sky_horizon'),
+    sunCol:      gl.getUniformLocation(skyProg, 'u_sun_col'),
+    time:        gl.getUniformLocation(skyProg, 'u_time'),
+    nightFactor: gl.getUniformLocation(skyProg, 'u_night_factor'),
+  };
   const sLoc = { lightVP: gl.getUniformLocation(shadowProg, 'u_light_vp'), model: gl.getUniformLocation(shadowProg, 'u_model') };
   const ssLoc = {
     lightVP: gl.getUniformLocation(skinShadowProg, 'u_light_vp'),
@@ -146,6 +158,12 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
     roughnessVal: gl.getUniformLocation(mainProg, 'u_roughness_val'),
     metallicVal: gl.getUniformLocation(mainProg, 'u_metallic_val'),
     normalStrength: gl.getUniformLocation(mainProg, 'u_normal_strength'),
+    sunDir: gl.getUniformLocation(mainProg, 'u_sun_dir'),
+    sunCol: gl.getUniformLocation(mainProg, 'u_sun_col'),
+    skyZenith: gl.getUniformLocation(mainProg, 'u_sky_zenith'),
+    skyHorizon: gl.getUniformLocation(mainProg, 'u_sky_horizon'),
+    nightFactor: gl.getUniformLocation(mainProg, 'u_night_factor'),
+    isCharacter: gl.getUniformLocation(mainProg, 'u_is_character'),
     tex: gl.getUniformLocation(mainProg, 'u_tex'),
     normalMap: gl.getUniformLocation(mainProg, 'u_normal_map'),
     roughMap: gl.getUniformLocation(mainProg, 'u_rough_map'),
@@ -162,9 +180,56 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
     psxMode: gl.getUniformLocation(skinMainProg, 'u_psx_mode'),
     useTex: gl.getUniformLocation(skinMainProg, 'u_use_tex'),
     hasShadow: gl.getUniformLocation(skinMainProg, 'u_has_shadow'),
+    usePbr: gl.getUniformLocation(skinMainProg, 'u_use_pbr'),
+    sunDir: gl.getUniformLocation(skinMainProg, 'u_sun_dir'),
+    sunCol: gl.getUniformLocation(skinMainProg, 'u_sun_col'),
+    skyZenith: gl.getUniformLocation(skinMainProg, 'u_sky_zenith'),
+    skyHorizon: gl.getUniformLocation(skinMainProg, 'u_sky_horizon'),
+    nightFactor: gl.getUniformLocation(skinMainProg, 'u_night_factor'),
+    isCharacter: gl.getUniformLocation(skinMainProg, 'u_is_character'),
     tex: gl.getUniformLocation(skinMainProg, 'u_tex'),
     shadowMap: gl.getUniformLocation(skinMainProg, 'u_shadow_map'),
   };
+
+  let curAnimeAtmo = {
+    sunDir: [0.46, 0.78, 0.42],
+    sunCol: [1.14, 1.00, 0.86],
+    skyZenith: [0.16, 0.46, 0.92],
+    skyHorizon: [0.68, 0.88, 1.00],
+    nightFactor: 0.0,
+    timeSec: 0.0,
+  };
+
+  function computeAnimeAtmosphere(dayNight, nowSec) {
+    const phase = dayNight.phase || 'day';
+    const sunElev = Math.max(0.18, dayNight.sunElevation ?? 0.75);
+    const sx = 0.48, sy = sunElev, sz = 0.42;
+    const sl = Math.hypot(sx, sy, sz) || 1;
+    let skyZenith, skyHorizon, sunCol, nightFactor = 0.0;
+    if (phase === 'dawn') {
+      skyZenith  = [0.22, 0.36, 0.76];
+      skyHorizon = [1.02, 0.74, 0.62];
+      sunCol     = [1.18, 0.86, 0.64];
+      nightFactor = 0.18;
+    } else if (phase === 'dusk') {
+      skyZenith  = [0.18, 0.24, 0.62];
+      skyHorizon = [1.04, 0.62, 0.48];
+      sunCol     = [1.22, 0.76, 0.46];
+      nightFactor = 0.24;
+    } else if (phase === 'night') {
+      skyZenith  = [0.05, 0.09, 0.24];
+      skyHorizon = [0.14, 0.22, 0.42];
+      sunCol     = [0.48, 0.62, 0.92];
+      nightFactor = 0.92;
+    } else {
+      // Vibrant Makoto Shinkai / Genshin clear anime afternoon sky!
+      skyZenith  = [0.14, 0.44, 0.94];
+      skyHorizon = [0.66, 0.89, 1.02];
+      sunCol     = [1.16, 1.02, 0.86];
+      nightFactor = 0.0;
+    }
+    return { sunDir: [sx / sl, sy / sl, sz / sl], sunCol, skyZenith, skyHorizon, nightFactor, timeSec: nowSec };
+  }
 
   // Hardware-skinned rigged GLB characters (mapped by NPC id: 2 = Ana, ALSO main player Ana!) + Real CC0 Retargeted Animation Packs
   const riggedNpcModels = {};
@@ -1790,6 +1855,13 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
       gl.uniform1f(smLoc.highlight, hl);
       gl.uniform1i(smLoc.psxMode, psxMode ? 1 : 0);
       gl.uniform1i(smLoc.hasShadow, shadowOK ? 1 : 0);
+      gl.uniform1i(smLoc.usePbr, 0);
+      gl.uniform1i(smLoc.isCharacter, 1);
+      gl.uniform3fv(smLoc.sunDir, curAnimeAtmo.sunDir);
+      gl.uniform3fv(smLoc.sunCol, curAnimeAtmo.sunCol);
+      gl.uniform3fv(smLoc.skyZenith, curAnimeAtmo.skyZenith);
+      gl.uniform3fv(smLoc.skyHorizon, curAnimeAtmo.skyHorizon);
+      gl.uniform1f(smLoc.nightFactor, curAnimeAtmo.nightFactor);
       gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
       gl.uniform1i(smLoc.tex, 0);
       gl.uniform1i(smLoc.shadowMap, 1);
@@ -1840,11 +1912,13 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
     gl.uniform3f(mLoc.boxSize, 1.0, 1.0, 1.0);
     gl.uniform1f(mLoc.highlight, hl);
     gl.uniform1i(mLoc.useTex, 0);
+    gl.uniform1i(mLoc.isCharacter, 1);
     gl.bindVertexArray(inst.vao);
     for (const g of inst.groups) {
       gl.uniform3fv(mLoc.tint, palette[g.mat] || npc.skin);
       gl.drawElements(gl.TRIANGLES, g.count, inst.idxType, g.offset * idxBytes);
     }
+    gl.uniform1i(mLoc.isCharacter, 0);
   }
 
   // Reusable GPU-skinned renderer for Ana (19-bone GLB: Main Player + 38 Gallery Dolls + Facility NPCs!)
@@ -1877,6 +1951,13 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
     gl.uniform1f(smLoc.highlight, hl);
     gl.uniform1i(smLoc.psxMode, psxMode ? 1 : 0);
     gl.uniform1i(smLoc.hasShadow, shadowOK ? 1 : 0);
+    gl.uniform1i(smLoc.usePbr, 0);
+    gl.uniform1i(smLoc.isCharacter, 1);
+    gl.uniform3fv(smLoc.sunDir, curAnimeAtmo.sunDir);
+    gl.uniform3fv(smLoc.sunCol, curAnimeAtmo.sunCol);
+    gl.uniform3fv(smLoc.skyZenith, curAnimeAtmo.skyZenith);
+    gl.uniform3fv(smLoc.skyHorizon, curAnimeAtmo.skyHorizon);
+    gl.uniform1f(smLoc.nightFactor, curAnimeAtmo.nightFactor);
     gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
     gl.uniform1i(smLoc.tex, 0);
     gl.uniform1i(smLoc.shadowMap, 1);
@@ -2672,14 +2753,36 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
 
-    // Pass 2: Main Coherent Modernized-PSX Forward Render
+    // Pass 2: Anime-Realistic Stylized Sky Dome + Forward PBR-Cel Render
+    curAnimeAtmo = computeAnimeAtmosphere(dayNight, now * 0.001);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(dayNight.skyColor[0], dayNight.skyColor[1], dayNight.skyColor[2], 1.0);
+    gl.clearColor(curAnimeAtmo.skyHorizon[0], curAnimeAtmo.skyHorizon[1], curAnimeAtmo.skyHorizon[2], 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
     curVP = mat4.mul(proj, mat4.lookAt(cam.eye, cam.target, [0, 1, 0]));
+    const invVP = mat4.invert(curVP);
 
+    // 2a. Render Procedural Anime Sky Dome (Makoto Shinkai clouds, solar halo, day/night stars!)
+    gl.depthMask(false);
+    gl.depthFunc(gl.LEQUAL);
+    gl.disable(gl.CULL_FACE);
+    gl.useProgram(skyProg);
+    gl.uniformMatrix4fv(skyLoc.invVP, false, invVP);
+    gl.uniform3fv(skyLoc.camPos, cam.eye);
+    gl.uniform3fv(skyLoc.sunDir, curAnimeAtmo.sunDir);
+    gl.uniform3fv(skyLoc.skyZenith, curAnimeAtmo.skyZenith);
+    gl.uniform3fv(skyLoc.skyHorizon, curAnimeAtmo.skyHorizon);
+    gl.uniform3fv(skyLoc.sunCol, curAnimeAtmo.sunCol);
+    gl.uniform1f(skyLoc.time, curAnimeAtmo.timeSec);
+    gl.uniform1f(skyLoc.nightFactor, curAnimeAtmo.nightFactor);
+    gl.bindVertexArray(skyVao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.CULL_FACE);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+
+    // 2b. Main Anime-Realistic Stylized PBR Pass
     gl.useProgram(mainProg);
     gl.uniformMatrix4fv(mLoc.vp, false, curVP);
     gl.uniformMatrix4fv(mLoc.lightVP, false, curLightVP);
@@ -2691,6 +2794,12 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=5.8';
     gl.uniform1i(mLoc.normalMap, 2);
     gl.uniform1i(mLoc.roughMap, 3);
     gl.uniform1i(mLoc.usePbr, 0);
+    gl.uniform1i(mLoc.isCharacter, 0);
+    gl.uniform3fv(mLoc.sunDir, curAnimeAtmo.sunDir);
+    gl.uniform3fv(mLoc.sunCol, curAnimeAtmo.sunCol);
+    gl.uniform3fv(mLoc.skyZenith, curAnimeAtmo.skyZenith);
+    gl.uniform3fv(mLoc.skyHorizon, curAnimeAtmo.skyHorizon);
+    gl.uniform1f(mLoc.nightFactor, curAnimeAtmo.nightFactor);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 

@@ -10,6 +10,7 @@
 #include "cuanda/physics.hpp"
 #include "cuanda/rasterizer.hpp"
 #include "cuanda/rhi.hpp"
+#include "cuanda/sics.hpp"
 #include "cuanda/smart_object.hpp"
 #include "cuanda/spatial_hash.hpp"
 #include "cuanda/texture_baker.hpp"
@@ -732,6 +733,32 @@ int main() {
                   a2.held_entity_id == key->entity_id,
                   "Cancelamento com objeto na mão encaminha ReturnItem navegável sem teletransportar prop");
         }
+    }
+
+    // 16. SICS — Spatial Intelligence & Construction System (Independent Validator + Parametric Stair Planner)
+    {
+        sics::SicsWorldModel house;
+        house.populate_cuanda_modern_house();
+        const auto rep = house.validate();
+        check(rep.status == sics::ValidationStatus::Pass && rep.hard_violations == 0 && rep.functional_violations == 0,
+              "SICS: Casa Moderna de 2 Andares passa 100% na validação geométrica, topológica e funcional");
+        check(rep.room_count == 11 && rep.stair_count == 1 && rep.relation_count >= 15,
+              "SICS: Grafo semântico & topológico regista todas as divisões, escada e relações");
+
+        const auto plan = sics::SicsWorldModel::plan_staircase({0.20f, 3.40f, 5.20f, 1.80f, 0.20f, 0.28f, 2.05f});
+        check(plan.feasible && plan.layout == "straight" && plan.step_count == 16 && std::fabs(plan.step_rise - 0.20f) < 0.01f,
+              "SICS: Planejador paramétrico de escadas calcula 16 degraus ergonômicos (0.20m x 0.30m)");
+
+        // Independent defect detection: introduce floating/upside-down painting & door-blocking counter
+        sics::SicsWorldModel broken;
+        broken.populate_cuanda_modern_house();
+        broken.add_object({"Bad_Floating_Painting", "painting", "F0_Living", "GF_Int_Garage_S", 0,
+                           {-55.0f, 1.6f, 1.5f, -54.0f, 2.4f, 1.6f}, {}, false, true, false, 0.0f});
+        broken.add_object({"Bad_Door_Blocker", "counter", "F0_Kitchen", "", 0,
+                           {-65.8f, 0.2f, 1.4f, -65.1f, 1.1f, 2.6f}, {}, false, false, true, 0.0f});
+        const auto bad_rep = broken.validate();
+        check(bad_rep.status == sics::ValidationStatus::Fail && bad_rep.hard_violations >= 2 && bad_rep.functional_violations >= 1,
+              "SICS: Validador Independente detecta quadro flutuando, quadro invertido e bancada bloqueando porta");
     }
 
     std::cout << "\nResumo: " << g_pass << " PASSOU | " << g_fail << " FALHOU\n";

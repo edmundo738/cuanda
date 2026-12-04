@@ -3,6 +3,7 @@
 #include "cuanda/cuanda_ffi.h"
 #include "cuanda/persistence.hpp"
 #include "cuanda/rasterizer.hpp"
+#include "cuanda/sics.hpp"
 #include "cuanda/texture_baker.hpp"
 
 #include <arpa/inet.h>
@@ -1405,6 +1406,43 @@ void EngineServer::handle_client(int client_fd) {
                 return;
             }
         }
+    }
+
+    // SICS — Spatial Intelligence & Construction System API (/api/sics/*)
+    if (method == "GET" && path == "/api/sics/report") {
+        sics::SicsWorldModel model;
+        model.populate_cuanda_modern_house();
+        send_text(client_fd, 200, "OK", "application/json", model.summary_json(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/sics/plan_staircase") {
+        auto extract_f = [&](const std::string& key, float def_v) -> float {
+            const std::string pat = "\"" + key + "\"";
+            size_t pos = body.find(pat);
+            if (pos == std::string::npos) return def_v;
+            pos = body.find(':', pos + pat.size());
+            if (pos == std::string::npos) return def_v;
+            try { return std::stof(body.substr(pos + 1)); } catch (...) { return def_v; }
+        };
+        sics::StairPlanRequest req;
+        req.y_bottom = extract_f("y_bottom", 0.20f);
+        req.y_top = extract_f("y_top", 3.40f);
+        req.avail_length = extract_f("avail_length", 5.00f);
+        req.avail_width = extract_f("avail_width", 1.80f);
+        const auto plan = sics::SicsWorldModel::plan_staircase(req);
+        std::ostringstream out;
+        out << "{\"feasible\":" << (plan.feasible ? "true" : "false")
+            << ",\"layout\":\"" << plan.layout << "\""
+            << ",\"step_count\":" << plan.step_count
+            << ",\"step_rise\":" << plan.step_rise
+            << ",\"step_run\":" << plan.step_run
+            << ",\"total_run\":" << plan.total_run
+            << ",\"required_opening_length\":" << plan.required_opening_length
+            << ",\"required_opening_width\":" << plan.required_opening_width
+            << ",\"reason\":\"" << plan.reason << "\"}";
+        send_text(client_fd, 200, "OK", "application/json", out.str(), config_.cors_origin);
+        return;
     }
 
     // Engine AI / Developer Diagnostics API (/api/eai/*)

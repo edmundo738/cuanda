@@ -88,12 +88,14 @@ function uploadDataTex(gl, pixels, size, repeat = true) {
   return tex;
 }
 
-function loadImageIntoTex(gl, tex, url, repeat = true) {
+function loadImageIntoTex(gl, tex, url, repeat = true, flipY = false) {
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.onload = () => {
     gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, flipY ? 1 : 0);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, repeat ? gl.REPEAT : gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -278,12 +280,13 @@ export function createPbrMaterialLibrary(gl) {
   const registerRemotePbr = (name, baseFile, opts = {}) => {
     const entry = registerProcedural(name, opts.fallbackKind || 'stone', opts);
     const repeat = opts.repeat !== false;
-    loadImageIntoTex(gl, entry.albedoTex, `/assets/house_pack/textures/${baseFile}.jpg`, repeat);
+    const flipY = opts.flipY === true;
+    loadImageIntoTex(gl, entry.albedoTex, `/assets/house_pack/textures/${baseFile}.jpg`, repeat, flipY);
     if (opts.hasNormal !== false) {
-      loadImageIntoTex(gl, entry.normalTex, `/assets/house_pack/textures/${baseFile}.normal.jpg`, repeat);
+      loadImageIntoTex(gl, entry.normalTex, `/assets/house_pack/textures/${baseFile}.normal.jpg`, repeat, flipY);
     }
     if (opts.hasRough !== false) {
-      loadImageIntoTex(gl, entry.roughTex, `/assets/house_pack/textures/${baseFile}.roughness.jpg`, repeat);
+      loadImageIntoTex(gl, entry.roughTex, `/assets/house_pack/textures/${baseFile}.roughness.jpg`, repeat, flipY);
     }
     return entry;
   };
@@ -298,10 +301,10 @@ export function createPbrMaterialLibrary(gl) {
   registerRemotePbr('pbr_roof',     'roof-tiles',      { roughness: 0.62, metallic: 0.08, normalStrength: 0.90, uvScale: [0.45, 0.45] });
   registerRemotePbr('pbr_carpet',   'carpet-tile',     { roughness: 0.94, metallic: 0.0,  normalStrength: 0.72, uvScale: [0.80, 0.80], fallbackKind: 'fabric' });
 
-  // Real framed paintings from Nsambo (stretched 1:1 per frame!)
-  registerRemotePbr('pbr_paint_forest',    'painting-forest',    { hasNormal: false, hasRough: false, roughness: 0.45, normalStrength: 0.2, repeat: false, uvScale: [1, 1] });
-  registerRemotePbr('pbr_paint_mountains', 'painting-mountains', { hasNormal: false, hasRough: false, roughness: 0.45, normalStrength: 0.2, repeat: false, uvScale: [1, 1] });
-  registerRemotePbr('pbr_paint_ship',      'painting-ship',      { hasNormal: false, hasRough: false, roughness: 0.45, normalStrength: 0.2, repeat: false, uvScale: [1, 1] });
+  // Real framed paintings from Nsambo (stretched 1:1 per frame, flipY=true so ALWAYS right-side up!)
+  registerRemotePbr('pbr_paint_forest',    'painting-forest',    { hasNormal: false, hasRough: false, roughness: 0.42, normalStrength: 0.12, repeat: false, flipY: true, uvScale: [1, 1] });
+  registerRemotePbr('pbr_paint_mountains', 'painting-mountains', { hasNormal: false, hasRough: false, roughness: 0.42, normalStrength: 0.12, repeat: false, flipY: true, uvScale: [1, 1] });
+  registerRemotePbr('pbr_paint_ship',      'painting-ship',      { hasNormal: false, hasRough: false, roughness: 0.42, normalStrength: 0.12, repeat: false, flipY: true, uvScale: [1, 1] });
 
   return lib;
 }

@@ -29,6 +29,7 @@ set(CUANDA_CORE_SOURCES
     src/rhi_software.cpp
     src/rhi_vulkan.cpp
     src/rhi_dx12.cpp
+    src/sics.cpp
     src/cuanda_ffi.cpp
 )
 

@@ -73,13 +73,13 @@ await runTest('WFC-03: Coerência arquitetônica completa da Casa de 2 Andares (
   assert.ok(doors.length >= 8, `Expected >= 8 interactive doors, got ${doors.length}`);
   assert.ok(garageDoor, 'Interactive garage sectional door must exist');
 
-  // Walkable 13-step interior staircase connecting y1=0.20m -> y2=3.40m with <= 0.26m per step!
+  // Walkable SICS 16-step ergonomic interior staircase connecting y1=0.20m -> y2=3.40m (0.20m per step!)
   const steps = byName('House_Stair_Step_');
-  assert.equal(steps.length, 13, 'Interior staircase must have 13 steps');
+  assert.equal(steps.length, 16, 'Interior SICS staircase must have 16 ergonomic steps');
   let prevTop = HOUSE_LOT_ORIGIN.baseY;
   for (const st of steps) {
     const top = st.pos[1] + st.size[1];
-    assert.ok(top - prevTop <= 0.27 && top - prevTop > 0.15, `Step rise must be comfortably walkable (${(top - prevTop).toFixed(3)}m)`);
+    assert.ok(top - prevTop <= 0.22 && top - prevTop > 0.16, `Step rise must be ergonomically walkable (${(top - prevTop).toFixed(3)}m)`);
     prevTop = top;
   }
   assert.ok(Math.abs(prevTop - (HOUSE_LOT_ORIGIN.baseY + HOUSE_LOT_ORIGIN.floorH)) < 0.05, 'Top step must meet 2nd floor slab seamlessly');
@@ -229,6 +229,73 @@ await runTest('WFC-09: Física sólida em todas as pedras, troncos de árvores e
   assert.equal(treeCols.length, glbTrees.length, `Every GLB tree must have a solid trunk collider (${treeCols.length}/${glbTrees.length})`);
   assert.equal(bushCols.length, glbBushes.length, `Every GLB bush must have a solid collider (${bushCols.length}/${glbBushes.length})`);
   return `Solid physics colliders active for ${rockCols.length} rocks, ${treeCols.length} trees, ${bushCols.length} bushes`;
+});
+
+await runTest('SICS-01: SICS JS + API C++20 (/api/sics/report & plan_staircase) validam casa, escada e quadros 100% PASS', async () => {
+  const built = buildWfcModernHouseAndTerrain({ nextId: 9100 });
+  assert.ok(built.sicsReport, 'buildWfcModernHouseAndTerrain must return sicsReport');
+  assert.equal(built.sicsReport.status, 'PASS', `JS SICS report failed: ${JSON.stringify(built.sicsReport.violations)}`);
+  assert.equal(built.sicsReport.hardViolations, 0);
+  assert.equal(built.sicsReport.functionalViolations, 0);
+
+  // All 3 paintings must have painting=true, uvRightSideUp=true, and matching 3D frame!
+  const paintings = built.entities.filter((e) => e.painting === true);
+  assert.equal(paintings.length, 3, `Expected 3 SICS wall-mounted paintings, got ${paintings.length}`);
+  for (const p of paintings) {
+    assert.equal(p.uvRightSideUp, true, `${p.name} must be right-side up`);
+  }
+
+  // Verify live C++20 SICS REST API!
+  const repRes = await fetch(`${BASE_URL}/api/sics/report`);
+  assert.equal(repRes.status, 200, 'GET /api/sics/report must return HTTP 200');
+  const repJson = await repRes.json();
+  assert.equal(repJson.validation.status, 'PASS');
+  assert.equal(repJson.validation.hard_violations, 0);
+  assert.equal(repJson.validation.functional_violations, 0);
+
+  const stairRes = await fetch(`${BASE_URL}/api/sics/plan_staircase`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ y_bottom: 0.20, y_top: 3.40, avail_length: 5.0, avail_width: 1.80 }),
+  });
+  assert.equal(stairRes.status, 200, 'POST /api/sics/plan_staircase must return HTTP 200');
+  const stairJson = await stairRes.json();
+  assert.equal(stairJson.feasible, true);
+  assert.equal(stairJson.layout, 'straight');
+  assert.equal(stairJson.step_count, 16);
+  return `JS SICS PASS (${built.sicsReport.counts.relations} relations) + C++20 /api/sics/report PASS + 16-step ergonomic stair`;
+});
+
+await runTest('SICS-02: Validador Independente JS detecta quadro flutuando, quadro invertido e porta bloqueada', async () => {
+  const { SicsSpatialEngine } = await import('../../engine/viewer/js/sics_kernel.js');
+  const eng = new SicsSpatialEngine();
+  eng.registerWall('W1', 0, 0, 0, 6, 0, 0, 3.2, 0.22, true);
+  eng.registerOpening({ id: 'D1', wallId: 'W1', kind: 'door', floorIndex: 0, cx: 3, cy: 0, cz: 0, width: 1.2, height: 2.2, swingClearance: 1.0 });
+  eng.registerObject({ id: 'BadArt', type: 'painting', roomId: 'R1', attachedWallId: 'W1', floorIndex: 0, pos: [3, 1.5, 2.5], size: [1.0, 0.8, 0.04], wallMounted: true, uvRightSideUp: false });
+  eng.registerObject({ id: 'BadCounter', type: 'counter', roomId: 'R1', floorIndex: 0, pos: [3, 0, 0.3], size: [1.0, 0.9, 0.6], wallMounted: false, uvRightSideUp: true });
+  const r = eng.validate();
+  assert.equal(r.status, 'FAIL');
+  const codes = new Set(r.violations.map((v) => v.code));
+  assert.ok(codes.has('WALL_MOUNT_FLOATING'), 'Must detect floating painting');
+  assert.ok(codes.has('PAINTING_UPSIDE_DOWN'), 'Must detect upside-down painting');
+  assert.ok(codes.has('DOOR_SWING_BLOCKED'), 'Must detect door blocked by furniture');
+  return `Independent JS validator caught all 3 deliberate defects (${[...codes].join(', ')})`;
+});
+
+await runTest('SHADER-01: Shaders Anime-Realista Estilizado + Sky Dome Makoto Shinkai + flipY em pinturas servidos HTTP 200', async () => {
+  const fs = await import('node:fs');
+  const shSrc = fs.readFileSync(new URL('../../engine/viewer/js/shaders.js', import.meta.url), 'utf8');
+  const pbrSrc = fs.readFileSync(new URL('../../engine/viewer/js/pbr_materials.js', import.meta.url), 'utf8');
+  assert.ok(shSrc.includes('export const SKY_FS'), 'shaders.js must export procedural anime Sky Dome shader');
+  assert.ok(shSrc.includes('acesAnimeToneMap'), 'MAIN_FS must include ACES anime filmic tone mapping');
+  assert.ok(shSrc.includes('boostVibrance'), 'MAIN_FS must include anime vibrance boost');
+  assert.ok(shSrc.includes('warmTerminator') && shSrc.includes('coolShadowTint'), 'MAIN_FS must include warm terminator + cool anime shadows');
+  assert.ok(pbrSrc.includes('UNPACK_FLIP_Y_WEBGL') && pbrSrc.includes('flipY: true'), 'pbr_materials.js must upload paintings right-side up with flipY=true');
+  for (const url of ['/', '/renderer.js?v=6.0', '/js/shaders.js?v=6.0', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.0', '/js/sics_kernel.js']) {
+    const r = await fetch(`${BASE_URL}${url}`);
+    assert.equal(r.status, 200, `Expected HTTP 200 for ${url}, got ${r.status}`);
+  }
+  return 'Anime-Realistic PBR-Cel shader + procedural Sky Dome + upright paintings verified HTTP 200';
 });
 
 const passed = results.filter((r) => r.pass).length;
