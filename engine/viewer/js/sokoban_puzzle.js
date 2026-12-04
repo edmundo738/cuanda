@@ -12,6 +12,8 @@
  *    opens upon completion, golden Cúanda Trophy chamber, and Kwanza rewards!
  */
 
+import { UNIVERSAL_PUSH_STANDOFF } from './surface_contact_system.js';
+
 export const SOKOBAN_ORIGIN = Object.freeze({
   centerX: 0.0,
   centerZ: 34.0,
@@ -752,6 +754,24 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     return best;
   }
 
+  function buildCrateSurfaceInfo(b, nx, nz) {
+    const e = b.ent;
+    const faceIsX = Math.abs(nx) > 0.5;
+    const halfX = e.size[0] * 0.5;
+    const halfZ = e.size[2] * 0.5;
+    // Outward normal points FROM crate TOWARD player: (-nx, 0, -nz)
+    return {
+      entity: e,
+      normal: [-nx, 0, -nz],
+      faceIsX,
+      facePlaneCoord: faceIsX ? (b.x - nx * halfX) : (b.z - nz * halfZ),
+      faceMinY: e.pos[1],
+      faceTopY: e.pos[1] + e.size[1],
+      faceCenterAlong: faceIsX ? b.z : b.x,
+      faceHalfSpan: faceIsX ? halfZ : halfX,
+    };
+  }
+
   /**
    * Toggle AAA Grab-Lock on a crate ([E]): lets Ana smoothly PUSH forward AND PULL backward
    * with her hands braced on the crate using her real `clips.push` animation!
@@ -759,7 +779,11 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
   function toggleGrabCrate(player, boxIdx = -1) {
     if (state.grabbedIdx >= 0) {
       state.grabbedIdx = -1;
-      if (player) player.pushing = false;
+      if (player) {
+        player.pushing = false;
+        player.pushSurface = null;
+        player.pushDir = 0;
+      }
       if (state.onEventMsg) state.onEventMsg('Soltou a caixa.');
       return { grabbed: false, released: true };
     }
@@ -800,6 +824,10 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     let grabbedActive = false;
     let activeBoxIdx = -1;
     let prompt = '';
+    if (player) {
+      player.pushSurface = null;
+      player.pushDir = 0;
+    }
 
     const canControl = Boolean(player && isPlayerInsideZone(player) && player.posture === 'standing' && !player.heldProp && !player.heldEntity);
     const wishMag = Math.hypot(moveWishX, moveWishZ);
@@ -817,7 +845,8 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
         const b = state.boxes[state.grabbedIdx];
         const [nx, nz] = state.grabNormal;
         const half = getCrateHalf(b.ent);
-        const handDist = half + 0.39; // Exact hands-on-crate spacing for Ana's `push` clip!
+        // Anatomy-derived stand-off: keeps head (-0.48m) +20cm clear of crate & palms (-0.70m) right ON wood face!
+        const handDist = half + UNIVERSAL_PUSH_STANDOFF;
 
         // Project WASD input along the gripped face axis (push > 0, pull < 0)
         const along = moveWishX * nx + moveWishZ * nz;
@@ -845,16 +874,22 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
           b.vx = 0; b.vz = 0;
         }
 
-        // Smoothly couple Ana's feet/hands right against the gripped crate face + face the crate!
+        // Smoothly couple Ana at exact non-penetrating handDist from crate face + face the crate!
         const targetPx = b.x - nx * handDist;
         const targetPz = b.z - nz * handDist;
         const follow = Math.min(1, safeDt * 18.0);
-        player.x += (targetPx - player.x) * follow;
-        player.z += (targetPz - player.z) * follow;
+        const nextPx = player.x + (targetPx - player.x) * follow;
+        const nextPz = player.z + (targetPz - player.z) * follow;
+        if (!playerCollidesSanctuaryAt(nextPx, nextPz, state.grabbedIdx)) {
+          player.x = nextPx;
+          player.z = nextPz;
+        }
         player.vx = (nx * moveAmt) / safeDt;
         player.vz = (nz * moveAmt) / safeDt;
         player.horizSpeed = Math.abs(moveAmt) / safeDt;
         player.pushing = true;
+        player.pushDir = Math.abs(moveAmt) > 1e-4 ? (moveAmt > 0 ? 1 : -1) : 0;
+        player.pushSurface = buildCrateSurfaceInfo(b, nx, nz);
 
         const targetYaw = Math.atan2(nx, -nz);
         const dyaw = Math.atan2(Math.sin(targetYaw - player.yaw), Math.cos(targetYaw - player.yaw));
@@ -871,11 +906,11 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
         const half = getCrateHalf(b.ent);
         const dx = b.x - player.x;
         const dz = b.z - player.z;
-        // Surface distance from player center to crate AABB
+        // Surface distance from player center to crate AABB (engages smoothly at palm reach!)
         const surfX = Math.max(0, Math.abs(dx) - half);
         const surfZ = Math.max(0, Math.abs(dz) - half);
         const surfDist = Math.hypot(surfX, surfZ);
-        if (surfDist > 0.46) continue;
+        if (surfDist > UNIVERSAL_PUSH_STANDOFF + 0.14) continue;
 
         const [nx, nz] = faceNormalFromPlayerToBox(player, b);
         const align = wx * nx + wz * nz;
@@ -920,23 +955,30 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
 
         // Drive Ana's real `clips.push` animation & turn smoothly toward the crate face!
         player.pushing = true;
+        player.pushDir = actualSpd > 0.04 ? 1 : 0;
         const targetYaw = Math.atan2(nx, -nz);
         const dyaw = Math.atan2(Math.sin(targetYaw - player.yaw), Math.cos(targetYaw - player.yaw));
         player.yaw = Math.atan2(Math.sin(player.yaw + dyaw * Math.min(1, safeDt * 14.0)), Math.cos(player.yaw + dyaw * Math.min(1, safeDt * 14.0)));
 
-        // Smoothly pace Ana right behind the sliding crate so her hands stay locked on the wood (ZERO jitter!)
+        // Bidirectional non-penetration pacing: keeps Ana strictly at idealDist (NEVER inside crate!)
         const half = getCrateHalf(b.ent);
-        const idealDist = half + 0.37;
+        const idealDist = half + UNIVERSAL_PUSH_STANDOFF;
         const curFaceDist = (b.x - player.x) * nx + (b.z - player.z) * nz;
-        const followX = mx + (curFaceDist > idealDist ? nx * Math.min(curFaceDist - idealDist, 0.06) : 0);
-        const followZ = mz + (curFaceDist > idealDist ? nz * Math.min(curFaceDist - idealDist, 0.06) : 0);
+        const distErr = curFaceDist - idealDist;
+        // If too close (distErr < 0), smoothly push Ana back out to idealDist; if too far, catch up gently!
+        const corr = distErr < 0
+          ? Math.max(distErr, -Math.max(0.08, Math.abs(distErr) * Math.min(1, safeDt * 22.0)))
+          : Math.min(distErr, Math.min(0.06, distErr * Math.min(1, safeDt * 14.0)));
+        const followX = mx + nx * corr;
+        const followZ = mz + nz * corr;
         if (!playerCollidesSanctuaryAt(player.x + followX, player.z + followZ, bestIdx)) {
           player.x += followX;
           player.z += followZ;
         }
         player.vx = b.vx;
         player.vz = b.vz;
-        player.horizSpeed = Math.max(actualSpd, 0.15);
+        player.horizSpeed = actualSpd;
+        player.pushSurface = buildCrateSurfaceInfo(b, nx, nz);
         prompt = `${b.ent.name} [A Empurrar Suave · E: Agarrar p/ Puxar · Backspace: Desfazer]`;
       }
     }

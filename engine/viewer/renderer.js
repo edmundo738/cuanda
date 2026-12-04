@@ -26,7 +26,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=7.0';
+} from '/js/animation_runtime.js?v=7.1';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -42,13 +42,14 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=6.7';
+} from '/js/player_controller.js?v=7.1';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
   triggerFacilityNpcHit,
   stepFacilityNpcs,
-} from '/js/facility_npcs.js?v=5.2';
+} from '/js/facility_npcs.js?v=7.1';
+import { updateUniversalSurfaceContactForActor } from '/js/surface_contact_system.js?v=7.1';
 import { initDeveloperMenu } from '/js/dev_menu.js?v=5.3';
 import { WorldClock } from '/js/world_clock.js?v=5.3';
 import { CuandaObservability } from '/js/observability.js?v=5.5';
@@ -75,7 +76,7 @@ import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
-import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.6';
+import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=7.1';
 import {
   FrustumCuller,
   SpatialHashGrid2D,
@@ -2207,11 +2208,16 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
           lookPitch: npc.loco.lookPitch || 0,
           turnLean: npc.loco.turnLean || 0,
         }, dt);
+        const ikOk = !sitting && !lying && !postureExiting;
+        const npcHandIK = (ikOk && !holding && !greeting && !interacting)
+          ? updateUniversalSurfaceContactForActor(npc, sceneData, dt)
+          : null;
         const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, npc.animState, {
           x: npc.x, y: npc.y, z: npc.z, yaw: npc.yaw,
           speed: npc.loco.smoothSpeed || 0,
           dt, sceneData, sitting, lying,
-          enableIK: !sitting && !lying && !postureExiting,
+          enableIK: ikOk,
+          handIK: npcHandIK,
         });
         npc.rigSkinFlat = res.skinFlat;
         npc.rigWorldMats = res.world; // Fixed: property name is res.world

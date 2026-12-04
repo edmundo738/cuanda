@@ -291,10 +291,48 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
       animState.activeClipName = 'crouch_walk';
     }
   } else if (ctx.pushing && clips.push) {
-    // Pace push clip naturally with actual horizontal push speed (stays braced with hands on crate when stationary!)
-    const pushRate = speed > 0.08 ? clamp(speed / 1.35, 0.42, 1.35) : 0.08;
-    animState.locoPhase = (animState.locoPhase + (safeDt * pushRate) / clips.push.duration) % 1;
-    sample = sampleRetargetedClip(clips.push, animState.locoPhase);
+    // Upper body comes from the real `clips.push` athletic lean; lower body (thighs/knees/ankles 13..18)
+    // blends in speed-synchronized `clips.walk` stride (reversed when pulling!) so legs step crisply
+    // with ground movement instead of dragging behind the slow 2.67s push cycle!
+    const pushDir = (ctx.pushDir && ctx.pushDir < 0) ? -1 : 1;
+    const upperRate = speed > 0.08 ? clamp(speed / 1.35, 0.35, 1.10) : 0.06;
+    animState._pushUpperPhase = ((animState._pushUpperPhase || 0) + (safeDt * upperRate) / clips.push.duration) % 1;
+    const pushBase = sampleRetargetedClip(clips.push, animState._pushUpperPhase);
+
+    if (speed > 0.08 && clips.walk) {
+      const strideRate = clamp(speed / 1.12, 0.52, 1.65);
+      let nextPhase = (animState.locoPhase + pushDir * (safeDt * strideRate) / clips.walk.duration) % 1;
+      if (nextPhase < 0) nextPhase += 1;
+      animState.locoPhase = nextPhase;
+
+      const walkLeg = sampleRetargetedClip(clips.walk, animState.locoPhase);
+      // Full 1.0 lower-body walk stride above 0.30 m/s + exact pelvis-lean counter-rotation on thighs (13, 16)
+      // so the forward-leaning push torso NEVER shrinks or cramps the horizontal leg stride!
+      const legW = smoothstep(0.08, 0.30, speed);
+      const out = {
+        pelvis: [
+          pushBase.pelvis[0] * (1 - legW * 0.55) + walkLeg.pelvis[0] * (legW * 0.55),
+          pushBase.pelvis[1] + walkLeg.pelvis[1] * (legW * 0.35),
+          pushBase.pelvis[2],
+        ],
+        quats: pushBase.quats.map((q) => [q[0], q[1], q[2], q[3]]),
+        contactL: walkLeg.contactL,
+        contactR: walkLeg.contactR,
+      };
+      const pq = pushBase.quats[0];
+      const invPushPelvis = [-pq[0], -pq[1], -pq[2], pq[3]];
+      const pelvisCounter = qMul(invPushPelvis, walkLeg.quats[0]);
+      for (let bi = 13; bi <= 18 && bi < out.quats.length; bi++) {
+        // Apply pelvis counter-rotation to thigh roots (13=lThigh, 16=rThigh) so legs stay world-upright!
+        const targetQ = (bi === 13 || bi === 16)
+          ? qMul(pelvisCounter, walkLeg.quats[bi])
+          : walkLeg.quats[bi];
+        out.quats[bi] = qSlerp(pushBase.quats[bi], targetQ, legW);
+      }
+      sample = out;
+    } else {
+      sample = pushBase;
+    }
     animState.activeClipName = 'push';
   } else if (ctx.dancing && clips.dance && speed < 0.15) {
     sample = sampleRetargetedClip(clips.dance, (animState.idleTime / clips.dance.duration) % 1);

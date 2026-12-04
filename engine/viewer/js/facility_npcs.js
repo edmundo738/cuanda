@@ -19,6 +19,7 @@ import {
   probeGroundAt,
 } from './animation_runtime.js';
 import { createLocomotionController, stepLocomotionController } from './character_animator.js';
+import { updateUniversalSurfaceContactForActor } from './surface_contact_system.js';
 import { entityAABB } from './math.js';
 import {
   NAV_PARAMS,
@@ -644,11 +645,16 @@ export function stepFacilityNpcs(facilityNpcs, navGrid, sceneData, anaAnimPack, 
         actionClip: n.reactionClip,
         actionPhase,
       }, safeDt);
+      const ikOk = !n.reactionClip || n.reactionClip === 'hit' || n.reactionClip === 'hit_head';
+      const npcHandIK = (ikOk && !contextualGuard && !contextualWave)
+        ? updateUniversalSurfaceContactForActor(n, sceneData, safeDt)
+        : null;
       const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, n.animState, {
         x: n.x, y: n.y, z: n.z, yaw: n.yaw,
         speed: n.localSpeed,
         dt: safeDt, sceneData,
-        enableIK: !n.reactionClip || n.reactionClip === 'hit' || n.reactionClip === 'hit_head',
+        enableIK: ikOk,
+        handIK: npcHandIK,
       });
       n.rigSkinFlat = res.skinFlat;
       n.rigWorldMats = res.world;

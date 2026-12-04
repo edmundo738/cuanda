@@ -22,6 +22,11 @@ import {
   evaluateParkourAnimSample,
   computeParkourHandIKTargets,
 } from './parkour_system.js';
+import {
+  detectForwardSurfaceContact,
+  enforceUniversalBodyClearance,
+  computeUniversalSurfaceHandIK,
+} from './surface_contact_system.js';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const wrapAngle = (a) => Math.atan2(Math.sin(a), Math.cos(a));
@@ -330,6 +335,7 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
     crouching: p.crouching && p.posture === 'standing',
     blocking: p.blocking && !p.heldProp && !p.heldEntity && p.posture === 'standing',
     pushing: p.pushing && p.posture === 'standing',
+    pushDir: p.pushDir || 0,
     sprinting: p.sprinting,
     airborne: !p.grounded && !sitting && !lying,
     vy: p.vy,
@@ -346,14 +352,27 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
     lookPitch: clamp(p.camPitch, -0.35, 0.35) * 0.5,
   }, dt);
 
+  // Universal Non-Penetration Body-Clearance Guard: prevents head/torso/arms from EVER entering
+  // any solid crate, block, or wall — especially when leaning forward during `clips.push`!
+  if (!parkourActive && !sitting && !lying && p.grounded && sceneData) {
+    const activeSurf = p.pushSurface || (p.pushing ? detectForwardSurfaceContact(p, sceneData, { maxDist: 0.96 }) : null);
+    if (activeSurf) {
+      enforceUniversalBodyClearance(p, activeSurf, { pushing: Boolean(p.pushing) });
+    }
+  }
+
   const ikEnabled = !parkourActive && !sitting && !lying && p.grounded &&
     !['roll', 'kick', 'death', 'recover'].includes(p.actionClip) &&
     !(overrideClip && ['sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit', 'roll', 'kick', 'death', 'recover', 'jump_start', 'jump_loop'].includes(overrideClip));
 
-  // AAA Parkour & Climbing Hand-IK (Edges + Top Surface + Mid-Air Anticipatory Ledge Reach!)
-  const rawHandIK = (!sitting && !lying && !overrideClip)
-    ? computeParkourHandIKTargets(p, p.parkour, sceneData)
-    : null;
+  // Universal Hand-IK: Parkour Ledge/Climb first, else Universal Surface-Face Contact (Crates, Props & Walls!)
+  let rawHandIK = null;
+  if (!sitting && !lying && !overrideClip) {
+    rawHandIK = computeParkourHandIKTargets(p, p.parkour, sceneData);
+    if (!rawHandIK && !p.heldProp && !p.heldEntity && !p.actionClip) {
+      rawHandIK = computeUniversalSurfaceHandIK(p, sceneData);
+    }
+  }
   if (!p._handIkSmooth) {
     p._handIkSmooth = { lW: 0, rW: 0, lPos: null, rPos: null, lNrm: [0, 1, 0], rNrm: [0, 1, 0], mode: '' };
   }
@@ -394,7 +413,7 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
   const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, p.animState, {
     x: p.x, y: p.y + p.stepSmooth, z: p.z, yaw: p.yaw,
     speed: p.horizSpeed,
-    allowFootLock: !parkourActive && !p.actionClip && !overrideClip && !p.crouching && p.horizSpeed >= 0.25,
+    allowFootLock: !parkourActive && !p.actionClip && !overrideClip && !p.crouching && !p.pushing && p.horizSpeed >= 0.25,
     dt, sceneData, sitting, lying, airborne: parkourActive || !p.grounded,
     enableIK: ikEnabled,
     handIK: activeHandIK,
