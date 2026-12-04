@@ -1,5 +1,5 @@
 import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=6.0';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, SKY_VS, SKY_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=6.0';
+import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, SKY_VS, SKY_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=6.1';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
 import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
@@ -69,6 +69,7 @@ import {
 import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
+import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.1';
 
 (() => {
   'use strict';
@@ -126,14 +127,15 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
   }
   const skyVao = gl.createVertexArray();
   const skyLoc = {
-    invVP:       gl.getUniformLocation(skyProg, 'u_inv_vp'),
-    camPos:      gl.getUniformLocation(skyProg, 'u_cam_pos'),
-    sunDir:      gl.getUniformLocation(skyProg, 'u_sun_dir'),
-    skyZenith:   gl.getUniformLocation(skyProg, 'u_sky_zenith'),
-    skyHorizon:  gl.getUniformLocation(skyProg, 'u_sky_horizon'),
-    sunCol:      gl.getUniformLocation(skyProg, 'u_sun_col'),
-    time:        gl.getUniformLocation(skyProg, 'u_time'),
-    nightFactor: gl.getUniformLocation(skyProg, 'u_night_factor'),
+    invVP:         gl.getUniformLocation(skyProg, 'u_inv_vp'),
+    camPos:        gl.getUniformLocation(skyProg, 'u_cam_pos'),
+    sunDir:        gl.getUniformLocation(skyProg, 'u_sun_dir'),
+    skyZenith:     gl.getUniformLocation(skyProg, 'u_sky_zenith'),
+    skyHorizon:    gl.getUniformLocation(skyProg, 'u_sky_horizon'),
+    sunCol:        gl.getUniformLocation(skyProg, 'u_sun_col'),
+    time:          gl.getUniformLocation(skyProg, 'u_time'),
+    nightFactor:   gl.getUniformLocation(skyProg, 'u_night_factor'),
+    skyBrightness: gl.getUniformLocation(skyProg, 'u_sky_brightness'),
   };
   const sLoc = { lightVP: gl.getUniformLocation(shadowProg, 'u_light_vp'), model: gl.getUniformLocation(shadowProg, 'u_model') };
   const ssLoc = {
@@ -164,6 +166,16 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     skyHorizon: gl.getUniformLocation(mainProg, 'u_sky_horizon'),
     nightFactor: gl.getUniformLocation(mainProg, 'u_night_factor'),
     isCharacter: gl.getUniformLocation(mainProg, 'u_is_character'),
+    exposure: gl.getUniformLocation(mainProg, 'u_exposure'),
+    sunIntensity: gl.getUniformLocation(mainProg, 'u_sun_intensity'),
+    ambientIntensity: gl.getUniformLocation(mainProg, 'u_ambient_intensity'),
+    vibrance: gl.getUniformLocation(mainProg, 'u_vibrance'),
+    contrast: gl.getUniformLocation(mainProg, 'u_contrast'),
+    celStrength: gl.getUniformLocation(mainProg, 'u_cel_strength'),
+    outlineStrength: gl.getUniformLocation(mainProg, 'u_outline_strength'),
+    rimStrength: gl.getUniformLocation(mainProg, 'u_rim_strength'),
+    warmth: gl.getUniformLocation(mainProg, 'u_warmth'),
+    fogStrength: gl.getUniformLocation(mainProg, 'u_fog_strength'),
     tex: gl.getUniformLocation(mainProg, 'u_tex'),
     normalMap: gl.getUniformLocation(mainProg, 'u_normal_map'),
     roughMap: gl.getUniformLocation(mainProg, 'u_rough_map'),
@@ -187,15 +199,41 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     skyHorizon: gl.getUniformLocation(skinMainProg, 'u_sky_horizon'),
     nightFactor: gl.getUniformLocation(skinMainProg, 'u_night_factor'),
     isCharacter: gl.getUniformLocation(skinMainProg, 'u_is_character'),
+    exposure: gl.getUniformLocation(skinMainProg, 'u_exposure'),
+    sunIntensity: gl.getUniformLocation(skinMainProg, 'u_sun_intensity'),
+    ambientIntensity: gl.getUniformLocation(skinMainProg, 'u_ambient_intensity'),
+    vibrance: gl.getUniformLocation(skinMainProg, 'u_vibrance'),
+    contrast: gl.getUniformLocation(skinMainProg, 'u_contrast'),
+    celStrength: gl.getUniformLocation(skinMainProg, 'u_cel_strength'),
+    outlineStrength: gl.getUniformLocation(skinMainProg, 'u_outline_strength'),
+    rimStrength: gl.getUniformLocation(skinMainProg, 'u_rim_strength'),
+    warmth: gl.getUniformLocation(skinMainProg, 'u_warmth'),
+    fogStrength: gl.getUniformLocation(skinMainProg, 'u_fog_strength'),
     tex: gl.getUniformLocation(skinMainProg, 'u_tex'),
     shadowMap: gl.getUniformLocation(skinMainProg, 'u_shadow_map'),
   };
 
+  // Live user-tunable Anime-Realistic Shader Config (saved in localStorage & editable via [F3] Studio!)
+  const shaderCfg = loadSavedShaderConfig();
+
+  function applyShaderConfigUniforms(loc) {
+    gl.uniform1f(loc.exposure, shaderCfg.exposure);
+    gl.uniform1f(loc.sunIntensity, shaderCfg.sunIntensity);
+    gl.uniform1f(loc.ambientIntensity, shaderCfg.ambientIntensity);
+    gl.uniform1f(loc.vibrance, shaderCfg.vibrance);
+    gl.uniform1f(loc.contrast, shaderCfg.contrast);
+    gl.uniform1f(loc.celStrength, shaderCfg.celStrength);
+    gl.uniform1f(loc.outlineStrength, shaderCfg.outlineStrength);
+    gl.uniform1f(loc.rimStrength, shaderCfg.rimStrength);
+    gl.uniform1f(loc.warmth, shaderCfg.warmth);
+    gl.uniform1f(loc.fogStrength, shaderCfg.fogStrength);
+  }
+
   let curAnimeAtmo = {
     sunDir: [0.46, 0.78, 0.42],
-    sunCol: [1.14, 1.00, 0.86],
-    skyZenith: [0.16, 0.46, 0.92],
-    skyHorizon: [0.68, 0.88, 1.00],
+    sunCol: [1.02, 0.94, 0.84],
+    skyZenith: [0.12, 0.36, 0.80],
+    skyHorizon: [0.48, 0.72, 0.90],
     nightFactor: 0.0,
     timeSec: 0.0,
   };
@@ -207,25 +245,25 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     const sl = Math.hypot(sx, sy, sz) || 1;
     let skyZenith, skyHorizon, sunCol, nightFactor = 0.0;
     if (phase === 'dawn') {
-      skyZenith  = [0.22, 0.36, 0.76];
-      skyHorizon = [1.02, 0.74, 0.62];
-      sunCol     = [1.18, 0.86, 0.64];
+      skyZenith  = [0.18, 0.30, 0.68];
+      skyHorizon = [0.88, 0.62, 0.52];
+      sunCol     = [1.04, 0.78, 0.58];
       nightFactor = 0.18;
     } else if (phase === 'dusk') {
-      skyZenith  = [0.18, 0.24, 0.62];
-      skyHorizon = [1.04, 0.62, 0.48];
-      sunCol     = [1.22, 0.76, 0.46];
+      skyZenith  = [0.14, 0.20, 0.54];
+      skyHorizon = [0.92, 0.52, 0.40];
+      sunCol     = [1.08, 0.68, 0.42];
       nightFactor = 0.24;
     } else if (phase === 'night') {
-      skyZenith  = [0.05, 0.09, 0.24];
-      skyHorizon = [0.14, 0.22, 0.42];
-      sunCol     = [0.48, 0.62, 0.92];
+      skyZenith  = [0.04, 0.08, 0.20];
+      skyHorizon = [0.12, 0.18, 0.36];
+      sunCol     = [0.44, 0.56, 0.86];
       nightFactor = 0.92;
     } else {
-      // Vibrant Makoto Shinkai / Genshin clear anime afternoon sky!
-      skyZenith  = [0.14, 0.44, 0.94];
-      skyHorizon = [0.66, 0.89, 1.02];
-      sunCol     = [1.16, 1.02, 0.86];
+      // Rich Makoto Shinkai / Ghibli balanced blue sky (zero glare washout!)
+      skyZenith  = [0.11, 0.35, 0.82];
+      skyHorizon = [0.48, 0.73, 0.92];
+      sunCol     = [1.02, 0.93, 0.82];
       nightFactor = 0.0;
     }
     return { sunDir: [sx / sl, sy / sl, sz / sl], sunCol, skyZenith, skyHorizon, nightFactor, timeSec: nowSec };
@@ -466,7 +504,7 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
   // ---------- Scene & Fixed v0.3 Physics State ----------
   let sceneData = null;
   let glbVAOs = [];
-  let psxMode = true;
+  let psxMode = Boolean(shaderCfg.psxDither);
   let serverState = null;
   let pendingBonusKz = 0;
 
@@ -1862,6 +1900,7 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
       gl.uniform3fv(smLoc.skyZenith, curAnimeAtmo.skyZenith);
       gl.uniform3fv(smLoc.skyHorizon, curAnimeAtmo.skyHorizon);
       gl.uniform1f(smLoc.nightFactor, curAnimeAtmo.nightFactor);
+      applyShaderConfigUniforms(smLoc);
       gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
       gl.uniform1i(smLoc.tex, 0);
       gl.uniform1i(smLoc.shadowMap, 1);
@@ -1958,6 +1997,7 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     gl.uniform3fv(smLoc.skyZenith, curAnimeAtmo.skyZenith);
     gl.uniform3fv(smLoc.skyHorizon, curAnimeAtmo.skyHorizon);
     gl.uniform1f(smLoc.nightFactor, curAnimeAtmo.nightFactor);
+    applyShaderConfigUniforms(smLoc);
     gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
     gl.uniform1i(smLoc.tex, 0);
     gl.uniform1i(smLoc.shadowMap, 1);
@@ -2296,6 +2336,7 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
       return;
     }
     if (code === 'F2') { e.preventDefault(); if (devMenu) devMenu.toggle(); return; }
+    if (code === 'F3') { e.preventDefault(); if (shaderStudio) shaderStudio.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
     if (code === 'KeyV' && !keys.has('KeyV')) {
@@ -2447,8 +2488,19 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     },
   });
 
+  const shaderStudio = initShaderStudioUI({
+    config: shaderCfg,
+    onChange: (cfg) => {
+      psxMode = Boolean(cfg.psxDither);
+      const pb = document.getElementById('btn-psx');
+      if (pb) pb.textContent = `PSX: ${psxMode ? 'ON' : 'OFF'}`;
+    },
+  });
+
   const btnDev = document.getElementById('btn-dev');
   if (btnDev) btnDev.addEventListener('click', () => devMenu.toggle());
+  const btnShader = document.getElementById('btn-shader');
+  if (btnShader) btnShader.addEventListener('click', () => shaderStudio.toggle());
   const btnReport = document.getElementById('btn-report');
   if (btnReport) btnReport.addEventListener('click', () => { pendingReportOpen = true; });
   const btnCam = document.getElementById('btn-cam');
@@ -2459,7 +2511,9 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
 
   function togglePsx() {
     psxMode = !psxMode;
+    shaderCfg.psxDither = psxMode;
     document.getElementById('btn-psx').textContent = `PSX: ${psxMode ? 'ON' : 'OFF'}`;
+    shaderStudio.syncUI();
   }
   document.getElementById('btn-psx').addEventListener('click', togglePsx);
 
@@ -2776,6 +2830,7 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     gl.uniform3fv(skyLoc.sunCol, curAnimeAtmo.sunCol);
     gl.uniform1f(skyLoc.time, curAnimeAtmo.timeSec);
     gl.uniform1f(skyLoc.nightFactor, curAnimeAtmo.nightFactor);
+    gl.uniform1f(skyLoc.skyBrightness, shaderCfg.skyBrightness);
     gl.bindVertexArray(skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.enable(gl.CULL_FACE);
@@ -2800,6 +2855,7 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.0';
     gl.uniform3fv(mLoc.skyZenith, curAnimeAtmo.skyZenith);
     gl.uniform3fv(mLoc.skyHorizon, curAnimeAtmo.skyHorizon);
     gl.uniform1f(mLoc.nightFactor, curAnimeAtmo.nightFactor);
+    applyShaderConfigUniforms(mLoc);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 

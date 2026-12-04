@@ -282,20 +282,26 @@ await runTest('SICS-02: Validador Independente JS detecta quadro flutuando, quad
   return `Independent JS validator caught all 3 deliberate defects (${[...codes].join(', ')})`;
 });
 
-await runTest('SHADER-01: Shaders Anime-Realista Estilizado + Sky Dome Makoto Shinkai + flipY em pinturas servidos HTTP 200', async () => {
+await runTest('SHADER-01: Shaders Anime-Realista Tunable + Sky Dome + Estúdio [F3] + flipY em pinturas servidos HTTP 200', async () => {
   const fs = await import('node:fs');
   const shSrc = fs.readFileSync(new URL('../../engine/viewer/js/shaders.js', import.meta.url), 'utf8');
   const pbrSrc = fs.readFileSync(new URL('../../engine/viewer/js/pbr_materials.js', import.meta.url), 'utf8');
+  const { DEFAULT_SHADER_CONFIG, SHADER_PRESETS } = await import('../../engine/viewer/js/shader_studio_ui.js');
   assert.ok(shSrc.includes('export const SKY_FS'), 'shaders.js must export procedural anime Sky Dome shader');
   assert.ok(shSrc.includes('acesAnimeToneMap'), 'MAIN_FS must include ACES anime filmic tone mapping');
-  assert.ok(shSrc.includes('boostVibrance'), 'MAIN_FS must include anime vibrance boost');
+  assert.ok(shSrc.includes('adjustVibrance'), 'MAIN_FS must include tunable anime vibrance');
+  assert.ok(shSrc.includes('u_exposure') && shSrc.includes('u_cel_strength') && shSrc.includes('u_outline_strength'),
+    'MAIN_FS must expose live tunable exposure, celStrength and outlineStrength uniforms');
   assert.ok(shSrc.includes('warmTerminator') && shSrc.includes('coolShadowTint'), 'MAIN_FS must include warm terminator + cool anime shadows');
   assert.ok(pbrSrc.includes('UNPACK_FLIP_Y_WEBGL') && pbrSrc.includes('flipY: true'), 'pbr_materials.js must upload paintings right-side up with flipY=true');
-  for (const url of ['/', '/renderer.js?v=6.0', '/js/shaders.js?v=6.0', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.0', '/js/sics_kernel.js']) {
+  assert.ok(DEFAULT_SHADER_CONFIG.exposure <= 0.95 && DEFAULT_SHADER_CONFIG.sunIntensity <= 0.90,
+    'Default exposure & sunIntensity must stay balanced (no whiteout glare)');
+  assert.ok(Object.keys(SHADER_PRESETS).length >= 5, 'Shader Studio must provide >= 5 curated anime/PBR presets');
+  for (const url of ['/', '/renderer.js?v=6.1', '/js/shaders.js?v=6.1', '/js/shader_studio_ui.js?v=6.1', '/js/pbr_materials.js?v=6.0', '/js/wfc_house_builder.js?v=6.0', '/js/sics_kernel.js']) {
     const r = await fetch(`${BASE_URL}${url}`);
     assert.equal(r.status, 200, `Expected HTTP 200 for ${url}, got ${r.status}`);
   }
-  return 'Anime-Realistic PBR-Cel shader + procedural Sky Dome + upright paintings verified HTTP 200';
+  return `Tunable Anime-Realistic PBR-Cel shader + Sky Dome + [F3] Studio (${Object.keys(SHADER_PRESETS).length} presets) verified HTTP 200`;
 });
 
 const passed = results.filter((r) => r.pass).length;
