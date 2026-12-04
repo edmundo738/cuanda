@@ -20,10 +20,15 @@ import {
 } from '../../engine/viewer/js/carry_system.js';
 import {
   createParkourState,
+  hasClearSpaceAt,
   probeWallAndLedge,
   stepPlayerParkour,
   evaluateParkourAnimSample,
 } from '../../engine/viewer/js/parkour_system.js';
+import {
+  isInsideRampSolid,
+  rampFootprintHeight,
+} from '../../engine/viewer/js/math.js';
 import { buildFacilityExpansion } from '../../engine/viewer/js/facility_world.js';
 
 const BASE_URL = 'http://127.0.0.1:8080';
@@ -298,6 +303,74 @@ await runTest('PARKOUR-06: Poses 19-bone de Parkour (wall_run, ledge_hang, climb
     }
   }
   return 'All 4 parkour animation states produce valid 19-bone unit quaternions (0 NaN)';
+});
+
+await runTest('COLLIDE-01: Parkour REJEITA escalar sub-bloco embaixo de rampa inclinada (Track1_SubBase_2 -> Track1_Ramp_Up2)', async () => {
+  const subBase = fullScene.entities.find((e) => e.name === 'Track1_SubBase_2');
+  const rampUp2 = fullScene.entities.find((e) => e.name === 'Track1_Ramp_Up2');
+  assert.ok(subBase && rampUp2, 'Track1_SubBase_2 and Track1_Ramp_Up2 must exist in Facility scene');
+
+  // Exact player coordinates from User Report #0001 / #0002 (approaching SubBase_2 from North side toward +Z)
+  const player = makePlayer(56.0, 0.0, -2.25, Math.PI); // facing +Z (dirX=0, dirZ=+1)
+  const probe = probeWallAndLedge(player, fullScene, 0, 1);
+  if (probe && probe.entity.name === 'Track1_SubBase_2') {
+    assert.equal(probe.canClimbTop, false, 'Must NEVER allow climbing into the solid wedge of Track1_Ramp_Up2!');
+  }
+  assert.equal(
+    hasClearSpaceAt(56.02, 0.90, -1.22, fullScene, subBase.id, 0.30, 1.62),
+    false,
+    'hasClearSpaceAt must reject coordinates inside Track1_Ramp_Up2 wedge'
+  );
+  // Attempting jump/mantle here must NOT enter parkour climb_up into the ramp!
+  const res = stepPlayerParkour(player, fullScene, { fIn: 1, rIn: 0, jumpPressed: true, jumpHeld: true, moveDirX: 0, moveDirZ: 1 }, 1 / 120);
+  assert.notEqual(res.event, 'PARKOUR_MANTLE_START', 'Must NOT mantle into ramp underside');
+  assert.equal(player.parkour.state, 'none', 'Parkour must stay idle when blocked by overhead ramp');
+  return 'Blocked Track1_SubBase_2 climb into Track1_Ramp_Up2 cleanly (ZERO ramp clipping)';
+});
+
+await runTest('COLLIDE-02: Cunha sólida de rampa (isInsideRampSolid) bloqueia entrada lateral mas permite subir pela superfície', async () => {
+  const rampUp2 = fullScene.entities.find((e) => e.name === 'Track1_Ramp_Up2');
+  assert.ok(rampUp2, 'Track1_Ramp_Up2 must exist');
+  const surfMid = rampFootprintHeight(rampUp2, 56.0, -1.2, 0.28);
+  assert.ok(surfMid > 1.7, `Expected Track1_Ramp_Up2 surface > 1.7m at x=56, got ${surfMid.toFixed(2)}m`);
+
+  // Standing INSIDE the ramp wedge at y=0.90m (like screenshot #1!) MUST be detected as solid collision!
+  assert.equal(
+    isInsideRampSolid(rampUp2, 56.0, 0.90, -1.2, 0.34, 1.76, 0.34),
+    true,
+    'Lateral entry into ramp interior at y=0.90m (below surfY~2.0m) must be blocked as SOLID!'
+  );
+  // Standing ON TOP of the ramp surface (y=surfMid) MUST be walkable (NOT blocked)!
+  assert.equal(
+    isInsideRampSolid(rampUp2, 56.0, surfMid, -1.2, 0.34, 1.76, 0.34),
+    false,
+    'Walking on top of ramp surface must remain freely walkable'
+  );
+  // Stepping onto the low entry lip of the ramp (x=51.5 where surfY≈0.95m, y=0.90m) MUST be walkable!
+  assert.equal(
+    isInsideRampSolid(rampUp2, 51.5, 0.90, -1.2, 0.34, 1.76, 0.34),
+    false,
+    'Entering low lip of ramp must remain smoothly walkable'
+  );
+  return `Ramp solid wedge enforced (interior y=0.90m blocked vs surface y=${surfMid.toFixed(2)}m walkable)`;
+});
+
+await runTest('COLLIDE-03: Vault sobre corrimão elevado (Track1_Rail_S) solta no ar sob gravidade + collidesAt definido (zero crash)', async () => {
+  // Verify collidesAt is properly defined in renderer.js (eliminates Uncaught ReferenceError crash!)
+  const rendererSrc = fs.readFileSync('engine/viewer/renderer.js', 'utf8');
+  assert.ok(/function\s+collidesAt\s*\(/.test(rendererSrc), 'renderer.js must define function collidesAt(...)');
+  assert.ok(/try\s*\{\s*frameInner\(now\)/.test(rendererSrc), 'renderer.js frame loop must have crash guard');
+
+  // Vaulting over Track1_Rail_S on the 2.40m bridge deck toward +Z (drop to y=0.0m) must set vaultAirDrop=true!
+  const railS = fullScene.entities.find((e) => e.name === 'Track1_Rail_S');
+  assert.ok(railS, 'Track1_Rail_S must exist');
+  const p = makePlayer(60.6, 2.40, 1.22, Math.PI); // facing +Z toward Track1_Rail_S
+  const probe = probeWallAndLedge(p, fullScene, 0, 1);
+  assert.ok(probe && probe.entity.name === 'Track1_Rail_S', 'Must detect Track1_Rail_S');
+  assert.equal(probe.canVault, true, 'Track1_Rail_S must be vaultable');
+  assert.equal(probe.vaultAirDrop, true, 'Elevated bridge railing drop must enable vaultAirDrop');
+  assert.ok(probe.vaultLanding[1] >= 2.35, `Vault must release at deck height (${probe.vaultLanding[1].toFixed(2)}m), not snap 2.4m down`);
+  return `collidesAt + frame guard verified; elevated railing vault releases cleanly at y=${probe.vaultLanding[1].toFixed(2)}m (airDrop=true)`;
 });
 
 const passed = results.filter((r) => r.pass).length;

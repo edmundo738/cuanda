@@ -90,6 +90,37 @@ export function rampHeightAt(e, wx, wz) {
   return b[1] + Math.max(0, Math.min(1, t)) * e.size[1];
 }
 
+// Maximum ramp surface height across a horizontal character footprint (x ± r, z ± r)
+export function rampFootprintHeight(e, wx, wz, r = 0.30) {
+  const b = entityAABB(e);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const cx = clamp(wx, b[0], b[3]);
+  const cz = clamp(wz, b[2], b[5]);
+  return Math.max(
+    rampHeightAt(e, cx, cz),
+    rampHeightAt(e, clamp(wx - r, b[0], b[3]), cz),
+    rampHeightAt(e, clamp(wx + r, b[0], b[3]), cz),
+    rampHeightAt(e, cx, clamp(wz - r, b[2], b[5])),
+    rampHeightAt(e, cx, clamp(wz + r, b[2], b[5]))
+  );
+}
+
+// Returns true if a solid character body at (wx, wy, wz) penetrates the solid underside/side wedge of ramp `e`
+export function isInsideRampSolid(e, wx, wy, wz, radius = 0.34, height = 1.76, stepH = 0.34) {
+  if (!e || e.disabled || !e.solid || e.kind !== 4) return false;
+  const b = entityAABB(e);
+  if (wx + radius <= b[0] || wx - radius >= b[3] || wz + radius <= b[2] || wz - radius >= b[5]) {
+    return false;
+  }
+  const surfY = rampFootprintHeight(e, wx, wz, Math.min(radius, 0.28));
+  // Completely below an elevated ramp deck -> clear to walk underneath
+  if (wy + height <= b[1] + 0.04) return false;
+  // On top of or smoothly able to step onto the sloped surface -> walkable, not solid side wall!
+  if (wy >= surfY - stepH - 0.08) return false;
+  // Otherwise, character body is intersecting the solid wedge interior / steep side face of the ramp!
+  return true;
+}
+
 export function rayAABB(ox, oy, oz, dx, dy, dz, b) {
   let tmin = -1e9, tmax = 1e9;
   const o = [ox, oy, oz], d = [dx, dy, dz];

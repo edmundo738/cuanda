@@ -1,4 +1,4 @@
-import { mat4, entityAABB, rampHeightAt, rayAABB } from '/js/math.js?v=4.0';
+import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=5.6';
 import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=4.0';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
@@ -65,7 +65,7 @@ import {
 import {
   createParkourState,
   stepPlayerParkour,
-} from '/js/parkour_system.js?v=5.5';
+} from '/js/parkour_system.js?v=5.6';
 
 (() => {
   'use strict';
@@ -413,16 +413,40 @@ import {
     return null;
   }
 
+  function findRampBlock(x, y, z, radius = PHYS.RADIUS) {
+    if (!sceneData) return null;
+    for (const e of sceneData.entities) {
+      if (e.kind !== 4 || !e.solid || e.disabled) continue;
+      if (isInsideRampSolid(e, x, y, z, radius, PHYS.HEIGHT, PHYS.STEP_H)) return e;
+    }
+    return null;
+  }
+
+  // Unified collision query for Player body (solid blocks + solid sloped ramp wedges)
+  function collidesAt(x, y, z, radius = PHYS.RADIUS) {
+    if (!sceneData) return false;
+    const box = [x - radius, y + 0.03, z - radius,
+                 x + radius, y + PHYS.HEIGHT - 0.02, z + radius];
+    if (findOverlap(box)) return true;
+    if (findRampBlock(x, y, z, radius)) return true;
+    return false;
+  }
 
   function depenetrateHorizontal() {
     if (!sceneData) return;
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
+      let moved = false;
       let pb = [player.x - PHYS.RADIUS, player.y + 0.04, player.z - PHYS.RADIUS,
                 player.x + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, player.z + PHYS.RADIUS];
       for (const e of sceneData.entities) {
-        if (!isBlocking(e)) continue;
+        let blocked = false;
+        if (isBlocking(e)) {
+          blocked = strictOverlap(pb, entityAABB(e));
+        } else if (e.kind === 4 && e.solid && !e.disabled) {
+          blocked = isInsideRampSolid(e, player.x, player.y, player.z, PHYS.RADIUS, PHYS.HEIGHT, PHYS.STEP_H);
+        }
+        if (!blocked) continue;
         const eb = entityAABB(e);
-        if (!strictOverlap(pb, eb)) continue;
         const pL = pb[3] - eb[0], pR = eb[3] - pb[0], pB = pb[5] - eb[2], pF = eb[5] - pb[2];
         if (Math.min(pL, pR) < Math.min(pB, pF)) {
           player.x = (pL < pR) ? (eb[0] - PHYS.RADIUS - PHYS.SKIN) : (eb[3] + PHYS.RADIUS + PHYS.SKIN);
@@ -431,9 +455,11 @@ import {
           player.z = (pB < pF) ? (eb[2] - PHYS.RADIUS - PHYS.SKIN) : (eb[5] + PHYS.RADIUS + PHYS.SKIN);
           player.vz = 0;
         }
+        moved = true;
         pb = [player.x - PHYS.RADIUS, player.y + 0.04, player.z - PHYS.RADIUS,
               player.x + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, player.z + PHYS.RADIUS];
       }
+      if (!moved) break;
     }
   }
 
@@ -444,15 +470,16 @@ import {
     const box = [cx - PHYS.RADIUS, player.y + 0.03, cz - PHYS.RADIUS,
                  cx + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, cz + PHYS.RADIUS];
     const hit = findOverlap(box);
-    if (!hit) { player.x = cx; player.z = cz; return; }
+    const rampHit = hit ? null : findRampBlock(cx, player.y, cz, PHYS.RADIUS);
+    if (!hit && !rampHit) { player.x = cx; player.z = cz; return; }
 
-    if (player.grounded) {
+    if (hit && player.grounded) {
       const topY = hit.pos[1] + hit.size[1];
       const dh = topY - player.y;
       if (dh > 0.01 && dh <= PHYS.STEP_H + 0.005) {
         const elev = [cx - PHYS.RADIUS, topY + PHYS.SKIN, cz - PHYS.RADIUS,
                       cx + PHYS.RADIUS, topY + PHYS.HEIGHT, cz + PHYS.RADIUS];
-        if (!findOverlap(elev)) {
+        if (!findOverlap(elev) && !findRampBlock(cx, topY + PHYS.SKIN, cz, PHYS.RADIUS)) {
           const oldY = player.y;
           player.x = cx; player.z = cz; player.y = topY;
           player.stepSmooth = Math.max(-0.26, Math.min(0, player.stepSmooth + (oldY - topY)));
@@ -461,15 +488,20 @@ import {
       }
     }
 
-    // Exact face clamping (zero snagging or oscillation on walls/corners!)
+    // Exact face clamping against BOTH solid boxes AND solid ramp side wedges!
     if (isX) {
       let clamped = cx;
       for (const e of sceneData.entities) {
-        if (!isBlocking(e)) continue;
+        let hitE = false;
         const eb = entityAABB(e);
-        const tb = [clamped - PHYS.RADIUS, player.y + 0.03, player.z - PHYS.RADIUS,
-                    clamped + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, player.z + PHYS.RADIUS];
-        if (strictOverlap(tb, eb)) {
+        if (isBlocking(e)) {
+          const tb = [clamped - PHYS.RADIUS, player.y + 0.03, player.z - PHYS.RADIUS,
+                      clamped + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, player.z + PHYS.RADIUS];
+          hitE = strictOverlap(tb, eb);
+        } else if (e.kind === 4 && e.solid && !e.disabled) {
+          hitE = isInsideRampSolid(e, clamped, player.y, player.z, PHYS.RADIUS, PHYS.HEIGHT, PHYS.STEP_H);
+        }
+        if (hitE) {
           clamped = delta > 0 ? Math.min(clamped, eb[0] - PHYS.RADIUS - PHYS.SKIN)
                               : Math.max(clamped, eb[3] + PHYS.RADIUS + PHYS.SKIN);
         }
@@ -478,11 +510,16 @@ import {
     } else {
       let clamped = cz;
       for (const e of sceneData.entities) {
-        if (!isBlocking(e)) continue;
+        let hitE = false;
         const eb = entityAABB(e);
-        const tb = [player.x - PHYS.RADIUS, player.y + 0.03, clamped - PHYS.RADIUS,
-                    player.x + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, clamped + PHYS.RADIUS];
-        if (strictOverlap(tb, eb)) {
+        if (isBlocking(e)) {
+          const tb = [player.x - PHYS.RADIUS, player.y + 0.03, clamped - PHYS.RADIUS,
+                      player.x + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, clamped + PHYS.RADIUS];
+          hitE = strictOverlap(tb, eb);
+        } else if (e.kind === 4 && e.solid && !e.disabled) {
+          hitE = isInsideRampSolid(e, player.x, player.y, clamped, PHYS.RADIUS, PHYS.HEIGHT, PHYS.STEP_H);
+        }
+        if (hitE) {
           clamped = delta > 0 ? Math.min(clamped, eb[2] - PHYS.RADIUS - PHYS.SKIN)
                               : Math.max(clamped, eb[5] + PHYS.RADIUS + PHYS.SKIN);
         }
@@ -673,6 +710,9 @@ import {
       });
     }
     if (pkRes.handled) {
+      if (pkRes.event === 'PARKOUR_CLIMB_COMPLETE' || pkRes.event === 'PARKOUR_VAULT_COMPLETE') {
+        depenetrateHorizontal();
+      }
       player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0;
       player.focusLabel = pkRes.prompt || '';
       return;
@@ -733,6 +773,7 @@ import {
       }
     }
 
+    const prevY = player.y;
     player.vy += PHYS.GRAVITY * dt;
     resolveAxis(player.vx * dt, true);
     resolveAxis(player.vz * dt, false);
@@ -764,24 +805,29 @@ import {
       player.y = nextY; player.grounded = false;
     }
 
-    // Continuous Sloped Ramp surface follow (ZERO downward push!)
+    // Continuous Sloped Ramp surface follow + anti-penetration solid guard (ZERO sinking into ramps!)
     for (const e of sceneData.entities) {
-      if (e.kind !== 4) continue;
+      if (e.kind !== 4 || !e.solid || e.disabled) continue;
       const rb = entityAABB(e);
       if (player.x + vr > rb[0] && player.x - vr < rb[3] && player.z + vr > rb[2] && player.z - vr < rb[5]) {
-        const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-        const surfY = Math.max(
-          rampHeightAt(e, player.x, player.z),
-          rampHeightAt(e, player.x, clamp(player.z - vr, rb[2], rb[5])),
-          rampHeightAt(e, player.x, clamp(player.z + vr, rb[2], rb[5])),
-          rampHeightAt(e, clamp(player.x - vr, rb[0], rb[3]), player.z),
-          rampHeightAt(e, clamp(player.x + vr, rb[0], rb[3]), player.z)
-        );
+        const surfY = rampFootprintHeight(e, player.x, player.z, vr);
         if (hitV && dy <= 0 && bestFloor >= surfY) continue;
-        if (player.vy <= 0.5 && player.y <= surfY + 0.20 && player.y >= surfY - PHYS.STEP_H) {
+        // Landing onto or walking across ramp surface
+        if (player.vy <= 0.5 && player.y <= surfY + 0.20 &&
+            (player.y >= surfY - PHYS.STEP_H - 0.10 || prevY >= surfY - 0.35)) {
           player.y = surfY; player.vy = 0; player.grounded = true;
         }
       }
+    }
+
+    // Main playable ground plane safety floor (prevents any sub-floor clipping on low-FPS frames!)
+    const overPlayableFloor =
+      (player.x >= -20.0 && player.x <= 20.0 && player.z >= -20.0 && player.z <= 20.0) ||
+      (player.x >= 18.0 && player.x <= 96.5 && player.z >= -34.5 && player.z <= 36.5);
+    if (overPlayableFloor && player.y < 0.0) {
+      player.y = 0.0;
+      if (player.vy < 0) player.vy = 0;
+      player.grounded = true;
     }
 
     if (player.y < -15) {
@@ -812,6 +858,7 @@ import {
     };
     separateFromList(npcs);
     separateFromList(facilityNpcs);
+    depenetrateHorizontal();
 
     // Interaction proximity + raycast (held prop/entity Use/Drop, dynamic Props PickUp, World Entity Carry, Gallery, Furniture, NPCs!)
     player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0; player.focusLabel = '';
@@ -2207,8 +2254,33 @@ import {
 
   let lastT = performance.now(), physAcc = 0, fpsFrames = 0, fpsTimer = 0, fpsVal = 60, hudAccum = 0.15;
   const FIXED_DT = 1 / 120;
+  let lastFrameErrAt = 0;
 
   function frame(now) {
+    try {
+      frameInner(now);
+    } catch (err) {
+      const t = performance.now();
+      if (t - lastFrameErrAt > 1500) {
+        lastFrameErrAt = t;
+        console.error('[CUANDA][FRAME_GUARD]', err);
+        if (typeof cors !== 'undefined' && cors) {
+          cors.recordEvent({
+            event_type: 'ENGINE_ERROR',
+            severity: 'error',
+            entity_id: 'engine',
+            subsystem: 'runtime',
+            event_data: { message: String(err && err.message || err), stack: String(err && err.stack || '').slice(0, 600) },
+          });
+        }
+        if (player) player.lastEvent = `Recuperado erro de frame: ${err && err.message ? err.message : err}`;
+      }
+    } finally {
+      requestAnimationFrame(frame);
+    }
+  }
+
+  function frameInner(now) {
     const tCpuStart = performance.now();
     resize();
     const rawFrameMs = Math.max(0.1, now - lastT);
@@ -2402,8 +2474,6 @@ import {
         document.getElementById('bar-hydro').style.width  = `${Math.max(0, Math.min(100, g.hydration))}%`;
       }
     }
-
-    requestAnimationFrame(frame);
   }
 
   init().catch((err) => {

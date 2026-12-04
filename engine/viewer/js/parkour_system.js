@@ -14,7 +14,7 @@
  *   5. WALL-JUMP (`wall_jump`) — Push off tall walls (> 3.2m or mid-climb) for vertical/lateral rebound
  */
 
-import { entityAABB } from './math.js';
+import { entityAABB, rampFootprintHeight } from './math.js';
 import { probeGroundAt, sampleRetargetedClip } from './animation_runtime.js';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -67,24 +67,34 @@ export function createParkourState() {
     dropCooldown: 0,    // Prevents immediate re-grab after letting go
     wallJumpCooldown: 0,
     vaultExitVel: [0, 0],
+    vaultAirDrop: false,
   };
 }
 
 /**
  * Checks whether a solid cylinder at `(x, y, z)` with player height fits without intersecting
- * any solid blocker in `sceneData` (optionally ignoring a specific entity ID).
+ * ANY solid blocker OR solid sloped ramp wedge (`kind === 4`) in `sceneData`.
  */
 export function hasClearSpaceAt(x, y, z, sceneData, ignoreId = 0, radius = 0.30, height = 1.62) {
   if (!sceneData || !Array.isArray(sceneData.entities)) return true;
   for (const e of sceneData.entities) {
     if (!e || e.disabled || !e.solid || e.id === ignoreId) continue;
-    if (e.kind === 4 || (e.kind === 2 && e.state_open)) continue;
+    if (e.kind === 2 && e.state_open) continue;
     if (e.tag === 'ground' || e.tag === 'road' || e.tag === 'sidewalk') continue;
     const b = entityAABB(e);
-    if (y + height <= b[1] + 0.05 || y >= b[4] - 0.05) continue;
-    if (x + radius > b[0] && x - radius < b[3] && z + radius > b[2] && z - radius < b[5]) {
-      return false;
+    if (x + radius <= b[0] || x - radius >= b[3] || z + radius <= b[2] || z - radius >= b[5]) {
+      continue;
     }
+    if (e.kind === 4) {
+      // Sloped ramp solid wedge: volume occupies [b[1], surfY]
+      const surfY = rampFootprintHeight(e, x, z, Math.min(radius, 0.28));
+      if (y + height > b[1] + 0.05 && y < surfY - 0.06) {
+        return false;
+      }
+      continue;
+    }
+    if (y + height <= b[1] + 0.05 || y >= b[4] - 0.05) continue;
+    return false;
   }
   return true;
 }
@@ -183,11 +193,16 @@ export function probeWallAndLedge(player, sceneData, dirX, dirZ, maxDist = PARKO
       const topInset = Math.min(thickness * 0.5, R + 0.14);
       const topX = hit.hitX - hit.nx * topInset;
       const topZ = hit.hitZ - hit.nz * topInset;
-      const canClimbTop = hasClearSpaceAt(topX, topY + 0.02, topZ, sceneData, e.id, 0.28, 1.55);
+      const midClimbX = hangX + (topX - hangX) * 0.18;
+      const midClimbZ = hangZ + (topZ - hangZ) * 0.18;
+      const canClimbTop =
+        hasClearSpaceAt(topX, topY + 0.02, topZ, sceneData, e.id, 0.30, 1.62) &&
+        hasClearSpaceAt(midClimbX, topY + 0.05, midClimbZ, sceneData, e.id, 0.28, 1.55);
 
       // Check Parkour Vault over thin walls (e.g. 0.40m arena walls, fences, hurdles!)
       let canVault = false;
       let vaultLanding = null;
+      let vaultAirDrop = false;
       if (thickness <= PARKOUR_PARAMS.MAX_VAULT_THICKNESS &&
           dyTop >= PARKOUR_PARAMS.MIN_VAULT_H &&
           dyTop <= PARKOUR_PARAMS.MAX_VAULT_H) {
@@ -199,9 +214,17 @@ export function probeWallAndLedge(player, sceneData, dirX, dirZ, maxDist = PARKO
         if (inTestGrounds || inFacility) {
           const gProbe = probeGroundAt(sceneData, vx, vz, topY + 0.3);
           const gy = (gProbe && typeof gProbe === 'object' && Number.isFinite(gProbe.y)) ? gProbe.y : 0.0;
-          if (topY - gy <= 4.5 && hasClearSpaceAt(vx, gy + 0.05, vz, sceneData, e.id, 0.28, 1.55)) {
+          // If the far side is a steep drop (e.g. elevated bridge railing), release cleanly into natural gravity!
+          const steepDrop = (player.y - gy > 1.2) || (topY - gy > 2.2);
+          const endY = steepDrop ? Math.max(gy, player.y) : gy;
+          const apexX = (player.x + vx) * 0.5;
+          const apexZ = (player.z + vz) * 0.5;
+          if (topY - gy <= 4.5 &&
+              hasClearSpaceAt(apexX, topY + 0.14, apexZ, sceneData, e.id, 0.28, 1.55) &&
+              hasClearSpaceAt(vx, endY + 0.05, vz, sceneData, e.id, 0.30, 1.62)) {
             canVault = true;
-            vaultLanding = [vx, gy, vz];
+            vaultLanding = [vx, endY, vz];
+            vaultAirDrop = steepDrop;
           }
         }
       }
@@ -222,6 +245,7 @@ export function probeWallAndLedge(player, sceneData, dirX, dirZ, maxDist = PARKO
         canClimbTop,
         canVault,
         vaultLanding,
+        vaultAirDrop,
       };
     }
   }
@@ -270,6 +294,7 @@ function beginVault(player, pk, probe) {
   pk.midPos = [midX, ctrlY, midZ];
   pk.endPos = [...probe.vaultLanding];
   pk.vaultExitVel = [-probe.nx * 3.1, -probe.nz * 3.1];
+  pk.vaultAirDrop = Boolean(probe.vaultAirDrop);
   player.yaw = Math.atan2(-probe.nx, probe.nz);
   player.vx = 0; player.vy = 0; player.vz = 0;
   player.grounded = false;
@@ -435,10 +460,16 @@ export function stepPlayerParkour(player, sceneData, input, dt) {
       player.z = pk.endPos[2];
       player.vx = pk.vaultExitVel[0];
       player.vz = pk.vaultExitVel[1];
-      player.vy = 0;
-      player.grounded = true;
+      if (pk.vaultAirDrop) {
+        player.vy = -1.2;
+        player.grounded = false;
+      } else {
+        player.vy = 0;
+        player.grounded = true;
+      }
       player.posture = 'standing';
       pk.state = 'none';
+      pk.vaultAirDrop = false;
       pk.wallRunUsed = false;
       return { handled: true, event: 'PARKOUR_VAULT_COMPLETE' };
     }
@@ -452,7 +483,15 @@ export function stepPlayerParkour(player, sceneData, input, dt) {
     pk.timer += dt;
     const u = clamp(pk.timer / PARKOUR_PARAMS.WALL_RUN_DURATION, 0, 1);
     const vy = PARKOUR_PARAMS.WALL_RUN_VY_START * (1 - u) + PARKOUR_PARAMS.WALL_RUN_VY_END * u;
-    player.y += vy * dt;
+    const nextY = player.y + vy * dt;
+    // Never penetrate overhead ceilings, ramps, or blocks while running up a wall!
+    if (!hasClearSpaceAt(player.x, nextY, player.z, sceneData, pk.wallId, 0.28, 1.65)) {
+      pk.state = 'none';
+      player.posture = 'standing';
+      player.vy = 0;
+      return { handled: false };
+    }
+    player.y = nextY;
     player.vy = vy;
 
     // Check if our hands reached the ledge!
