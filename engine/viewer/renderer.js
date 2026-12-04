@@ -1,5 +1,9 @@
 import { mat4, entityAABB, rampHeightAt, rampFootprintHeight, isInsideRampSolid, rayAABB } from '/js/math.js?v=6.0';
-import { SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS, SKY_VS, SKY_FS, MAIN_VS, SKIN_MAIN_VS, MAIN_FS, linkProgram } from '/js/shaders.js?v=6.3';
+import {
+  SHADOW_VS, INSTANCED_SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS,
+  SKY_VS, SKY_FS, MAIN_VS, INSTANCED_MAIN_VS, SKIN_MAIN_VS, MAIN_FS,
+  linkProgram,
+} from '/js/shaders.js?v=7.0';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
 import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
@@ -22,7 +26,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=6.7';
+} from '/js/animation_runtime.js?v=7.0';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -30,7 +34,7 @@ import {
   stepAnimationGallery,
   stepDynamicProps,
   createSignTexture,
-} from '/js/facility_world.js?v=6.4';
+} from '/js/facility_world.js?v=7.0';
 import {
   createPlayerControllerState,
   triggerPlayerAction,
@@ -66,12 +70,19 @@ import {
   createParkourState,
   stepPlayerParkour,
 } from '/js/parkour_system.js?v=6.7';
-import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=6.0';
+import { createPbrMaterialLibrary } from '/js/pbr_materials.js?v=7.0';
 import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
 import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.6';
+import {
+  FrustumCuller,
+  SpatialHashGrid2D,
+  GPUInstancedBoxRenderer,
+  AdaptivePerformanceGovernor,
+} from '/js/render_optimizer.js?v=7.0';
+import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
 (() => {
   'use strict';
@@ -116,10 +127,12 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
                    gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
   const maxAniso = anisoExt ? Math.min(8, gl.getParameter(anisoExt.MAX_TEXTURE_MAX_ANISOTROPY_EXT)) : 1;
 
-  let shadowProg, mainProg, skinShadowProg, skinMainProg, skyProg;
+  let shadowProg, instShadowProg, mainProg, instMainProg, skinShadowProg, skinMainProg, skyProg;
   try {
     shadowProg     = linkProgram(gl, SHADOW_VS, SHADOW_FS);
+    instShadowProg = linkProgram(gl, INSTANCED_SHADOW_VS, SHADOW_FS);
     mainProg       = linkProgram(gl, MAIN_VS, MAIN_FS);
+    instMainProg   = linkProgram(gl, INSTANCED_MAIN_VS, MAIN_FS);
     skinShadowProg = linkProgram(gl, SKIN_SHADOW_VS, SHADOW_FS);
     skinMainProg   = linkProgram(gl, SKIN_MAIN_VS, MAIN_FS);
     skyProg        = linkProgram(gl, SKY_VS, SKY_FS);
@@ -140,89 +153,72 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     skyBrightness: gl.getUniformLocation(skyProg, 'u_sky_brightness'),
   };
   const sLoc = { lightVP: gl.getUniformLocation(shadowProg, 'u_light_vp'), model: gl.getUniformLocation(shadowProg, 'u_model') };
+  const isLoc = { lightVP: gl.getUniformLocation(instShadowProg, 'u_light_vp') };
   const ssLoc = {
     lightVP: gl.getUniformLocation(skinShadowProg, 'u_light_vp'),
     model:   gl.getUniformLocation(skinShadowProg, 'u_model'),
     bones:   gl.getUniformLocation(skinShadowProg, 'u_bones[0]'),
   };
-  const mLoc = {
-    vp: gl.getUniformLocation(mainProg, 'u_vp'),
-    model: gl.getUniformLocation(mainProg, 'u_model'),
-    lightVP: gl.getUniformLocation(mainProg, 'u_light_vp'),
-    uvScale: gl.getUniformLocation(mainProg, 'u_uv_scale'),
-    uvMode: gl.getUniformLocation(mainProg, 'u_uv_mode'),
-    boxSize: gl.getUniformLocation(mainProg, 'u_box_size'),
-    tint: gl.getUniformLocation(mainProg, 'u_tint'),
-    camPos: gl.getUniformLocation(mainProg, 'u_cam_pos'),
-    highlight: gl.getUniformLocation(mainProg, 'u_highlight'),
-    psxMode: gl.getUniformLocation(mainProg, 'u_psx_mode'),
-    useTex: gl.getUniformLocation(mainProg, 'u_use_tex'),
-    hasShadow: gl.getUniformLocation(mainProg, 'u_has_shadow'),
-    usePbr: gl.getUniformLocation(mainProg, 'u_use_pbr'),
-    roughnessVal: gl.getUniformLocation(mainProg, 'u_roughness_val'),
-    metallicVal: gl.getUniformLocation(mainProg, 'u_metallic_val'),
-    normalStrength: gl.getUniformLocation(mainProg, 'u_normal_strength'),
-    sunDir: gl.getUniformLocation(mainProg, 'u_sun_dir'),
-    sunCol: gl.getUniformLocation(mainProg, 'u_sun_col'),
-    skyZenith: gl.getUniformLocation(mainProg, 'u_sky_zenith'),
-    skyHorizon: gl.getUniformLocation(mainProg, 'u_sky_horizon'),
-    nightFactor: gl.getUniformLocation(mainProg, 'u_night_factor'),
-    isCharacter: gl.getUniformLocation(mainProg, 'u_is_character'),
-    alpha: gl.getUniformLocation(mainProg, 'u_alpha'),
-    isGlass: gl.getUniformLocation(mainProg, 'u_is_glass'),
-    emissive: gl.getUniformLocation(mainProg, 'u_emissive'),
-    exposure: gl.getUniformLocation(mainProg, 'u_exposure'),
-    sunIntensity: gl.getUniformLocation(mainProg, 'u_sun_intensity'),
-    ambientIntensity: gl.getUniformLocation(mainProg, 'u_ambient_intensity'),
-    vibrance: gl.getUniformLocation(mainProg, 'u_vibrance'),
-    contrast: gl.getUniformLocation(mainProg, 'u_contrast'),
-    celStrength: gl.getUniformLocation(mainProg, 'u_cel_strength'),
-    outlineStrength: gl.getUniformLocation(mainProg, 'u_outline_strength'),
-    rimStrength: gl.getUniformLocation(mainProg, 'u_rim_strength'),
-    warmth: gl.getUniformLocation(mainProg, 'u_warmth'),
-    fogStrength: gl.getUniformLocation(mainProg, 'u_fog_strength'),
-    tex: gl.getUniformLocation(mainProg, 'u_tex'),
-    normalMap: gl.getUniformLocation(mainProg, 'u_normal_map'),
-    roughMap: gl.getUniformLocation(mainProg, 'u_rough_map'),
-    shadowMap: gl.getUniformLocation(mainProg, 'u_shadow_map'),
-  };
-  const smLoc = {
-    vp: gl.getUniformLocation(skinMainProg, 'u_vp'),
-    model: gl.getUniformLocation(skinMainProg, 'u_model'),
-    lightVP: gl.getUniformLocation(skinMainProg, 'u_light_vp'),
-    bones: gl.getUniformLocation(skinMainProg, 'u_bones[0]'),
-    tint: gl.getUniformLocation(skinMainProg, 'u_tint'),
-    camPos: gl.getUniformLocation(skinMainProg, 'u_cam_pos'),
-    highlight: gl.getUniformLocation(skinMainProg, 'u_highlight'),
-    psxMode: gl.getUniformLocation(skinMainProg, 'u_psx_mode'),
-    useTex: gl.getUniformLocation(skinMainProg, 'u_use_tex'),
-    hasShadow: gl.getUniformLocation(skinMainProg, 'u_has_shadow'),
-    usePbr: gl.getUniformLocation(skinMainProg, 'u_use_pbr'),
-    sunDir: gl.getUniformLocation(skinMainProg, 'u_sun_dir'),
-    sunCol: gl.getUniformLocation(skinMainProg, 'u_sun_col'),
-    skyZenith: gl.getUniformLocation(skinMainProg, 'u_sky_zenith'),
-    skyHorizon: gl.getUniformLocation(skinMainProg, 'u_sky_horizon'),
-    nightFactor: gl.getUniformLocation(skinMainProg, 'u_night_factor'),
-    isCharacter: gl.getUniformLocation(skinMainProg, 'u_is_character'),
-    alpha: gl.getUniformLocation(skinMainProg, 'u_alpha'),
-    isGlass: gl.getUniformLocation(skinMainProg, 'u_is_glass'),
-    emissive: gl.getUniformLocation(skinMainProg, 'u_emissive'),
-    exposure: gl.getUniformLocation(skinMainProg, 'u_exposure'),
-    sunIntensity: gl.getUniformLocation(skinMainProg, 'u_sun_intensity'),
-    ambientIntensity: gl.getUniformLocation(skinMainProg, 'u_ambient_intensity'),
-    vibrance: gl.getUniformLocation(skinMainProg, 'u_vibrance'),
-    contrast: gl.getUniformLocation(skinMainProg, 'u_contrast'),
-    celStrength: gl.getUniformLocation(skinMainProg, 'u_cel_strength'),
-    outlineStrength: gl.getUniformLocation(skinMainProg, 'u_outline_strength'),
-    rimStrength: gl.getUniformLocation(skinMainProg, 'u_rim_strength'),
-    warmth: gl.getUniformLocation(skinMainProg, 'u_warmth'),
-    fogStrength: gl.getUniformLocation(skinMainProg, 'u_fog_strength'),
-    tex: gl.getUniformLocation(skinMainProg, 'u_tex'),
-    shadowMap: gl.getUniformLocation(skinMainProg, 'u_shadow_map'),
-  };
+
+  function queryMainUniforms(prog) {
+    return {
+      vp: gl.getUniformLocation(prog, 'u_vp'),
+      model: gl.getUniformLocation(prog, 'u_model'),
+      lightVP: gl.getUniformLocation(prog, 'u_light_vp'),
+      bones: gl.getUniformLocation(prog, 'u_bones[0]'),
+      uvScale: gl.getUniformLocation(prog, 'u_uv_scale'),
+      uvMode: gl.getUniformLocation(prog, 'u_uv_mode'),
+      boxSize: gl.getUniformLocation(prog, 'u_box_size'),
+      tint: gl.getUniformLocation(prog, 'u_tint'),
+      camPos: gl.getUniformLocation(prog, 'u_cam_pos'),
+      highlight: gl.getUniformLocation(prog, 'u_highlight'),
+      psxMode: gl.getUniformLocation(prog, 'u_psx_mode'),
+      useTex: gl.getUniformLocation(prog, 'u_use_tex'),
+      hasShadow: gl.getUniformLocation(prog, 'u_has_shadow'),
+      shadowQuality: gl.getUniformLocation(prog, 'u_shadow_quality'),
+      usePbr: gl.getUniformLocation(prog, 'u_use_pbr'),
+      roughnessVal: gl.getUniformLocation(prog, 'u_roughness_val'),
+      metallicVal: gl.getUniformLocation(prog, 'u_metallic_val'),
+      normalStrength: gl.getUniformLocation(prog, 'u_normal_strength'),
+      sunDir: gl.getUniformLocation(prog, 'u_sun_dir'),
+      sunCol: gl.getUniformLocation(prog, 'u_sun_col'),
+      skyZenith: gl.getUniformLocation(prog, 'u_sky_zenith'),
+      skyHorizon: gl.getUniformLocation(prog, 'u_sky_horizon'),
+      nightFactor: gl.getUniformLocation(prog, 'u_night_factor'),
+      isCharacter: gl.getUniformLocation(prog, 'u_is_character'),
+      alpha: gl.getUniformLocation(prog, 'u_alpha'),
+      isGlass: gl.getUniformLocation(prog, 'u_is_glass'),
+      emissive: gl.getUniformLocation(prog, 'u_emissive'),
+      aoStrength: gl.getUniformLocation(prog, 'u_ao_strength'),
+      invRes: gl.getUniformLocation(prog, 'u_inv_res'),
+      contactCount: gl.getUniformLocation(prog, 'u_contact_count'),
+      contactCasters: gl.getUniformLocation(prog, 'u_contact_casters[0]'),
+      exposure: gl.getUniformLocation(prog, 'u_exposure'),
+      sunIntensity: gl.getUniformLocation(prog, 'u_sun_intensity'),
+      ambientIntensity: gl.getUniformLocation(prog, 'u_ambient_intensity'),
+      vibrance: gl.getUniformLocation(prog, 'u_vibrance'),
+      contrast: gl.getUniformLocation(prog, 'u_contrast'),
+      celStrength: gl.getUniformLocation(prog, 'u_cel_strength'),
+      outlineStrength: gl.getUniformLocation(prog, 'u_outline_strength'),
+      rimStrength: gl.getUniformLocation(prog, 'u_rim_strength'),
+      warmth: gl.getUniformLocation(prog, 'u_warmth'),
+      fogStrength: gl.getUniformLocation(prog, 'u_fog_strength'),
+      tex: gl.getUniformLocation(prog, 'u_tex'),
+      normalMap: gl.getUniformLocation(prog, 'u_normal_map'),
+      roughMap: gl.getUniformLocation(prog, 'u_rough_map'),
+      shadowMap: gl.getUniformLocation(prog, 'u_shadow_map'),
+    };
+  }
+  const mLoc  = queryMainUniforms(mainProg);
+  const imLoc = queryMainUniforms(instMainProg);
+  const smLoc = queryMainUniforms(skinMainProg);
 
   // Live user-tunable Anime-Realistic Shader Config (saved in localStorage & editable via [F3] Studio!)
   const shaderCfg = loadSavedShaderConfig();
+
+  // Pre-allocated contact shadow caster array (up to 8 nearest actors/crates: xyz base + radius)
+  const contactCastersBuf = new Float32Array(8 * 4);
+  let activeContactCount = 0;
 
   function applyShaderConfigUniforms(loc) {
     gl.uniform1f(loc.exposure, shaderCfg.exposure);
@@ -238,7 +234,47 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     if (loc.alpha) gl.uniform1f(loc.alpha, 1.0);
     if (loc.isGlass) gl.uniform1i(loc.isGlass, 0);
     if (loc.emissive) gl.uniform1f(loc.emissive, 0.0);
+    if (loc.shadowQuality) gl.uniform1i(loc.shadowQuality, apa.profile.shadowQuality);
+    if (loc.aoStrength) gl.uniform1f(loc.aoStrength, apa.profile.aoStrength);
+    if (loc.invRes) gl.uniform2f(loc.invRes, 1.0 / Math.max(1, canvas.width), 1.0 / Math.max(1, canvas.height));
+    if (loc.contactCount) gl.uniform1i(loc.contactCount, activeContactCount);
+    if (loc.contactCasters && activeContactCount > 0) gl.uniform4fv(loc.contactCasters, contactCastersBuf);
   }
+
+  function bindFrameGlobalUniforms(loc, isChar = 0) {
+    gl.uniformMatrix4fv(loc.vp, false, curVP);
+    gl.uniformMatrix4fv(loc.lightVP, false, curLightVP);
+    gl.uniform3fv(loc.camPos, curEyePos);
+    gl.uniform1i(loc.psxMode, psxMode ? 1 : 0);
+    gl.uniform1i(loc.hasShadow, shadowOK ? 1 : 0);
+    gl.uniform1i(loc.tex, 0);
+    gl.uniform1i(loc.shadowMap, 1);
+    if (loc.normalMap) gl.uniform1i(loc.normalMap, 2);
+    if (loc.roughMap) gl.uniform1i(loc.roughMap, 3);
+    gl.uniform1i(loc.usePbr, 0);
+    gl.uniform1i(loc.isCharacter, isChar);
+    if (loc.highlight) gl.uniform1f(loc.highlight, 0.0);
+    gl.uniform3fv(loc.sunDir, curAnimeAtmo.sunDir);
+    gl.uniform3fv(loc.sunCol, curAnimeAtmo.sunCol);
+    gl.uniform3fv(loc.skyZenith, curAnimeAtmo.skyZenith);
+    gl.uniform3fv(loc.skyHorizon, curAnimeAtmo.skyHorizon);
+    gl.uniform1f(loc.nightFactor, curAnimeAtmo.nightFactor);
+    applyShaderConfigUniforms(loc);
+  }
+
+  // =========================================================================
+  // ADAPTIVE PERFORMANCE ARCHITECTURE (APA v1.0) — Frustum, Spatial Hash, GPU Instancing
+  // =========================================================================
+  const camFrustum    = new FrustumCuller();
+  const shadowFrustum = new FrustumCuller();
+  const spatialGrid   = new SpatialHashGrid2D(4.0);
+  const apa           = new AdaptivePerformanceGovernor('BALANCED', true);
+  let instBoxRenderer = null;
+  let perfProfiler    = null;
+  let frameCounter    = 0;
+  let lastShadowX     = 1e9, lastShadowZ = 1e9, lastShadowSunY = -99;
+  let frameDrawMain = 0, frameDrawShadow = 0, frameSkinnedDraws = 0, frameCulled = 0, frameDrawn = 0;
+  let skinnedBatchActive = false;
 
   let curAnimeAtmo = {
     sunDir: [0.46, 0.78, 0.42],
@@ -320,6 +356,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     galleryDolls = gal.dolls;
     for (const pe of gal.pedestalEntities) sceneData.entities.push(pe);
     for (const le of gal.labelEntities) sceneData.entities.push(le);
+    rebuildSpatialAndBatches();
     console.log(`[CUANDA] Auto-built Zone A Animation Gallery: ${galleryDolls.length} dolls from ana_animations.json`);
   }
 
@@ -388,7 +425,15 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     const idxArr = positions.length / 3 > 65535 ? new Uint32Array(indices) : new Uint16Array(indices);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxArr, gl.STATIC_DRAW);
     gl.bindVertexArray(null);
-    return { vao, count: indices.length, idxType: idxArr instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT };
+    return {
+      vao,
+      count: indices.length,
+      idxType: idxArr instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT,
+      posBuf: pb,
+      normBuf: nb,
+      uvBuf: ub,
+      idxBuf: ib,
+    };
   }
 
   function createUnitBoxVAO() {
@@ -458,6 +503,19 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
 
   const unitBoxVAO   = createUnitBoxVAO();
   const unitRampVAOs = [0, 1, 2, 3].map((d) => createUnitRampVAO(d));
+  instBoxRenderer    = new GPUInstancedBoxRenderer(gl, unitBoxVAO, 2048);
+  perfProfiler       = initPerfProfilerUI({
+    apa,
+    spatialGrid,
+    getBatchStats: () => ({ batchCount: instBoxRenderer ? instBoxRenderer.batches.length : 0 }),
+  });
+
+  function rebuildSpatialAndBatches() {
+    if (!sceneData || !Array.isArray(sceneData.entities)) return;
+    spatialGrid.rebuild(sceneData.entities);
+    sceneData._spatialGrid = spatialGrid;
+    if (instBoxRenderer) instBoxRenderer.rebuildFromEntities(sceneData.entities);
+  }
   const charRigs = {
     1: createSingleMeshCharacter('male_short'),
     2: createSingleMeshCharacter('female_bob'),
@@ -544,9 +602,18 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
   function strictOverlap(a, b) {
     return a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2];
   }
+  // Pre-allocated spatial query buffers (Zero-GC, reentrancy-safe!)
+  const _overlapCand = [];
+  const _rampCand = [];
+  const _axisCand = [];
+
   function findOverlap(box) {
     if (!sceneData) return null;
-    for (const e of sceneData.entities) {
+    const list = sceneData._spatialGrid
+      ? sceneData._spatialGrid.queryAABB(box[0] - 0.1, box[2] - 0.1, box[3] + 0.1, box[5] + 0.1, _overlapCand)
+      : sceneData.entities;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
       if (!isBlocking(e)) continue;
       if (strictOverlap(box, entityAABB(e))) return e;
     }
@@ -555,7 +622,11 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
 
   function findRampBlock(x, y, z, radius = PHYS.RADIUS) {
     if (!sceneData) return null;
-    for (const e of sceneData.entities) {
+    const list = sceneData._spatialGrid
+      ? sceneData._spatialGrid.queryAABB(x - radius - 0.2, z - radius - 0.2, x + radius + 0.2, z + radius + 0.2, _rampCand)
+      : sceneData.entities;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
       if (e.kind !== 4 || !e.solid || e.disabled) continue;
       if (isInsideRampSolid(e, x, y, z, radius, PHYS.HEIGHT, PHYS.STEP_H)) return e;
     }
@@ -578,7 +649,11 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       let moved = false;
       let pb = [player.x - PHYS.RADIUS, player.y + 0.04, player.z - PHYS.RADIUS,
                 player.x + PHYS.RADIUS, player.y + PHYS.HEIGHT - 0.02, player.z + PHYS.RADIUS];
-      for (const e of sceneData.entities) {
+      const list = sceneData._spatialGrid
+        ? sceneData._spatialGrid.queryAABB(pb[0] - 0.2, pb[2] - 0.2, pb[3] + 0.2, pb[5] + 0.2, _axisCand)
+        : sceneData.entities;
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
         let blocked = false;
         if (isBlocking(e)) {
           blocked = strictOverlap(pb, entityAABB(e));
@@ -628,10 +703,20 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       }
     }
 
-    // Exact face clamping against BOTH solid boxes AND solid ramp side wedges!
+    // Exact face clamping against BOTH solid boxes AND solid ramp side wedges (spatial-hash accelerated!)
+    const list = sceneData._spatialGrid
+      ? sceneData._spatialGrid.queryAABB(
+          Math.min(player.x, cx) - PHYS.RADIUS - 0.25,
+          Math.min(player.z, cz) - PHYS.RADIUS - 0.25,
+          Math.max(player.x, cx) + PHYS.RADIUS + 0.25,
+          Math.max(player.z, cz) + PHYS.RADIUS + 0.25,
+          _axisCand
+        )
+      : sceneData.entities;
     if (isX) {
       let clamped = cx;
-      for (const e of sceneData.entities) {
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
         let hitE = false;
         const eb = entityAABB(e);
         if (isBlocking(e)) {
@@ -649,7 +734,8 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       player.x = clamped; player.vx = 0;
     } else {
       let clamped = cz;
-      for (const e of sceneData.entities) {
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i];
         let hitE = false;
         const eb = entityAABB(e);
         if (isBlocking(e)) {
@@ -1504,6 +1590,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       gl.uniformMatrix4fv(sLoc.model, false, model);
       gl.bindVertexArray(vaoInfo.vao);
       gl.drawElements(gl.TRIANGLES, vaoInfo.count, vaoInfo.idxType, 0);
+      frameDrawShadow++;
       if (doubleSided) gl.enable(gl.CULL_FACE);
       return;
     }
@@ -1533,18 +1620,44 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     }
     gl.bindVertexArray(vaoInfo.vao);
     gl.drawElements(gl.TRIANGLES, vaoInfo.count, vaoInfo.idxType, 0);
+    frameDrawMain++;
     if (doubleSided) gl.enable(gl.CULL_FACE);
   }
 
   function renderStaticGlbProps() {
     if (!staticGlbProps || staticGlbProps.length === 0) return;
-    for (const item of staticGlbProps) {
+    const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
+    const maxDist = Math.min(apa.profile.maxDrawDist, activePass === 'shadow' ? 46 : 115);
+    const maxDistSq = maxDist * maxDist;
+    const cx = curEyePos[0], cy = curEyePos[1], cz = curEyePos[2];
+
+    for (let i = 0; i < staticGlbProps.length; i++) {
+      const item = staticGlbProps[i];
       const mdl = staticGlbModels.get(item.model);
       if (!mdl || !mdl.primitives) continue;
-      let m = mat4.translate(item.pos[0], item.pos[1], item.pos[2]);
-      if (item.rotY) m = mat4.mul(m, mat4.rotateY(item.rotY));
+
       const sc = item.scale || 1.0;
-      m = mat4.mul(m, mat4.scale(sc, sc, sc));
+      const rad = Math.max(1.8, sc * 2.8);
+      const px = item.pos[0], py = item.pos[1], pz = item.pos[2];
+      const dx = px - cx, dy = py - cy, dz = pz - cz;
+      if (activePass !== 'shadow' && (dx * dx + dy * dy + dz * dz) > maxDistSq) {
+        frameCulled++;
+        continue;
+      }
+      if (!culler.testSphere(px, py + rad * 0.45, pz, rad)) {
+        frameCulled++;
+        continue;
+      }
+      frameDrawn++;
+
+      // Cache static GLB model matrix once on the item (eliminates 162 Float32Array allocs/frame!)
+      let m = item._cachedMat;
+      if (!m) {
+        m = mat4.translate(px, py, pz);
+        if (item.rotY) m = mat4.mul(m, mat4.rotateY(item.rotY));
+        m = mat4.mul(m, mat4.scale(sc, sc, sc));
+        item._cachedMat = m;
+      }
 
       if (activePass === 'shadow') {
         gl.uniformMatrix4fv(sLoc.model, false, m);
@@ -1552,6 +1665,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
           if (pr.doubleSided) gl.disable(gl.CULL_FACE);
           gl.bindVertexArray(pr.vao);
           gl.drawArrays(gl.TRIANGLES, 0, pr.count);
+          frameDrawShadow++;
           if (pr.doubleSided) gl.enable(gl.CULL_FACE);
         }
         continue;
@@ -1574,6 +1688,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
         }
         gl.bindVertexArray(pr.vao);
         gl.drawArrays(gl.TRIANGLES, 0, pr.count);
+        frameDrawMain++;
         if (pr.doubleSided) gl.enable(gl.CULL_FACE);
       }
     }
@@ -1612,6 +1727,23 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     // Transparent glass & brook water let sunlight pass through in shadow map and render back-to-front in Pass 2c!
     if (activePass === 'shadow' && (e.isGlass || e.kind === 11)) return;
     if (activePass === 'main' && e.isGlass && e.kind !== 11 && e.kind !== 2) return;
+
+    // Frustum + Distance culling for non-instanced / compound / dynamic entities
+    const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
+    if (!culler.testEntity(e, e.kind === 2 ? 1.4 : 0.35)) {
+      frameCulled++;
+      return;
+    }
+    if (activePass === 'main' && e.size[0] < 18 && e.size[2] < 18) {
+      const dx = e.pos[0] - curEyePos[0], dy = e.pos[1] - curEyePos[1], dz = e.pos[2] - curEyePos[2];
+      const maxD = apa.profile.maxDrawDist;
+      if (dx * dx + dy * dy + dz * dz > maxD * maxD) {
+        frameCulled++;
+        return;
+      }
+    }
+    frameDrawn++;
+
     const hl = (e.id === player.focusId) ? 1.0 : (diagFlags.showColliders && e.solid && e.tag !== 'ground' && e.tag !== 'road' ? 0.35 : 0.0);
     const c = e.color;
 
@@ -2249,47 +2381,20 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     gl.uniform1i(mLoc.isCharacter, 0);
   }
 
-  // Reusable GPU-skinned renderer for Ana (19-bone GLB: Main Player + 38 Gallery Dolls + Facility NPCs!)
-  function renderRiggedAnaAt(x, y, z, yaw, skinFlat, hl = 0.0, lying = false, tint = [1, 1, 1]) {
+  // Skinned Pass Batching: binds skinShadowProg / skinMainProg & all global uniforms ONCE per pass (eliminates ~90 program switches/frame!)
+  function beginSkinnedPass() {
     const rigModel = riggedNpcModels[2];
-    if (!rigModel || !skinFlat) return;
-    let root = mat4.mul(mat4.translate(x, y, z), mat4.rotateY(-yaw));
-    if (lying) {
-      // Ana's real KayKit lie_down/lie_idle clip already lays her horizontally along local +Z (head at +Z, feet at -Z).
-      // Zero extra rotateX(PI/2)! Seat her pelvis gently onto the mattress top surface (y is already mattressTopY).
-      root = mat4.mul(root, mat4.translate(0, -0.34, -0.10));
-    }
+    if (!rigModel) return false;
+    skinnedBatchActive = true;
     if (activePass === 'shadow') {
       gl.useProgram(skinShadowProg);
       gl.uniformMatrix4fv(ssLoc.lightVP, false, curLightVP);
-      gl.uniformMatrix4fv(ssLoc.model, false, root);
-      gl.uniformMatrix4fv(ssLoc.bones, false, skinFlat);
       gl.bindVertexArray(rigModel.vao);
-      gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
-      gl.useProgram(shadowProg);
-      return;
+      return true;
     }
     gl.useProgram(skinMainProg);
-    gl.uniformMatrix4fv(smLoc.vp, false, curVP);
-    gl.uniformMatrix4fv(smLoc.lightVP, false, curLightVP);
-    gl.uniformMatrix4fv(smLoc.model, false, root);
-    gl.uniformMatrix4fv(smLoc.bones, false, skinFlat);
-    gl.uniform3fv(smLoc.camPos, curEyePos);
-    gl.uniform3f(smLoc.tint, tint[0], tint[1], tint[2]);
-    gl.uniform1f(smLoc.highlight, hl);
-    gl.uniform1i(smLoc.psxMode, psxMode ? 1 : 0);
-    gl.uniform1i(smLoc.hasShadow, shadowOK ? 1 : 0);
-    gl.uniform1i(smLoc.usePbr, 0);
-    gl.uniform1i(smLoc.isCharacter, 1);
-    gl.uniform3fv(smLoc.sunDir, curAnimeAtmo.sunDir);
-    gl.uniform3fv(smLoc.sunCol, curAnimeAtmo.sunCol);
-    gl.uniform3fv(smLoc.skyZenith, curAnimeAtmo.skyZenith);
-    gl.uniform3fv(smLoc.skyHorizon, curAnimeAtmo.skyHorizon);
-    gl.uniform1f(smLoc.nightFactor, curAnimeAtmo.nightFactor);
-    applyShaderConfigUniforms(smLoc);
+    bindFrameGlobalUniforms(smLoc, 1);
     gl.uniform1i(smLoc.useTex, rigModel.tex ? 1 : 0);
-    gl.uniform1i(smLoc.tex, 0);
-    gl.uniform1i(smLoc.shadowMap, 1);
     if (rigModel.tex) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, rigModel.tex);
@@ -2297,22 +2402,120 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
     gl.bindVertexArray(rigModel.vao);
+    return true;
+  }
+
+  function endSkinnedPass() {
+    if (!skinnedBatchActive) return;
+    skinnedBatchActive = false;
+    gl.useProgram(activePass === 'shadow' ? shadowProg : mainProg);
+  }
+
+  // Reusable GPU-skinned renderer for Ana (19-bone GLB: Main Player + 38 Gallery Dolls + Facility NPCs!)
+  function renderRiggedAnaAt(x, y, z, yaw, skinFlat, hl = 0.0, lying = false, tint = [1, 1, 1]) {
+    const rigModel = riggedNpcModels[2];
+    if (!rigModel || !skinFlat) return;
+
+    const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
+    if (!culler.testSphere(x, y + 0.90, z, 1.35)) {
+      frameCulled++;
+      return;
+    }
+
+    let root = mat4.mul(mat4.translate(x, y, z), mat4.rotateY(-yaw));
+    if (lying) {
+      // Ana's real KayKit lie_down/lie_idle clip already lays her horizontally along local +Z (head at +Z, feet at -Z).
+      // Zero extra rotateX(PI/2)! Seat her pelvis gently onto the mattress top surface (y is already mattressTopY).
+      root = mat4.mul(root, mat4.translate(0, -0.34, -0.10));
+    }
+
+    const managedExternally = skinnedBatchActive;
+    if (!managedExternally) beginSkinnedPass();
+
+    if (activePass === 'shadow') {
+      gl.uniformMatrix4fv(ssLoc.model, false, root);
+      gl.uniformMatrix4fv(ssLoc.bones, false, skinFlat);
+      gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
+      frameDrawShadow++;
+      frameSkinnedDraws++;
+      if (!managedExternally) endSkinnedPass();
+      return;
+    }
+
+    gl.uniformMatrix4fv(smLoc.model, false, root);
+    gl.uniformMatrix4fv(smLoc.bones, false, skinFlat);
+    gl.uniform3f(smLoc.tint, tint[0], tint[1], tint[2]);
+    gl.uniform1f(smLoc.highlight, hl);
     gl.drawElements(gl.TRIANGLES, rigModel.indexCount, gl.UNSIGNED_INT, 0);
-    gl.useProgram(mainProg);
+    frameDrawMain++;
+    frameSkinnedDraws++;
+    frameDrawn++;
+    if (!managedExternally) endSkinnedPass();
+  }
+
+  // Collect up to N nearest grounded actors & Sokoban crates for analytical soft contact shadows (Zero-GC!)
+  const _contactTmp = [];
+  function collectContactShadowCasters() {
+    const maxCasters = apa.profile.contactShadows;
+    _contactTmp.length = 0;
+    const cx = curEyePos[0], cz = curEyePos[2];
+
+    const pushCaster = (x, y, z, r, priorityBias = 0) => {
+      const dx = x - cx, dz = z - cz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > 34 * 34) return;
+      _contactTmp.push({ x, y, z, r, score: d2 - priorityBias });
+    };
+
+    // Player Ana always gets highest priority contact shadow!
+    pushCaster(player.x, player.y + player.stepSmooth, player.z, 0.44, 10000);
+    for (let i = 0; i < npcs.length; i++) {
+      const n = npcs[i];
+      pushCaster(n.x, n.y, n.z, 0.44, 500);
+    }
+    for (let i = 0; i < facilityNpcs.length; i++) {
+      const n = facilityNpcs[i];
+      pushCaster(n.x, n.y, n.z, 0.44, 250);
+    }
+    if (sokobanSanctuary && sokobanSanctuary.entities) {
+      const sEnts = sokobanSanctuary.entities;
+      for (let i = 0; i < sEnts.length; i++) {
+        const e = sEnts[i];
+        if (!e.disabled && e.sokobanBox) {
+          pushCaster(e.pos[0], e.pos[1], e.pos[2], 0.72, 100);
+        }
+      }
+    }
+
+    _contactTmp.sort((a, b) => a.score - b.score);
+    const count = Math.min(maxCasters, _contactTmp.length, 8);
+    activeContactCount = count;
+    for (let i = 0; i < count; i++) {
+      const c = _contactTmp[i];
+      const o = i * 4;
+      contactCastersBuf[o]     = c.x;
+      contactCastersBuf[o + 1] = c.y;
+      contactCastersBuf[o + 2] = c.z;
+      contactCastersBuf[o + 3] = c.r;
+    }
   }
 
   // Pass 2c: Back-to-front Alpha-Blended Architectural Blue Reflective Glass & Brook Water Pass!
   function renderTransparentPass() {
     if (!sceneData || !sceneData.entities) return;
     const queue = [];
+    const maxDistSq = apa.profile.maxDrawDist * apa.profile.maxDrawDist;
     for (const e of sceneData.entities) {
       if (e.disabled || e.invisibleCollider) continue;
       const hasTrans = e.isGlass || e.kind === 11 || (e.kind === 2 && (e.hasGlassPanel || e.garageDoor));
       if (!hasTrans) continue;
+      if (!camFrustum.testEntity(e, 0.5)) { frameCulled++; continue; }
       const dx = e.pos[0] - curEyePos[0];
       const dy = (e.pos[1] + e.size[1] * 0.5) - curEyePos[1];
       const dz = e.pos[2] - curEyePos[2];
-      queue.push({ e, distSq: dx * dx + dy * dy + dz * dz });
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (e.size[0] < 18 && e.size[2] < 18 && distSq > maxDistSq) { frameCulled++; continue; }
+      queue.push({ e, distSq });
     }
     if (queue.length === 0) return;
     queue.sort((a, b) => b.distSq - a.distSq);
@@ -2383,7 +2586,13 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
 
   // Render Dynamic Physics Props (Zone E + Dev spawned crates/spheres)
   function renderDynamicProps() {
+    const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
     for (const pr of dynamicProps) {
+      if (!culler.testSphere(pr.x, pr.y + pr.size[1] * 0.5, pr.z, Math.max(pr.size[0], pr.size[1], pr.size[2]))) {
+        frameCulled++;
+        continue;
+      }
+      frameDrawn++;
       const hl = pr.id === player.focusPropId ? 0.85 : 0.0;
       let m = mat4.mul(mat4.translate(pr.x, pr.y, pr.z), mat4.rotateY(pr.rotY || 0));
       m = mat4.mul(m, mat4.scale(pr.size[0], pr.size[1], pr.size[2]));
@@ -2392,12 +2601,15 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     }
   }
 
-  // Render Zone A Gallery Dolls (distance culled cleanly)
+  // Render Zone A Gallery Dolls (batched skinned pass + APA distance + frustum culled!)
   function renderGalleryDolls() {
-    for (const d of galleryDolls) {
+    const maxD = activePass === 'shadow' ? Math.min(34, apa.profile.galleryMaxDist) : apa.profile.galleryMaxDist;
+    const maxDSq = maxD * maxD;
+    for (let i = 0; i < galleryDolls.length; i++) {
+      const d = galleryDolls[i];
       if (!d.rigSkinFlat) continue;
       const dx = d.x - curEyePos[0], dz = d.z - curEyePos[2];
-      if (dx * dx + dz * dz > 72 * 72) continue;
+      if (dx * dx + dz * dz > maxDSq) { frameCulled++; continue; }
       const hl = (d.index === player.focusDollIdx) ? 0.65 : (d.paused ? 0.25 : 0.0);
       const tint = d.paused ? [0.78, 0.86, 1.0] : [1.0, 1.0, 1.0];
       renderRiggedAnaAt(d.x, d.y, d.z, d.yaw, d.rigSkinFlat, hl, false, tint);
@@ -2411,11 +2623,16 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     dummy:  { skin: [0.76, 0.78, 0.82], shirt: [0.46, 0.50, 0.56], pants: [0.34, 0.38, 0.44] },
   };
 
-  function renderFacilityNpcs() {
+  function renderFacilityNpcs(onlySkinned = null) {
     for (const n of facilityNpcs) {
-      if (n.skin === 'ana' && n.rigSkinFlat) {
+      const isAnaSkinned = (n.skin === 'ana' && Boolean(n.rigSkinFlat));
+      if (onlySkinned === true && !isAnaSkinned) continue;
+      if (onlySkinned === false && isAnaSkinned) continue;
+      if (isAnaSkinned) {
         renderRiggedAnaAt(n.x, n.y, n.z, n.yaw, n.rigSkinFlat, 0.0, false);
       } else {
+        const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
+        if (!culler.testSphere(n.x, n.y + 0.9, n.z, 1.35)) { frameCulled++; continue; }
         const pal = SKIN_PALETTES[n.skin] || SKIN_PALETTES.dummy;
         const fakeNpc = {
           id: n.id, x: n.x, y: n.y, z: n.z, yaw: n.yaw,
@@ -2707,6 +2924,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     if (code === 'F2') { e.preventDefault(); if (devMenu) devMenu.toggle(); return; }
     if (code === 'F3') { e.preventDefault(); if (shaderStudio) shaderStudio.toggle(); return; }
     if (code === 'F4') { e.preventDefault(); if (sicsInspector) sicsInspector.toggle(); return; }
+    if (code === 'F5') { e.preventDefault(); if (perfProfiler) perfProfiler.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
     if (code === 'KeyV' && !keys.has('KeyV')) {
@@ -2852,6 +3070,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
         disabled: false,
       };
       sceneData.entities.push(bar);
+      rebuildSpatialAndBatches();
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       cors.recordEvent({
         event_type: 'WORLD_OBJECT_CHANGED',
@@ -2895,6 +3114,8 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
   if (btnShader) btnShader.addEventListener('click', () => shaderStudio.toggle());
   const btnSics = document.getElementById('btn-sics');
   if (btnSics) btnSics.addEventListener('click', () => sicsInspector.toggle());
+  const btnApa = document.getElementById('btn-apa');
+  if (btnApa) btnApa.addEventListener('click', () => { if (perfProfiler) perfProfiler.toggle(); });
   const btnPuzzle = document.getElementById('btn-puzzle');
   if (btnPuzzle) btnPuzzle.addEventListener('click', () => {
     player.x = 0.0; player.y = 0.03; player.z = 23.2;
@@ -3013,6 +3234,7 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
 
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       maybeBuildGallery();
+      rebuildSpatialAndBatches();
     }
 
     glbVAOs = (data.meshes || []).map((m) => createMeshVAO(m.positions, m.normals, m.uvs, m.indices));
@@ -3101,13 +3323,15 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
   }
 
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.floor(window.innerWidth * dpr), h = Math.floor(window.innerHeight * dpr);
+    const prof = apa.profile;
+    const dpr = Math.min(window.devicePixelRatio || 1, prof.maxDpr) * prof.renderScale;
+    const w = Math.max(320, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(240, Math.floor(window.innerHeight * dpr));
     if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   }
 
   let lastT = performance.now(), physAcc = 0, fpsFrames = 0, fpsTimer = 0, fpsVal = 60, hudAccum = 0.15;
-  const FIXED_DT = 1 / 120;
+  const FIXED_DT = 1 / 60;
   let lastFrameErrAt = 0;
 
   function frame(now) {
@@ -3199,7 +3423,11 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
         worldNpcs: npcs,
       });
 
-      stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, curEyePos, dt);
+      stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, curEyePos, dt, {
+        culler: camFrustum,
+        maxDist: apa.profile.galleryMaxDist,
+        lodBias: apa.profile.animLodBias,
+      });
       syncBackend(dt, sprint);
     }
 
@@ -3208,6 +3436,23 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
 
     const cam = updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
     curEyePos = cam.eye;
+
+    // Reset per-frame render & spatial telemetry counters
+    frameCounter++;
+    frameDrawMain = 0;
+    frameDrawShadow = 0;
+    frameSkinnedDraws = 0;
+    frameCulled = 0;
+    frameDrawn = 0;
+    let frameDrawInst = 0;
+    let frameInstDrawn = 0;
+    let shadowSkipped = false;
+
+    // Camera projection + Frustum planes (extracted ONCE per frame, zero GC!)
+    const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
+    curVP = mat4.mul(proj, mat4.lookAt(cam.eye, cam.target, [0, 1, 0]));
+    const invVP = mat4.invert(curVP);
+    camFrustum.setFromViewProjection(curVP);
 
     // Basic Day/Night Cycle sky & sun offset from WorldClock
     const dayNight = worldClock.getDayNightState();
@@ -3219,28 +3464,81 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     );
     const lightProj = mat4.ortho(-34, 34, -34, 34, 1, 90);
     curLightVP = mat4.mul(lightProj, lightView);
+    shadowFrustum.setFromViewProjection(curLightVP);
 
-    // Pass 1: 2048x2048 Shadow Map
+    // Collect analytical soft contact shadow casters (nearest actors + Sokoban crates)
+    collectContactShadowCasters();
+
+    // Pass 1: 2048x2048 Shadow Map (GPU Instanced + Frustum Culled + APA Stride!)
     gl.enable(gl.DEPTH_TEST);
-    if (shadowOK) {
+    const shadowMoved = Math.hypot(shX - lastShadowX, shZ - lastShadowZ) > 0.65 ||
+                        Math.abs(dayNight.sunOffset[1] - lastShadowSunY) > 0.12;
+    const shouldRenderShadow = shadowOK && (
+      apa.profile.shadowUpdateStride <= 1 ||
+      (frameCounter % apa.profile.shadowUpdateStride === 0) ||
+      shadowMoved
+    );
+
+    if (shouldRenderShadow) {
+      lastShadowX = shX; lastShadowZ = shZ; lastShadowSunY = dayNight.sunOffset[1];
       gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
       gl.viewport(0, 0, SHADOW_RES, SHADOW_RES);
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      gl.useProgram(shadowProg);
-      gl.uniformMatrix4fv(sLoc.lightVP, false, curLightVP);
       activePass = 'shadow';
+
       if (sceneData) {
-        for (const e of sceneData.entities) renderEntity(e);
+        // 1a. ALL static architecture boxes in ONE single instanced shadow draw call!
+        if (instBoxRenderer && instBoxRenderer.batches.length > 0) {
+          const shInst = instBoxRenderer.renderPass({
+            pass: 'shadow',
+            culler: shadowFrustum,
+            camPos: curEyePos,
+            maxDist: apa.profile.maxDrawDist,
+            focusId: -1,
+            pbrLib,
+            textures,
+            instProg: instMainProg,
+            instLoc: imLoc,
+            instShadowProg,
+            instShadowLoc: isLoc,
+            lightVP: curLightVP,
+          });
+          frameDrawShadow += shInst.drawCalls;
+          frameCulled += shInst.instancesCulled;
+        }
+
+        // 1b. Non-instanced entities (ramps, doors, furniture, crates, GLB props) + procedural NPCs
+        gl.useProgram(shadowProg);
+        gl.uniformMatrix4fv(sLoc.lightVP, false, curLightVP);
+        const nonInst = (instBoxRenderer && instBoxRenderer.batches.length > 0)
+          ? instBoxRenderer.nonInstanced
+          : sceneData.entities;
+        for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
         renderStaticGlbProps();
         renderDynamicProps();
-        for (const n of npcs) renderNpc(n);
-        if (player.rigSkinFlat) {
-          renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0, player.posture === 'lying');
+        for (const n of npcs) {
+          if (!(riggedNpcModels[n.id] && n.rigSkinFlat)) renderNpc(n);
         }
-        renderGalleryDolls();
-        renderFacilityNpcs();
+        renderFacilityNpcs(false);
+
+        // 1c. ALL GPU-skinned characters in ONE batched skinShadowProg pass (zero program thrashing!)
+        if (beginSkinnedPass()) {
+          for (const n of npcs) {
+            if (riggedNpcModels[n.id] && n.rigSkinFlat) {
+              renderRiggedAnaAt(n.x, n.lying ? n.y + 0.50 : n.y, n.z, n.lying ? Math.PI : n.yaw, n.rigSkinFlat, 0, n.lying);
+            }
+          }
+          if (player.rigSkinFlat) {
+            renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0, player.posture === 'lying');
+          }
+          renderGalleryDolls();
+          renderFacilityNpcs(true);
+          endSkinnedPass();
+        }
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    } else if (shadowOK) {
+      shadowSkipped = true;
     }
 
     // Pass 2: Anime-Realistic Stylized Sky Dome + Forward PBR-Cel Render
@@ -3248,10 +3546,6 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(curAnimeAtmo.skyHorizon[0], curAnimeAtmo.skyHorizon[1], curAnimeAtmo.skyHorizon[2], 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-    const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
-    curVP = mat4.mul(proj, mat4.lookAt(cam.eye, cam.target, [0, 1, 0]));
-    const invVP = mat4.invert(curVP);
 
     // 2a. Render Procedural Anime Sky Dome (Makoto Shinkai clouds, solar halo, day/night stars!)
     gl.depthMask(false);
@@ -3269,50 +3563,101 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     gl.uniform1f(skyLoc.skyBrightness, shaderCfg.skyBrightness);
     gl.bindVertexArray(skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    frameDrawMain++;
     gl.enable(gl.CULL_FACE);
     gl.depthFunc(gl.LESS);
     gl.depthMask(true);
 
-    // 2b. Main Anime-Realistic Stylized PBR Pass
+    // 2b. GPU Instanced Static Architecture Pass (~600+ walls/floors/steps/pedestals -> ~12 draw calls!)
+    activePass = 'main';
+    let focusedFallback = [];
+    if (sceneData && instBoxRenderer && instBoxRenderer.batches.length > 0) {
+      gl.useProgram(instMainProg);
+      bindFrameGlobalUniforms(imLoc, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, shadowTex);
+
+      const instRes = instBoxRenderer.renderPass({
+        pass: 'main',
+        culler: camFrustum,
+        camPos: curEyePos,
+        maxDist: apa.profile.maxDrawDist,
+        focusId: player.focusId,
+        pbrLib,
+        textures,
+        instProg: instMainProg,
+        instLoc: imLoc,
+        instShadowProg,
+        instShadowLoc: isLoc,
+        lightVP: curLightVP,
+      });
+      frameDrawInst = instRes.drawCalls;
+      frameDrawMain += instRes.drawCalls;
+      frameInstDrawn = instRes.instancesDrawn;
+      frameDrawn += instRes.instancesDrawn;
+      frameCulled += instRes.instancesCulled;
+      focusedFallback = instRes.focusedFallback;
+    }
+
+    // 2c. Main Anime-Realistic Stylized PBR Pass (Non-instanced compound furniture, doors, ramps, props & procedural NPCs)
     gl.useProgram(mainProg);
-    gl.uniformMatrix4fv(mLoc.vp, false, curVP);
-    gl.uniformMatrix4fv(mLoc.lightVP, false, curLightVP);
-    gl.uniform3fv(mLoc.camPos, cam.eye);
-    gl.uniform1i(mLoc.psxMode, psxMode ? 1 : 0);
-    gl.uniform1i(mLoc.hasShadow, shadowOK ? 1 : 0);
-    gl.uniform1i(mLoc.tex, 0);
-    gl.uniform1i(mLoc.shadowMap, 1);
-    gl.uniform1i(mLoc.normalMap, 2);
-    gl.uniform1i(mLoc.roughMap, 3);
-    gl.uniform1i(mLoc.usePbr, 0);
-    gl.uniform1i(mLoc.isCharacter, 0);
-    gl.uniform3fv(mLoc.sunDir, curAnimeAtmo.sunDir);
-    gl.uniform3fv(mLoc.sunCol, curAnimeAtmo.sunCol);
-    gl.uniform3fv(mLoc.skyZenith, curAnimeAtmo.skyZenith);
-    gl.uniform3fv(mLoc.skyHorizon, curAnimeAtmo.skyHorizon);
-    gl.uniform1f(mLoc.nightFactor, curAnimeAtmo.nightFactor);
-    applyShaderConfigUniforms(mLoc);
+    bindFrameGlobalUniforms(mLoc, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadowTex);
 
-    activePass = 'main';
     if (sceneData) {
-      for (const e of sceneData.entities) renderEntity(e);
+      const nonInst = (instBoxRenderer && instBoxRenderer.batches.length > 0)
+        ? instBoxRenderer.nonInstanced
+        : sceneData.entities;
+      for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
+      for (let i = 0; i < focusedFallback.length; i++) renderEntity(focusedFallback[i]);
       renderStaticGlbProps();
       renderDynamicProps();
-      for (const n of npcs) renderNpc(n);
-      // Render Playable Ana in Third Person & Free Cam (hide in First Person so head/hair NEVER obstruct view!)
-      if (player.camMode !== 'first_person' && player.rigSkinFlat) {
-        renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0.0, player.posture === 'lying');
+      for (const n of npcs) {
+        if (!(riggedNpcModels[n.id] && n.rigSkinFlat)) renderNpc(n);
       }
-      renderGalleryDolls();
-      renderFacilityNpcs();
+      renderFacilityNpcs(false);
+
+      // 2d. ALL GPU-skinned characters in ONE batched skinMainProg pass!
+      if (beginSkinnedPass()) {
+        for (const n of npcs) {
+          if (riggedNpcModels[n.id] && n.rigSkinFlat) {
+            const hlNpc = (n.id === player.focusNpcId) ? 1.0 : 0.0;
+            renderRiggedAnaAt(n.x, n.lying ? n.y + 0.50 : n.y, n.z, n.lying ? Math.PI : n.yaw, n.rigSkinFlat, hlNpc, n.lying);
+          }
+        }
+        // Render Playable Ana in Third Person & Free Cam (hide in First Person so head/hair NEVER obstruct view!)
+        if (player.camMode !== 'first_person' && player.rigSkinFlat) {
+          renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0.0, player.posture === 'lying');
+        }
+        renderGalleryDolls();
+        renderFacilityNpcs(true);
+        endSkinnedPass();
+      }
+
+      // 2e. Back-to-front Alpha-Blended Architectural Blue Reflective Glass & Brook Water Pass
       renderTransparentPass();
       renderDiagnostics3D();
     }
 
     lastCpuMs = performance.now() - tCpuStart;
     cors.perf.recordFrame(rawFrameMs, lastCpuMs);
+
+    // Update Adaptive Performance Architecture (APA) telemetry & governor
+    apa.frameStats.drawCallsMain = frameDrawMain;
+    apa.frameStats.drawCallsShadow = frameDrawShadow;
+    apa.frameStats.drawCallsInstanced = frameDrawInst;
+    apa.frameStats.instancesDrawn = frameInstDrawn;
+    apa.frameStats.entitiesCulled = frameCulled;
+    apa.frameStats.entitiesDrawn = frameDrawn;
+    apa.frameStats.skinnedDraws = frameSkinnedDraws;
+    apa.frameStats.shadowSkipped = shadowSkipped;
+    apa.frameStats.spatialQueries = spatialGrid.stats.queries;
+    apa.frameStats.avgSpatialCandidates = spatialGrid.stats.queries > 0
+      ? spatialGrid.stats.totalCandidatesReturned / spatialGrid.stats.queries
+      : 0;
+    spatialGrid.resetFrameStats();
+    apa.recordFrame(rawFrameMs, lastCpuMs, dt);
 
     // Observe frame & capture crisp WebGL2 evidence right after render pass (before swap!)
     cors.observeFrame(dt, { player, facilityNpcs, worldNpcs: npcs, dynamicProps });
@@ -3336,8 +3681,10 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       const cSnap = worldClock.snapshot();
       document.getElementById('telemetry').textContent =
         `Ana: (${player.x.toFixed(1)}, ${player.y.toFixed(2)}, ${player.z.toFixed(1)}) m | ${posturePt} | ${camPt} | Dia ${cSnap.game_day} ${cSnap.game_time}`;
+      const totalDraws = apa.frameStats.drawCallsMain + apa.frameStats.drawCallsShadow;
       document.getElementById('perf-line').textContent =
-        `FPS: ${fpsVal} (${lastCpuMs.toFixed(1)}ms) | Clip: ${player.activeClip} | CORS: ${cors.recording ? '●REC' : 'OFF'} (${cors.totalEvents} ev) | PSX: ${psxMode ? 'ON' : 'OFF'}`;
+        `FPS: ${fpsVal} (${lastCpuMs.toFixed(1)}ms) | Draws: ${totalDraws} (${apa.frameStats.drawCallsInstanced} inst) | APA: ${apa.tierName} | Clip: ${player.activeClip}`;
+      if (perfProfiler) perfProfiler.refresh();
 
       const prompt = document.getElementById('interact-prompt');
       if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }

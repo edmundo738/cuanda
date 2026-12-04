@@ -6,6 +6,18 @@ uniform mat4 u_light_vp;
 uniform mat4 u_model;
 void main() { gl_Position = u_light_vp * u_model * vec4(a_pos, 1.0); }`;
 
+export const INSTANCED_SHADOW_VS = `#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=5) in vec4 a_inst_m0;
+layout(location=6) in vec4 a_inst_m1;
+layout(location=7) in vec4 a_inst_m2;
+layout(location=8) in vec4 a_inst_m3;
+uniform mat4 u_light_vp;
+void main() {
+  mat4 model = mat4(a_inst_m0, a_inst_m1, a_inst_m2, a_inst_m3);
+  gl_Position = u_light_vp * model * vec4(a_pos, 1.0);
+}`;
+
 export const SKIN_SHADOW_VS = `#version 300 es
 layout(location=0) in vec3 a_pos;
 layout(location=3) in vec4 a_joints;
@@ -147,10 +159,15 @@ uniform mat4 u_vp;
 uniform mat4 u_model;
 uniform mat4 u_light_vp;
 uniform mat4 u_bones[19];
+uniform vec3 u_tint;
+uniform float u_emissive;
 out vec3 v_world_pos;
 out vec3 v_world_norm;
 out vec2 v_uv;
 out vec4 v_light_pos;
+out vec3 v_local_pos;
+out vec3 v_color_tint;
+out float v_emissive;
 void main() {
   mat4 sm = a_weights.x * u_bones[int(a_joints.x + 0.5)]
           + a_weights.y * u_bones[int(a_joints.y + 0.5)]
@@ -163,6 +180,9 @@ void main() {
   v_world_norm = normalize(mat3(u_model) * sn);
   v_light_pos = u_light_vp * wp;
   v_uv = a_uv;
+  v_local_pos = vec3(0.0, clamp(sp.y / 1.65, 0.0, 1.0), 0.0);
+  v_color_tint = u_tint;
+  v_emissive = u_emissive;
   gl_Position = u_vp * wp;
 }`;
 
@@ -176,15 +196,23 @@ uniform mat4 u_light_vp;
 uniform vec2 u_uv_scale;
 uniform int u_uv_mode; // 0 = aligned box-local metric UV, 1 = native mesh UV, 2 = road centered UV
 uniform vec3 u_box_size;
+uniform vec3 u_tint;
+uniform float u_emissive;
 out vec3 v_world_pos;
 out vec3 v_world_norm;
 out vec2 v_uv;
 out vec4 v_light_pos;
+out vec3 v_local_pos;
+out vec3 v_color_tint;
+out float v_emissive;
 void main() {
   vec4 wp = u_model * vec4(a_pos, 1.0);
   v_world_pos = wp.xyz;
   v_world_norm = normalize(mat3(u_model) * a_norm);
   v_light_pos = u_light_vp * wp;
+  v_local_pos = a_pos;
+  v_color_tint = u_tint;
+  v_emissive = u_emissive;
   if (u_uv_mode == 1) {
     v_uv = a_uv * u_uv_scale;
   } else if (u_uv_mode == 2) {
@@ -204,6 +232,58 @@ void main() {
   gl_Position = u_vp * wp;
 }`;
 
+export const INSTANCED_MAIN_VS = `#version 300 es
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_norm;
+layout(location=2) in vec2 a_uv;
+layout(location=5) in vec4 a_inst_m0;
+layout(location=6) in vec4 a_inst_m1;
+layout(location=7) in vec4 a_inst_m2;
+layout(location=8) in vec4 a_inst_m3;
+layout(location=9) in vec4 a_inst_tint; // rgb = tint, a = emissive
+layout(location=10) in vec4 a_inst_uv;  // xy = uvScale, z = uvMode, w = boxHeight
+uniform mat4 u_vp;
+uniform mat4 u_light_vp;
+out vec3 v_world_pos;
+out vec3 v_world_norm;
+out vec2 v_uv;
+out vec4 v_light_pos;
+out vec3 v_local_pos;
+out vec3 v_color_tint;
+out float v_emissive;
+void main() {
+  mat4 model = mat4(a_inst_m0, a_inst_m1, a_inst_m2, a_inst_m3);
+  vec3 boxSize = vec3(length(a_inst_m0.xyz), length(a_inst_m1.xyz), length(a_inst_m2.xyz));
+  vec4 wp = model * vec4(a_pos, 1.0);
+  v_world_pos = wp.xyz;
+  // Remove non-uniform box scale cleanly when transforming normals
+  vec3 invScale = 1.0 / max(boxSize, vec3(1e-4));
+  mat3 rotMat = mat3(a_inst_m0.xyz * invScale.x, a_inst_m1.xyz * invScale.y, a_inst_m2.xyz * invScale.z);
+  v_world_norm = normalize(rotMat * a_norm);
+  v_light_pos = u_light_vp * wp;
+  v_local_pos = a_pos;
+  v_color_tint = a_inst_tint.rgb;
+  v_emissive = a_inst_tint.a;
+  int uvMode = int(a_inst_uv.z + 0.5);
+  if (uvMode == 1) {
+    v_uv = a_uv * a_inst_uv.xy;
+  } else if (uvMode == 2) {
+    vec3 lp = a_pos * boxSize;
+    v_uv = vec2(lp.x * 0.25, a_pos.z + 0.5);
+  } else {
+    vec3 an = abs(a_norm);
+    vec3 lp = a_pos * boxSize;
+    if (an.y > 0.65) {
+      v_uv = vec2(lp.x, lp.z) * a_inst_uv.xy;
+    } else if (an.x > 0.65) {
+      v_uv = vec2(lp.z, lp.y) * a_inst_uv.xy;
+    } else {
+      v_uv = vec2(lp.x, lp.y) * a_inst_uv.xy;
+    }
+  }
+  gl_Position = u_vp * wp;
+}`;
+
 export const MAIN_FS = `#version 300 es
 precision highp float;
 precision highp int;
@@ -214,13 +294,16 @@ in vec3 v_world_pos;
 in vec3 v_world_norm;
 in vec2 v_uv;
 in vec4 v_light_pos;
+in vec3 v_local_pos;
+in vec3 v_color_tint;
+in float v_emissive;
 
-uniform vec3 u_tint;
 uniform vec3 u_cam_pos;
 uniform float u_highlight;
 uniform int u_psx_mode;
 uniform int u_use_tex;
 uniform int u_has_shadow;
+uniform int u_shadow_quality; // 2 = 9-tap PCF, 1 = 5-tap rotated PCF, 0 = 1-tap crisp
 uniform int u_use_pbr;
 uniform float u_roughness_val;
 uniform float u_metallic_val;
@@ -233,7 +316,12 @@ uniform float u_night_factor;
 uniform int u_is_character;
 uniform float u_alpha;
 uniform int u_is_glass; // 0 = opaque, 1 = transparent architectural tinted blue reflective glass, 2 = reflective brook water
-uniform float u_emissive;
+
+// Depth, Grounding & Scale Enhancement Uniforms (APA v1.0)
+uniform float u_ao_strength;
+uniform vec2 u_inv_res;
+uniform int u_contact_count;
+uniform vec4 u_contact_casters[8]; // xyz = caster base world pos, w = shadow radius
 
 // Live Tunable Anime-Realistic Shader Studio Uniforms ([F3] Panel!)
 uniform float u_exposure;
@@ -283,14 +371,47 @@ float calcShadow(vec4 lp, vec3 n, vec3 ldir) {
   vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
   if (p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0 || p.z > 1.0) return 1.0;
   float bias = max(0.0018 * (1.0 - dot(n, ldir)), 0.0005);
-  float sum = 0.0;
+  float z = p.z - bias;
   vec2 ts = vec2(1.0 / 2048.0);
+  if (u_shadow_quality <= 0) {
+    return texture(u_shadow_map, vec3(p.xy, z));
+  }
+  if (u_shadow_quality == 1) {
+    // 5-tap Quincunx rotated PCF: 44% fewer shadow fetches than 3x3 with nearly identical smoothness!
+    float s = texture(u_shadow_map, vec3(p.xy, z)) * 0.28;
+    s += texture(u_shadow_map, vec3(p.xy + vec2(-1.1, -0.9) * ts, z)) * 0.18;
+    s += texture(u_shadow_map, vec3(p.xy + vec2( 1.1, -0.9) * ts, z)) * 0.18;
+    s += texture(u_shadow_map, vec3(p.xy + vec2(-1.1,  0.9) * ts, z)) * 0.18;
+    s += texture(u_shadow_map, vec3(p.xy + vec2( 1.1,  0.9) * ts, z)) * 0.18;
+    return s;
+  }
+  float sum = 0.0;
   for (int x = -1; x <= 1; x++) {
     for (int y = -1; y <= 1; y++) {
-      sum += texture(u_shadow_map, vec3(p.xy + vec2(float(x), float(y)) * ts, p.z - bias));
+      sum += texture(u_shadow_map, vec3(p.xy + vec2(float(x), float(y)) * ts, z));
     }
   }
   return sum / 9.0;
+}
+
+// Analytical Grounded Contact Shadows under Ana, nearby NPCs & Sokoban crates (anchors actors in interiors & shade!)
+float calcContactShadows(vec3 wp, vec3 geomN) {
+  if (u_contact_count <= 0 || u_is_character == 1 || geomN.y < 0.45) return 1.0;
+  float occ = 1.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= u_contact_count) break;
+    vec4 c = u_contact_casters[i];
+    float dy = c.y - wp.y;
+    if (dy < -0.14 || dy > 1.85) continue;
+    vec2 d = wp.xz - c.xz;
+    float r = max(c.w, 0.22);
+    float d2 = dot(d, d) / (r * r);
+    if (d2 >= 1.65) continue;
+    float heightFade = 1.0 - smoothstep(0.05, 1.85, max(dy, 0.0));
+    float radial = exp(-d2 * 2.25) * heightFade;
+    occ *= (1.0 - radial * 0.44);
+  }
+  return occ;
 }
 
 vec3 adjustVibrance(vec3 c, float amount) {
@@ -327,24 +448,29 @@ void main() {
   float rimStr     = max(u_rim_strength, 0.0);
   float warmth     = clamp(u_warmth, 0.0, 1.0);
   float fogStr     = clamp(u_fog_strength, 0.0, 1.0);
+  float aoStr      = (u_ao_strength > 0.01) ? u_ao_strength : 1.0;
 
   vec3 texCol = (u_use_tex == 1) ? texture(u_tex, v_uv).rgb : vec3(1.0);
   // Proper linear-space decode (~2.0 gamma) so concrete, wood, grass & sky NEVER blow out to white!
-  vec3 baseAlbedo = pow(max(texCol * u_tint, vec3(0.001)), vec3(1.98));
+  vec3 baseAlbedo = pow(max(texCol * v_color_tint, vec3(0.001)), vec3(1.98));
 
   float rough = 0.72;
   float metal = 0.0;
   float matAO = 1.0;
 
   if (u_use_pbr == 1) {
-    vec3 mapN = texture(u_normal_map, v_uv).xyz * 2.0 - 1.0;
-    float nStr = (u_normal_strength > 0.001) ? u_normal_strength : 0.78;
-    mapN.xy *= nStr;
-    mat3 TBN = calcCotangentFrame(geomN, -viewDir, v_uv);
-    n = normalize(TBN * mapN);
+    // Distance LOD on expensive normal-map tangent reconstruction (>55m surfaces look cleaner & faster without micro-noise!)
+    if (dist < 58.0) {
+      vec3 mapN = texture(u_normal_map, v_uv).xyz * 2.0 - 1.0;
+      float nFade = 1.0 - smoothstep(32.0, 58.0, dist);
+      float nStr = ((u_normal_strength > 0.001) ? u_normal_strength : 0.78) * nFade;
+      mapN.xy *= nStr;
+      mat3 TBN = calcCotangentFrame(geomN, -viewDir, v_uv);
+      n = normalize(TBN * mapN);
+    }
     vec3 rSample = texture(u_rough_map, v_uv).rgb;
     rough = clamp(rSample.r * max(0.15, u_roughness_val), 0.08, 0.98);
-    matAO = clamp(mix(1.0, rSample.g, 0.65), 0.45, 1.0);
+    matAO = clamp(mix(1.0, rSample.g, 0.72), 0.42, 1.0);
     metal = clamp(u_metallic_val, 0.0, 1.0);
   }
 
@@ -358,29 +484,24 @@ void main() {
   if (u_is_glass >= 1) {
     vec3 gN = gl_FrontFacing ? n : -n;
     float gNdv = clamp(dot(gN, viewDir), 0.0, 1.0);
-    // Physically-inspired Schlick Fresnel: clear straight-on, mirror-like sky reflection at grazing angles!
     float f0 = (u_is_glass == 2) ? 0.08 : 0.14;
     float gFresnel = clamp(f0 + (1.0 - f0) * pow(1.0 - gNdv, 3.2), 0.0, 1.0);
     vec3 reflDir = reflect(-viewDir, gN);
 
-    // Rich sky dome + horizon + sun reflection sampled analytically!
     float upF = clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 envRefl = mix(skyHor * 0.85, skyZen * 1.15, pow(upF, 0.72));
-    // Soft stylized anime cloud bands reflected in the glass panes
     float cloudWave = sin(reflDir.x * 7.5 + reflDir.z * 5.2 + v_world_pos.y * 0.45) * 0.5 + 0.5;
     envRefl = mix(envRefl, vec3(0.92, 0.96, 1.00), smoothstep(0.58, 0.92, cloudWave) * smoothstep(0.02, 0.45, reflDir.y) * 0.34 * (1.0 - u_night_factor * 0.7));
 
-    // Crisp sun specular sparkle + anime diagonal glass reflection sheen
     vec3 gHalf = normalize(sunDir + viewDir);
     float sunGlint = pow(max(dot(gN, gHalf), 0.0), (u_is_glass == 2) ? 64.0 : 120.0) * 1.65 * mix(0.35, 1.0, shadow);
     float diagCoord = fract((v_world_pos.x + v_world_pos.z) * 0.32 + v_world_pos.y * 0.48);
     float animeSheen = (smoothstep(0.18, 0.24, diagCoord) * (1.0 - smoothstep(0.28, 0.34, diagCoord))) * 0.24
                      + (smoothstep(0.37, 0.40, diagCoord) * (1.0 - smoothstep(0.42, 0.45, diagCoord))) * 0.14;
 
-    // Deep sky-blue architectural tint (or turquoise brook water tint for u_is_glass == 2)
     vec3 glassTint = (u_is_glass == 2)
-      ? vec3(0.16, 0.54, 0.72) * u_tint
-      : vec3(0.28, 0.58, 0.84) * u_tint;
+      ? vec3(0.16, 0.54, 0.72) * v_color_tint
+      : vec3(0.28, 0.58, 0.84) * v_color_tint;
 
     vec3 glassLit = mix(glassTint * (0.45 + 0.55 * sunInt), envRefl * (0.88 + 0.25 * sunInt), clamp(gFresnel * 0.88 + 0.18, 0.0, 0.95));
     glassLit += sunCol * (sunGlint + ((u_is_glass == 1) ? animeSheen * (0.4 + 0.6 * gFresnel) : 0.0));
@@ -388,9 +509,9 @@ void main() {
       glassLit += vec3(0.98, 0.86, 0.45) * (0.32 * u_highlight);
     }
 
-    float gFog = clamp((dist - 40.0) / 118.0, 0.0, 1.0) * fogStr;
-    vec3 gFogCol = skyHor * 0.78;
-    glassLit = mix(glassLit, gFogCol, gFog * 0.70);
+    float gFog = clamp((dist - 28.0) / 112.0, 0.0, 1.0) * fogStr;
+    vec3 gFogCol = skyHor * 0.80;
+    glassLit = mix(glassLit, gFogCol, gFog * 0.72);
 
     vec3 gCol = acesAnimeToneMap(glassLit * exposure);
     gCol = pow(max(gCol, vec3(0.0)), vec3(1.0 / 2.2));
@@ -404,10 +525,9 @@ void main() {
   }
 
   // =========================================================================
-  // BALANCED ANIME-REALISTIC 3-BAND SOFT-CEL + PBR LIGHTING (NO WHITEOUT!)
+  // BALANCED ANIME-REALISTIC 3-BAND SOFT-CEL + PBR + REAL DEPTH/SCALE AO!
   // =========================================================================
   float effLight = max(rawNdl, 0.0) * mix(0.18, 1.0, shadow);
-  // 3-tone painterly anime ramp: deep shadow -> warm midtone -> crisp sunlit highlight
   float band1 = smoothstep(0.14, 0.28, effLight);
   float band2 = smoothstep(0.56, 0.72, effLight);
   float celRamp = band1 * 0.68 + band2 * 0.32;
@@ -419,16 +539,34 @@ void main() {
   vec3 warmTerminator = vec3(0.95, 0.48, 0.28) * termBand * warmth * ((u_is_character == 1) ? 0.28 : 0.16) * (1.0 - u_night_factor * 0.7);
 
   // Cool periwinkle/indigo anime shadows + soft warm ground bounce (rich depth, NEVER gray or white!)
-  vec3 coolShadowTint = mix(vec3(0.32, 0.44, 0.72), vec3(0.14, 0.18, 0.36), u_night_factor);
+  vec3 coolShadowTint = mix(vec3(0.30, 0.43, 0.72), vec3(0.14, 0.18, 0.36), u_night_factor);
   vec3 warmGroundBounce = mix(vec3(0.46, 0.40, 0.34), vec3(0.14, 0.16, 0.24), u_night_factor);
   vec3 hemiSky = mix(warmGroundBounce, mix(skyHor, skyZen, 0.45) * 0.85, clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
-  float groundAO = mix(0.80, 1.0, clamp(v_world_pos.y * 1.25, 0.0, 1.0)) * matAO;
 
-  vec3 ambientTerm = baseAlbedo * mix(hemiSky, coolShadowTint, 0.35) * groundAO * ambInt;
-  vec3 directTerm  = baseAlbedo * (sunCol * sunInt * litMask + warmTerminator) * groundAO;
+  // Multi-layer Baked-Style Ambient Occlusion (gives true 3D volume, grounding & real architectural scale!):
+  //   1) World ground contact AO (near y=0)
+  //   2) Local vertical base-contact AO (darkens bottom contact edge of walls, furniture & crates on ANY floor!)
+  //   3) Subtle architectural edge/corner cavity darkening
+  //   4) Analytical soft ground contact shadows under Ana, NPCs & Sokoban crates
+  float worldGroundAO = mix(0.84, 1.0, clamp(v_world_pos.y * 1.15, 0.0, 1.0));
+  float localBaseAO = 1.0;
+  float cavityAO = 1.0;
+  if (u_is_character == 0 && abs(geomN.y) < 0.75) {
+    // Vertical wall/crate/furniture face: grounded base darkening + subtle top overhang shade
+    float ly = clamp(v_local_pos.y, 0.0, 1.0);
+    localBaseAO = mix(0.76, 1.0, smoothstep(0.0, 0.26, ly)) * mix(0.90, 1.0, smoothstep(1.0, 0.84, ly));
+    // Subtle horizontal corner shading along vertical edges enhances architectural box depth!
+    float edgeDist = min(0.5 - abs(v_local_pos.x), 0.5 - abs(v_local_pos.z));
+    cavityAO = mix(0.88, 1.0, smoothstep(0.0, 0.14, edgeDist));
+  }
+  float contactShad = calcContactShadows(v_world_pos, geomN);
+  float totalAO = mix(1.0, worldGroundAO * localBaseAO * cavityAO * matAO, aoStr) * contactShad;
+
+  vec3 ambientTerm = baseAlbedo * mix(hemiSky, coolShadowTint, 0.36) * totalAO * ambInt;
+  vec3 directTerm  = baseAlbedo * (sunCol * sunInt * litMask + warmTerminator) * mix(0.82, 1.0, totalAO) * contactShad;
   vec3 diffuse     = ambientTerm + directTerm;
 
-  // Stylized clean specular highlight (restrained on rough concrete, crisp on water/glass/metal!)
+  // Stylized clean specular highlight
   vec3 specCol = vec3(0.0);
   vec3 halfVec = normalize(sunDir + viewDir);
   float ndh = max(dot(n, halfVec), 0.0);
@@ -440,52 +578,68 @@ void main() {
     vec3 F = F0 + (1.0 - F0) * pow(1.0 - max(dot(halfVec, viewDir), 0.0), 5.0);
     vec3 reflDir = reflect(-viewDir, n);
     vec3 skyReflect = mix(skyHor * 0.72, skyZen * 0.95, clamp(reflDir.y * 0.5 + 0.5, 0.0, 1.0));
-    specCol = F * (sunCol * sunInt * animeSpec * 0.52 + skyReflect * (1.0 - rough) * 0.22);
+    specCol = F * (sunCol * sunInt * animeSpec * 0.52 + skyReflect * (1.0 - rough) * 0.22) * contactShad;
     diffuse *= (1.0 - metal * 0.42);
   } else if (u_is_character == 1) {
-    // Crisp anime hair/fabric specular ribbon on Ana & NPCs
     float sheen = smoothstep(0.84, 0.94, ndh) * 0.18 * litMask * sunInt;
     specCol = sunCol * sheen;
   }
 
-  // Controlled Anime Rim Light (highlights silhouettes cleanly without blowing out bright surfaces)
+  // Controlled Anime Rim Light (separates foreground/midground silhouettes cleanly!)
   float fresnel = pow(1.0 - ndv, 3.0);
   float sunBack = clamp(dot(-viewDir, sunDir) * 0.5 + 0.5, 0.0, 1.0);
   vec3 sunRim = sunCol * fresnel * (0.20 + 0.35 * sunBack) * litMask * (1.0 - u_night_factor * 0.55);
   vec3 skyRim = mix(skyHor, vec3(0.62, 0.80, 0.98), 0.4) * fresnel * 0.16 * (0.35 + 0.65 * max(n.y, 0.0));
   vec3 lit = diffuse + specCol + (sunRim + skyRim) * rimStr * ((u_is_character == 1) ? 1.05 : 0.55);
 
-  // Hand-Drawn Anime Line Art & Architectural Edge Creases (crisp, well-drawn look!)
-  float edgeFade = 1.0 - smoothstep(10.0, 46.0, dist);
+  // Hand-Drawn Anime Line Art & Architectural Edge Creases
+  float edgeFade = 1.0 - smoothstep(12.0, 48.0, dist);
   if (u_is_character == 1) {
     float charInk = smoothstep(0.30, 0.09, ndv) * edgeFade * clamp(outlineStr * 0.62, 0.0, 0.85);
     vec3 inkCol = baseAlbedo * vec3(0.16, 0.11, 0.22);
     lit = mix(lit, inkCol, charInk);
-  } else {
+  } else if (edgeFade > 0.01) {
     float nGrad = length(fwidth(geomN));
     float crease = smoothstep(0.24, 0.72, nGrad) * edgeFade * clamp(outlineStr * 0.48, 0.0, 0.75);
     vec3 archInk = baseAlbedo * vec3(0.18, 0.20, 0.30);
     lit = mix(lit, archInk, crease);
   }
 
-  if (u_emissive > 0.01) {
-    lit += baseAlbedo * (u_emissive * 1.45) + vec3(0.98, 0.90, 0.65) * (u_emissive * 0.35);
+  if (v_emissive > 0.01) {
+    lit += baseAlbedo * (v_emissive * 1.45) + vec3(0.98, 0.90, 0.65) * (v_emissive * 0.38);
   }
   if (u_highlight > 0.01) {
     lit = lit * (1.0 + 0.12 * u_highlight) + vec3(1.0, 0.84, 0.38) * (fresnel * 0.48 * u_highlight);
   }
 
-  // Balanced Atmospheric Depth Fog (tinted by sky horizon — never washes out midground!)
-  float fog = clamp((dist - 40.0) / 118.0, 0.0, 1.0) * fogStr;
-  float sunScatter = pow(max(dot(-viewDir, sunDir), 0.0), 7.0);
-  vec3 fogCol = mix(skyHor * 0.78, sunCol * 0.75, sunScatter * 0.28 * (1.0 - u_night_factor));
-  vec3 col = mix(lit, fogCol, fog * 0.75);
+  // =========================================================================
+  // REAL SCALE & AERIAL PERSPECTIVE (Distance + Height Valley Haze + Sun Scatter)
+  // =========================================================================
+  // 1. Midground aerial separation (gives monumental sense of real distance & architectural scale!)
+  float aerialMid = smoothstep(14.0, 88.0, dist) * 0.24 * fogStr;
+  // 2. Exponential height-attenuated valley haze + distant horizon fog (hides distance culling seamlessly!)
+  float heightFactor = exp(-max(v_world_pos.y, 0.0) * 0.075);
+  float farFog = clamp((dist - 34.0) / 108.0, 0.0, 1.0);
+  farFog = farFog * farFog * (3.0 - 2.0 * farFog) * fogStr;
+  float totalFog = clamp(aerialMid * (0.55 + 0.45 * heightFactor) + farFog * 0.82, 0.0, 0.90);
 
-  // Apply user-tunable Exposure -> ACES Filmic -> Gamma -> Contrast -> Vibrance!
+  float sunScatter = pow(max(dot(-viewDir, sunDir), 0.0), 6.0);
+  vec3 aerialTint = mix(skyHor * 0.80, mix(skyZen, skyHor, 0.72) * 0.88, 0.35);
+  vec3 fogCol = mix(aerialTint, sunCol * 0.84, sunScatter * 0.34 * (1.0 - u_night_factor));
+  vec3 col = mix(lit, fogCol, totalFog);
+
+  // Subtle filmic tone mapping -> Gamma -> Contrast -> Vibrance
   col = acesAnimeToneMap(col * exposure);
   col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
   col = clamp((col - 0.5) * contrast + 0.5, 0.0, 1.0);
   col = adjustVibrance(col, vibrance);
+
+  // Ultra-subtle cinematic optical vignette (enhances focal depth & lens perspective without darkening UI!)
+  if (u_inv_res.x > 0.0) {
+    vec2 uvScreen = gl_FragCoord.xy * u_inv_res - 0.5;
+    float vig = 1.0 - dot(uvScreen, uvScreen) * 0.26;
+    col *= clamp(vig, 0.84, 1.0);
+  }
 
   if (u_psx_mode == 1) {
     float d = bayer4x4(gl_FragCoord.xy) / 32.0;

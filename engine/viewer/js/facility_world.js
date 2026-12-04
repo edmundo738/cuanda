@@ -522,15 +522,27 @@ export function buildAnimationGalleryFromPack(anaAnimPack, startEntityId = 4000)
   return { dolls, pedestalEntities, labelEntities };
 }
 
+const GALLERY_NO_GROUND_CLIPS = new Set([
+  'sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit',
+  'jump_start', 'jump_loop', 'roll', 'kick', 'death', 'recover',
+]);
+
 /**
- * Steps all Gallery Showcase Mannequins with distance-based Animation LOD!
+ * Steps all Gallery Showcase Mannequins with distance + frustum Animation LOD!
  * - Within 14m: full 60Hz update
  * - 14m..28m: 30Hz update
- * - > 28m: 12Hz update (or culled if > 65m)
+ * - > 28m: 12Hz update (or paused off-screen / culled past maxDist)
  * Strictly fixed world position — zero root drift!
  */
-export function stepAnimationGallery(dolls, anaAnimPack, rigModel, camPos, dt) {
+export function stepAnimationGallery(dolls, anaAnimPack, rigModel, camPos, dt, opts = null) {
   if (!dolls || !dolls.length || !anaAnimPack || !rigModel) return;
+  const culler = opts && opts.culler ? opts.culler : null;
+  const maxDist = (opts && opts.maxDist) ? opts.maxDist : 58;
+  const maxDistSq = maxDist * maxDist;
+  const lodBias = (opts && opts.lodBias) ? opts.lodBias : 1.0;
+  const nearSq = (14 * lodBias) * (14 * lodBias);
+  const midSq  = (28 * lodBias) * (28 * lodBias);
+
   for (let i = 0; i < dolls.length; i++) {
     const d = dolls[i];
     const clip = anaAnimPack.clips[d.clipKey];
@@ -538,9 +550,12 @@ export function stepAnimationGallery(dolls, anaAnimPack, rigModel, camPos, dt) {
 
     const dx = d.x - camPos[0], dz = d.z - camPos[2];
     const distSq = dx * dx + dz * dz;
-    if (d.rigSkinFlat && distSq > 68 * 68) continue; // far frustum/distance cull
+    if (d.rigSkinFlat) {
+      if (distSq > maxDistSq) continue;
+      if (culler && !culler.testSphere(d.x, d.y + 0.85, d.z, 1.35)) continue;
+    }
 
-    const updateInterval = distSq < 14 * 14 ? 0 : (distSq < 28 * 28 ? 1 / 30 : 1 / 12);
+    const updateInterval = distSq < nearSq ? 0 : (distSq < midSq ? 1 / 30 : 1 / 12);
     d.lodAccum += dt;
     if (d.rigSkinFlat && d.lodAccum < updateInterval) continue;
     const stepDt = d.lodAccum;
@@ -557,12 +572,7 @@ export function stepAnimationGallery(dolls, anaAnimPack, rigModel, camPos, dt) {
     // Strip any subtle pelvis XZ drift so gallery mannequins stay rigidly centered on their pedestal!
     sample.pelvis[0] = 0;
     sample.pelvis[2] = 0;
-    // Only apply flat-pedestal ground clamping to grounded upright clips; never distort jumps, rolls, sits, lies, kicks or deaths!
-    const noGroundClips = new Set([
-      'sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit',
-      'jump_start', 'jump_loop', 'roll', 'kick', 'death', 'recover',
-    ]);
-    const useGroundIK = !noGroundClips.has(d.clipKey);
+    const useGroundIK = distSq < midSq && !GALLERY_NO_GROUND_CLIPS.has(d.clipKey);
 
     const res = computeGroundedRigSkinMatrices(rigModel.joints, rigModel.parents, sample, d.animState, {
       x: d.x, y: d.y, z: d.z, yaw: d.yaw,

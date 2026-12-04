@@ -420,7 +420,12 @@ export function probeGroundAt(sceneData, wx, wz, refY = 0) {
   let nx = 0, ny = 1, nz = 0;
   let isRamp = false;
   const pad = 0.04;
-  for (const e of sceneData.entities) {
+  // Use SpatialHashGrid2D when attached to sceneData (O(1) local candidates vs O(N) full world scan!)
+  const candidates = sceneData._spatialGrid
+    ? sceneData._spatialGrid.queryPoint(wx, wz, pad + 0.15)
+    : sceneData.entities;
+  for (let i = 0; i < candidates.length; i++) {
+    const e = candidates[i];
     if (e.disabled) continue;
     // Ignore non-floor vertical blockers & decorative signposts
     if (e.tag === 'billboard' || e.tag === 'sign_pillar' || e.tag === 'railing' ||

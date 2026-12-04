@@ -76,6 +76,18 @@ export function heightToNormalMap(heightField, size, strength = 2.6) {
   return out;
 }
 
+function applyAnisotropy(gl) {
+  const ext = gl._anisoExt !== undefined
+    ? gl._anisoExt
+    : (gl._anisoExt = gl.getExtension('EXT_texture_filter_anisotropic') ||
+                      gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic') ||
+                      gl.getExtension('MOZ_EXT_texture_filter_anisotropic') || null);
+  if (ext) {
+    const maxA = gl._maxAniso || (gl._maxAniso = Math.min(8, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 4));
+    gl.texParameterf(gl.TEXTURE_2D, ext.TEXTURE_MAX_ANISOTROPY_EXT, maxA);
+  }
+}
+
 function uploadDataTex(gl, pixels, size, repeat = true) {
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, tex);
@@ -85,6 +97,7 @@ function uploadDataTex(gl, pixels, size, repeat = true) {
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.generateMipmap(gl.TEXTURE_2D);
+  applyAnisotropy(gl);
   return tex;
 }
 
@@ -101,6 +114,7 @@ function loadImageIntoTex(gl, tex, url, repeat = true, flipY = false) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.generateMipmap(gl.TEXTURE_2D);
+    applyAnisotropy(gl);
   };
   img.src = url;
 }
