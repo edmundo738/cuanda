@@ -335,12 +335,13 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
     speed: p.horizSpeed,
     sitting,
     lying,
+    kneeling: Boolean(p.kneeling),
     crouching: p.crouching && p.posture === 'standing',
     blocking: p.blocking && !p.heldProp && !p.heldEntity && p.posture === 'standing',
     pushing: p.pushing && p.posture === 'standing',
     pushDir: p.pushDir || 0,
     sprinting: p.sprinting,
-    airborne: !p.grounded && !sitting && !lying,
+    airborne: !p.grounded && !sitting && !lying && !p.kneeling,
     vy: p.vy,
     carrying: Boolean(p.heldProp || p.heldEntity),
     greeting: p.socialMode === 'wave',
@@ -357,20 +358,20 @@ export function updatePlayerAnaAnimation(p, anaAnimPack, rigModel, sceneData, dt
 
   // Universal Non-Penetration Body-Clearance Guard: prevents head/torso/arms from EVER entering
   // any solid crate, block, or wall — especially when leaning forward during `clips.push`!
-  if (!parkourActive && !sitting && !lying && p.grounded && sceneData) {
+  if (!parkourActive && !sitting && !lying && !p.kneeling && p.grounded && sceneData) {
     const activeSurf = p.pushSurface || (p.pushing ? detectForwardSurfaceContact(p, sceneData, { maxDist: 0.96 }) : null);
     if (activeSurf) {
       enforceUniversalBodyClearance(p, activeSurf, { pushing: Boolean(p.pushing) });
     }
   }
 
-  const ikEnabled = !parkourActive && !sitting && !lying && p.grounded &&
+  const ikEnabled = !parkourActive && !sitting && !lying && !p.kneeling && p.grounded &&
     !['roll', 'kick', 'death', 'recover'].includes(p.actionClip) &&
     !(overrideClip && ['sit_enter', 'sit_idle', 'sit_exit', 'lie_down', 'lie_idle', 'lie_exit', 'roll', 'kick', 'death', 'recover', 'jump_start', 'jump_loop'].includes(overrideClip));
 
   // Universal Hand-IK: Parkour Ledge/Climb first, else Universal Surface-Face Contact (Crates, Props & Walls!)
   let rawHandIK = null;
-  if (!sitting && !lying && !overrideClip) {
+  if (!sitting && !lying && !p.kneeling && !overrideClip) {
     rawHandIK = computeParkourHandIKTargets(p, p.parkour, sceneData);
     if (!rawHandIK && !p.heldProp && !p.heldEntity && !p.actionClip) {
       rawHandIK = computeUniversalSurfaceHandIK(p, sceneData);

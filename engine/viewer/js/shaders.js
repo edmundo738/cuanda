@@ -60,6 +60,7 @@ uniform vec3 u_sun_col;
 uniform float u_time;
 uniform float u_night_factor;
 uniform float u_sky_brightness;
+uniform float u_noir_mode;
 out vec4 outColor;
 
 float hash21(vec2 p) {
@@ -143,7 +144,25 @@ void main() {
     sky = mix(u_sky_horizon, u_sky_horizon * 0.55, clamp(-rd.y * 4.0, 0.0, 1.0));
   }
 
-  sky *= skyGain;
+  // Blade Runner 2049 / Color-Transition Noir Sky Override (only active in Noir Dream level!)
+  if (u_noir_mode > 0.01) {
+    vec3 noirZen = vec3(0.014, 0.024, 0.034);
+    vec3 noirHor = vec3(0.055, 0.072, 0.082);
+    vec3 noirSodium = vec3(0.24, 0.12, 0.055);
+    vec3 nSky = mix(noirHor, noirZen, smoothstep(0.0, 0.55, clamp(rd.y, 0.0, 1.0)));
+    // Subtle heavy industrial cloud ceiling drifting slowly in cold fog
+    if (rd.y > 0.01) {
+      vec2 nUv = rd.xz / (rd.y + 0.25) * 1.15 + vec2(u_time * 0.009, -u_time * 0.005);
+      float nCloud = fbm(nUv * 2.1);
+      nSky = mix(nSky, vec3(0.075, 0.095, 0.11), smoothstep(0.42, 0.80, nCloud) * 0.45 * smoothstep(0.01, 0.25, rd.y));
+    }
+    // Distant sodium smog glow right along the tight urban horizon
+    float smogGlow = exp(-abs(rd.y) * 9.0) * (0.45 + 0.55 * clamp(rd.z * -0.5 + 0.5, 0.0, 1.0));
+    nSky += noirSodium * smogGlow * 0.42;
+    sky = mix(sky * skyGain, nSky, clamp(u_noir_mode, 0.0, 1.0));
+  } else {
+    sky *= skyGain;
+  }
   sky = (sky * (2.51 * sky + 0.03)) / (sky * (2.43 * sky + 0.59) + 0.14);
   sky = pow(clamp(sky, 0.0, 1.0), vec3(1.0 / 2.2));
   outColor = vec4(sky, 1.0);
@@ -334,6 +353,10 @@ uniform float u_outline_strength;
 uniform float u_rim_strength;
 uniform float u_warmth;
 uniform float u_fog_strength;
+uniform float u_noir_mode;
+uniform int u_point_count;
+uniform vec4 u_point_pos[8];
+uniform vec4 u_point_col[8];
 
 uniform sampler2D u_tex;
 uniform sampler2D u_normal_map;
@@ -481,6 +504,15 @@ void main() {
   // =========================================================================
   // ARCHITECTURAL TRANSPARENT BLUE REFLECTIVE GLASS & BROOK WATER SHADER
   // =========================================================================
+  if (u_is_glass == 3) {
+    // Soft volumetric Noir steam / streetlight mist (edge-faded by view-normal angle so zero hard box edges!)
+    float softEdge = pow(clamp(abs(dot(geomN, viewDir)), 0.0, 1.0), 1.35);
+    float vertFade = smoothstep(0.0, 0.25, v_local_pos.y) * smoothstep(1.0, 0.25, v_local_pos.y);
+    float mistAlpha = clamp(u_alpha * softEdge * (0.35 + 0.65 * vertFade), 0.0, 0.35);
+    vec3 mistCol = v_color_tint * (0.95 + v_emissive * 0.65);
+    outColor = vec4(mistCol, mistAlpha);
+    return;
+  }
   if (u_is_glass >= 1) {
     vec3 gN = gl_FrontFacing ? n : -n;
     float gNdv = clamp(dot(gN, viewDir), 0.0, 1.0);
@@ -592,6 +624,36 @@ void main() {
   vec3 skyRim = mix(skyHor, vec3(0.62, 0.80, 0.98), 0.4) * fresnel * 0.16 * (0.35 + 0.65 * max(n.y, 0.0));
   vec3 lit = diffuse + specCol + (sunRim + skyRim) * rimStr * ((u_is_character == 1) ? 1.05 : 0.55);
 
+  // Dynamic Noir Streetlamp & Window Point Lights + Wet Cobblestone Reflections (active when u_point_count > 0)
+  if (u_point_count > 0) {
+    vec3 pAccum = vec3(0.0);
+    // Wet ground sheen for Noir alleys (cobblestones catch amber & cold sodium pools!)
+    float wetFactor = (u_noir_mode > 0.01 && u_is_character == 0 && geomN.y > 0.72) ? 1.0 : 0.0;
+    for (int pi = 0; pi < 8; pi++) {
+      if (pi >= u_point_count) break;
+      vec3 lp = u_point_pos[pi].xyz;
+      float rad = max(u_point_pos[pi].w, 1.0);
+      vec3 toL = lp - v_world_pos;
+      float dL = length(toL);
+      if (dL >= rad) continue;
+      vec3 lDir = toL / max(dL, 1e-4);
+      float atten = clamp(1.0 - dL / rad, 0.0, 1.0);
+      atten = atten * atten;
+      // Subtle downward streetlight pool bias so alleys have moody Pools of Light + Deep Shadow!
+      float downPool = mix(1.0, smoothstep(-0.35, 0.55, lDir.y), 0.35);
+      float pNdl = max(dot(n, lDir), 0.0);
+      vec3 lCol = u_point_col[pi].rgb * u_point_col[pi].w;
+      pAccum += baseAlbedo * lCol * (0.14 + 0.86 * pNdl) * atten * downPool;
+      // Crisp wet cobblestone & metallic corrugated-sheet specular glint!
+      vec3 pHalf = normalize(lDir + viewDir);
+      float pNdh = max(dot(n, pHalf), 0.0);
+      float pShin = mix(26.0, 96.0, wetFactor);
+      float pSpec = pow(pNdh, pShin) * mix(0.22, 1.15, wetFactor) * (1.0 - rough * 0.55);
+      pAccum += lCol * pSpec * atten * downPool;
+    }
+    lit += pAccum * totalAO;
+  }
+
   // Hand-Drawn Anime Line Art & Architectural Edge Creases
   float edgeFade = 1.0 - smoothstep(12.0, 48.0, dist);
   if (u_is_character == 1) {
@@ -628,17 +690,46 @@ void main() {
   vec3 fogCol = mix(aerialTint, sunCol * 0.84, sunScatter * 0.34 * (1.0 - u_night_factor));
   vec3 col = mix(lit, fogCol, totalFog);
 
+  // =========================================================================
+  // NOIR DREAM: HEAVY COLD FOG + BLADE RUNNER 2049 COLOR-TRANSITION GRADING
+  // =========================================================================
+  if (u_noir_mode > 0.01) {
+    float nm = clamp(u_noir_mode, 0.0, 1.0);
+    // Claustrophobic thick cold mist starting at 3.5m + low ground vapor blanket!
+    float noirDistFog = 1.0 - exp(-max(dist - 2.8, 0.0) * 0.068);
+    float lowVapor = exp(-max(v_world_pos.y, 0.0) * 0.42) * smoothstep(2.0, 18.0, dist) * 0.36;
+    float noirFogAmt = clamp(noirDistFog + lowVapor, 0.0, 0.94);
+    // Cold teal-slate fog with faint amber sodium haze deep down the alley
+    vec3 noirFogCol = mix(vec3(0.036, 0.054, 0.066), vec3(0.095, 0.072, 0.052), clamp(smoothstep(10.0, 42.0, dist) * 0.35, 0.0, 0.35));
+    col = mix(col, mix(lit, noirFogCol, noirFogAmt), nm);
+  }
+
   // Subtle filmic tone mapping -> Gamma -> Contrast -> Vibrance
   col = acesAnimeToneMap(col * exposure);
   col = pow(max(col, vec3(0.0)), vec3(1.0 / 2.2));
   col = clamp((col - 0.5) * contrast + 0.5, 0.0, 1.0);
   col = adjustVibrance(col, vibrance);
 
-  // Ultra-subtle cinematic optical vignette (enhances focal depth & lens perspective without darkening UI!)
+  // Early Color-Transition Film Noir Grade (Silver/Charcoal desaturation preserving warm amber & cold cyan!)
+  if (u_noir_mode > 0.01) {
+    float nm = clamp(u_noir_mode, 0.0, 1.0);
+    float luma = dot(col, vec3(0.299, 0.587, 0.114));
+    // Selective color-transition era look: desaturated silver-teal base, warm amber highlights pop through!
+    float warmMask = clamp((col.r - col.b) * 1.85, 0.0, 1.0);
+    vec3 monoCol = mix(vec3(luma * 0.88, luma * 0.96, luma * 1.05), vec3(luma * 1.12, luma * 0.96, luma * 0.82), warmMask);
+    vec3 graded = mix(monoCol, col, mix(0.32, 0.72, warmMask));
+    // High-contrast chiaroscuro film curve (Blade Runner 2049 / Classic Noir shadows!)
+    graded = clamp((graded - 0.46) * 1.24 + 0.44, 0.0, 1.0);
+    col = mix(col, graded, nm);
+  }
+
+  // Subtle cinematic optical vignette (deeper chiaroscuro framing in Noir Dream mode!)
   if (u_inv_res.x > 0.0) {
     vec2 uvScreen = gl_FragCoord.xy * u_inv_res - 0.5;
-    float vig = 1.0 - dot(uvScreen, uvScreen) * 0.26;
-    col *= clamp(vig, 0.84, 1.0);
+    float vigStr = mix(0.26, 0.78, clamp(u_noir_mode, 0.0, 1.0));
+    float vigFloor = mix(0.84, 0.52, clamp(u_noir_mode, 0.0, 1.0));
+    float vig = 1.0 - dot(uvScreen, uvScreen) * vigStr;
+    col *= clamp(vig, vigFloor, 1.0);
   }
 
   if (u_psx_mode == 1) {

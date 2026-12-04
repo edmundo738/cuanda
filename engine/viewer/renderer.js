@@ -3,7 +3,7 @@ import {
   SHADOW_VS, INSTANCED_SHADOW_VS, SKIN_SHADOW_VS, SHADOW_FS,
   SKY_VS, SKY_FS, MAIN_VS, INSTANCED_MAIN_VS, SKIN_MAIN_VS, MAIN_FS,
   linkProgram,
-} from '/js/shaders.js?v=7.0';
+} from '/js/shaders.js?v=7.5';
 import { createRadioController } from '/js/audio.js?v=4.0';
 import { createSingleMeshCharacter, createSkinnedCharacterInstance, MAT } from '/js/character_mesh.js?v=4.0';
 import { loadRiggedGLB } from '/js/rigged_glb_loader.js?v=4.0';
@@ -26,7 +26,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=7.4';
+} from '/js/animation_runtime.js?v=7.5';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -42,7 +42,7 @@ import {
   stepFreeCamera,
   updatePlayerCamera,
   updatePlayerAnaAnimation,
-} from '/js/player_controller.js?v=7.3';
+} from '/js/player_controller.js?v=7.5';
 import {
   FacilityNavGrid,
   createDefaultFacilityNpcs,
@@ -77,6 +77,12 @@ import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
 import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=7.1';
+import {
+  createNoirDreamLevel,
+  createNoirAmbientAudio,
+  initNoirDreamUI,
+  NOIR_OBJECTIVES,
+} from '/js/noir_dream_level.js?v=7.5';
 import {
   FrustumCuller,
   SpatialHashGrid2D,
@@ -152,6 +158,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     time:          gl.getUniformLocation(skyProg, 'u_time'),
     nightFactor:   gl.getUniformLocation(skyProg, 'u_night_factor'),
     skyBrightness: gl.getUniformLocation(skyProg, 'u_sky_brightness'),
+    noirMode:      gl.getUniformLocation(skyProg, 'u_noir_mode'),
   };
   const sLoc = { lightVP: gl.getUniformLocation(shadowProg, 'u_light_vp'), model: gl.getUniformLocation(shadowProg, 'u_model') };
   const isLoc = { lightVP: gl.getUniformLocation(instShadowProg, 'u_light_vp') };
@@ -204,6 +211,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       rimStrength: gl.getUniformLocation(prog, 'u_rim_strength'),
       warmth: gl.getUniformLocation(prog, 'u_warmth'),
       fogStrength: gl.getUniformLocation(prog, 'u_fog_strength'),
+      noirMode: gl.getUniformLocation(prog, 'u_noir_mode'),
+      pointCount: gl.getUniformLocation(prog, 'u_point_count'),
+      pointPos: gl.getUniformLocation(prog, 'u_point_pos[0]'),
+      pointCol: gl.getUniformLocation(prog, 'u_point_col[0]'),
       tex: gl.getUniformLocation(prog, 'u_tex'),
       normalMap: gl.getUniformLocation(prog, 'u_normal_map'),
       roughMap: gl.getUniformLocation(prog, 'u_rough_map'),
@@ -221,17 +232,32 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   const contactCastersBuf = new Float32Array(8 * 4);
   let activeContactCount = 0;
 
+  // Standalone Noir Dream Level ("O Primeiro Sonho — VIVA!") state & dynamic streetlight buffers
+  let noirDreamActive = false;
+  let noirDream = null;
+  let noirAudio = null;
+  let noirUI = null;
+  let savedMainSceneData = null;
+  let savedMainPlayerPos = null;
+  const noirPointPosBuf = new Float32Array(8 * 4);
+  const noirPointColBuf = new Float32Array(8 * 4);
+  let activeNoirLightCount = 0;
+
   function applyShaderConfigUniforms(loc) {
-    gl.uniform1f(loc.exposure, shaderCfg.exposure);
-    gl.uniform1f(loc.sunIntensity, shaderCfg.sunIntensity);
-    gl.uniform1f(loc.ambientIntensity, shaderCfg.ambientIntensity);
-    gl.uniform1f(loc.vibrance, shaderCfg.vibrance);
-    gl.uniform1f(loc.contrast, shaderCfg.contrast);
-    gl.uniform1f(loc.celStrength, shaderCfg.celStrength);
-    gl.uniform1f(loc.outlineStrength, shaderCfg.outlineStrength);
-    gl.uniform1f(loc.rimStrength, shaderCfg.rimStrength);
-    gl.uniform1f(loc.warmth, shaderCfg.warmth);
-    gl.uniform1f(loc.fogStrength, shaderCfg.fogStrength);
+    gl.uniform1f(loc.exposure, noirDreamActive ? 1.06 : shaderCfg.exposure);
+    gl.uniform1f(loc.sunIntensity, noirDreamActive ? 0.14 : shaderCfg.sunIntensity);
+    gl.uniform1f(loc.ambientIntensity, noirDreamActive ? 0.16 : shaderCfg.ambientIntensity);
+    gl.uniform1f(loc.vibrance, noirDreamActive ? -0.18 : shaderCfg.vibrance);
+    gl.uniform1f(loc.contrast, noirDreamActive ? 1.16 : shaderCfg.contrast);
+    gl.uniform1f(loc.celStrength, noirDreamActive ? 0.08 : shaderCfg.celStrength);
+    gl.uniform1f(loc.outlineStrength, noirDreamActive ? 0.45 : shaderCfg.outlineStrength);
+    gl.uniform1f(loc.rimStrength, noirDreamActive ? 0.34 : shaderCfg.rimStrength);
+    gl.uniform1f(loc.warmth, noirDreamActive ? 0.15 : shaderCfg.warmth);
+    gl.uniform1f(loc.fogStrength, noirDreamActive ? 1.35 : shaderCfg.fogStrength);
+    if (loc.noirMode) gl.uniform1f(loc.noirMode, noirDreamActive ? 1.0 : 0.0);
+    if (loc.pointCount) gl.uniform1i(loc.pointCount, noirDreamActive ? activeNoirLightCount : 0);
+    if (loc.pointPos && noirDreamActive && activeNoirLightCount > 0) gl.uniform4fv(loc.pointPos, noirPointPosBuf);
+    if (loc.pointCol && noirDreamActive && activeNoirLightCount > 0) gl.uniform4fv(loc.pointCol, noirPointColBuf);
     if (loc.alpha) gl.uniform1f(loc.alpha, 1.0);
     if (loc.isGlass) gl.uniform1i(loc.isGlass, 0);
     if (loc.emissive) gl.uniform1f(loc.emissive, 0.0);
@@ -976,8 +1002,22 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       return;
     }
 
+    // Standalone Noir Dream Level ("O Primeiro Sonho — VIVA!"): Dumpster Push/Pull, Steam & "VIVA!" Finale!
+    if (noirDreamActive && noirDream) {
+      const noirRes = noirDream.stepNoirDream(dt, player, wx, wz, { interactPressed, jumpPressed });
+      if (noirRes.handled) {
+        if (!noirRes.finale) {
+          player.grounded = true;
+          player.vy = 0;
+        }
+        player.focusLabel = noirRes.prompt || '';
+        return;
+      }
+      if (noirRes.prompt) player.focusLabel = noirRes.prompt;
+    }
+
     // Continuous AAA Crate Push / Pull System (ZERO discrete tile jumping! Uses Ana's real `clips.push` animation!)
-    if (sokobanSanctuary) {
+    if (!noirDreamActive && sokobanSanctuary) {
       const sokRes = sokobanSanctuary.stepContinuousPush(dt, player, wx, wz, { interactPressed, jumpPressed });
       if (sokobanHud) {
         sokobanHud.setVisible(sokobanSanctuary.isPlayerInsideZone(player));
@@ -2561,10 +2601,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
     for (const { e } of queue) {
       const hl = (e.id === player.focusId) ? 1.0 : 0.0;
-      const mode = e.glassMode || (e.tag === 'water' ? 2 : 1);
+      const mode = (e.noirSteam || e.noirCone) ? 3 : (e.glassMode || (e.tag === 'water' ? 2 : 1));
       gl.uniform1i(mLoc.isGlass, mode);
       gl.uniform1f(mLoc.alpha, e.alpha ?? (mode === 2 ? 0.62 : 0.30));
-      gl.uniform1f(mLoc.emissive, 0.0);
+      gl.uniform1f(mLoc.emissive, e.emissive || 0.0);
 
       if (e.kind === 11) {
         // Fixed pane + sliding sash glass pane (moves smoothly with slideFrac!)
@@ -3166,12 +3206,120 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   if (btnApa) btnApa.addEventListener('click', () => { if (perfProfiler) perfProfiler.toggle(); });
   const btnPuzzle = document.getElementById('btn-puzzle');
   if (btnPuzzle) btnPuzzle.addEventListener('click', () => {
+    if (noirDreamActive) exitNoirDreamLevel();
     player.x = 0.0; player.y = 0.03; player.z = 23.2;
     player.vx = player.vy = player.vz = 0;
     player.yaw = Math.PI; player.camYaw = Math.PI;
     player.posture = 'standing'; player.crouching = false;
     player.lastEvent = '🧩 Bem-vinda ao Santuário Sokoban 3D! Empurra as caixas para os alvos dourados.';
     if (sokobanHud) { sokobanHud.setVisible(true); sokobanHud.update(); }
+  });
+
+  function enterNoirDreamLevel() {
+    if (noirDreamActive) return;
+    if (!sceneData) return;
+    savedMainSceneData = sceneData;
+    savedMainPlayerPos = { x: player.x, y: player.y, z: player.z, yaw: player.yaw, camYaw: player.camYaw };
+
+    if (!noirAudio) noirAudio = createNoirAmbientAudio();
+    if (!noirUI) {
+      noirUI = initNoirDreamUI({
+        onReplay: () => {
+          if (noirDream) {
+            noirUI.hideFinale();
+            noirDream.resetLevel(player);
+            rebuildSpatialAndBatches();
+          }
+        },
+        onExit: () => exitNoirDreamLevel(),
+      });
+    }
+    noirDream = createNoirDreamLevel(6000, {
+      onObjectiveChange: (obj) => { if (noirUI) noirUI.updateObjective(obj); },
+      onEventMsg: (msg) => { player.lastEvent = msg; },
+      onFinaleStart: () => {
+        if (noirUI) noirUI.showFinale();
+        if (noirAudio) noirAudio.playFinaleChord();
+      },
+      onFinaleComplete: () => {
+        if (noirUI) noirUI.showEndCard();
+      },
+    });
+
+    noirDreamActive = true;
+    sceneData = {
+      name: 'O Primeiro Sonho — Beco Noir (VIVA!)',
+      entities: noirDream.entities,
+      audit_ok: true,
+      total_triangles: 0,
+    };
+    noirDream.resetLevel(player);
+    player.camMode = 'third_person';
+    player.heldProp = null;
+    player.heldEntity = null;
+    rebuildSpatialAndBatches();
+
+    if (sokobanHud) sokobanHud.setVisible(false);
+    const npcBox = document.getElementById('npc-box');
+    if (npcBox) npcBox.style.display = 'none';
+    const hudRight = document.getElementById('hud-right');
+    if (hudRight) hudRight.style.display = 'none';
+    noirUI.setVisible(true);
+    noirUI.updateObjective(NOIR_OBJECTIVES[0]);
+    noirAudio.start();
+
+    const bn = document.getElementById('btn-noir');
+    if (bn) bn.textContent = '🏙️ Sair do Sonho';
+    const hudSub = document.getElementById('hud-sub');
+    if (hudSub) hudSub.textContent = 'SONHO #01 · BECO NOIR (BLADE RUNNER 2049) · NÍVEL SEPARADO';
+    player.lastEvent = '🌙 Primeiro Sonho: Beco Noir. Arrasta o contentor até ao muro para subir ao telhado...';
+  }
+
+  function exitNoirDreamLevel() {
+    if (!noirDreamActive) return;
+    noirDreamActive = false;
+    player.kneeling = false;
+    player.pushing = false;
+    player.pushSurface = null;
+    if (noirAudio) noirAudio.stop();
+    if (noirUI) noirUI.setVisible(false);
+    if (savedMainSceneData) {
+      sceneData = savedMainSceneData;
+      savedMainSceneData = null;
+    }
+    if (savedMainPlayerPos) {
+      player.x = savedMainPlayerPos.x;
+      player.y = savedMainPlayerPos.y;
+      player.z = savedMainPlayerPos.z;
+      player.yaw = savedMainPlayerPos.yaw;
+      player.camYaw = savedMainPlayerPos.camYaw;
+      player.vx = player.vy = player.vz = 0;
+    }
+    rebuildSpatialAndBatches();
+    const npcBox = document.getElementById('npc-box');
+    if (npcBox) npcBox.style.display = '';
+    const hudRight = document.getElementById('hud-right');
+    if (hudRight) hudRight.style.display = '';
+    const bn = document.getElementById('btn-noir');
+    if (bn) bn.textContent = '🌙 Sonho Noir';
+    const hudSub = document.getElementById('hud-sub');
+    if (hudSub && sceneData) {
+      hudSub.textContent = `C++20 + Facility | ${sceneData.entities.length} entidades | ${galleryDolls.length || 38} Bonecas Galeria | ${npcs.length + facilityNpcs.length} NPCs`;
+    }
+    player.lastEvent = '🏙️ Regressou à Cidade / Cúanda Research Facility.';
+  }
+
+  const btnNoir = document.getElementById('btn-noir');
+  if (btnNoir) btnNoir.addEventListener('click', () => {
+    if (noirDreamActive) exitNoirDreamLevel();
+    else enterNoirDreamLevel();
+  });
+  const btnNoirSplash = document.getElementById('btn-noir-splash');
+  if (btnNoirSplash) btnNoirSplash.addEventListener('click', () => {
+    const ov = document.getElementById('click-overlay');
+    if (ov) ov.style.display = 'none';
+    enterNoirDreamLevel();
+    canvas.requestPointerLock();
   });
   const btnReport = document.getElementById('btn-report');
   if (btnReport) btnReport.addEventListener('click', () => { pendingReportOpen = true; });
@@ -3470,27 +3618,52 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
           }),
         }).catch(() => {});
       });
-      stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
-      stepCarriedProps(dt);
-      for (const n of npcs) updateNpcSkin(n, dt);
-      stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime, {
-        dynamicProps,
-        worldNpcs: npcs,
-      });
+      if (!noirDreamActive) {
+        stepNpcsProceduralAnimation(npcs, dt, player, stepLocomotionController);
+        stepCarriedProps(dt);
+        for (const n of npcs) updateNpcSkin(n, dt);
+        stepFacilityNpcs(facilityNpcs, facilityNavGrid, sceneData, anaAnimPack, simpleAnimPack, anaRigModel, player, dt, simTime, {
+          dynamicProps,
+          worldNpcs: npcs,
+        });
 
-      stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, curEyePos, dt, {
-        culler: camFrustum,
-        maxDist: apa.profile.galleryMaxDist,
-        lodBias: apa.profile.animLodBias,
-      });
-      syncBackend(dt, sprint);
+        stepAnimationGallery(galleryDolls, anaAnimPack, anaRigModel, curEyePos, dt, {
+          culler: camFrustum,
+          maxDist: apa.profile.galleryMaxDist,
+          lodBias: apa.profile.animLodBias,
+        });
+        syncBackend(dt, sprint);
+      }
     }
 
     // Advance World Clock (Game Time & Simulation Time STOP when paused; Real Session Time ALWAYS advances!)
     worldClock.step(dt, ticksThisFrame);
 
-    const cam = updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
+    // Use Cinematic Crane-Up Camera during Noir Dream "VIVA!" Finale; otherwise normal orbital/1P/free camera
+    const noirCam = (noirDreamActive && noirDream) ? noirDream.getCinematicCamera(player) : null;
+    const cam = noirCam || updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
     curEyePos = cam.eye;
+
+    // Upload 8 closest dynamic Noir streetlights/windows for real wet-cobblestone & alley lighting!
+    activeNoirLightCount = 0;
+    if (noirDreamActive && noirDream) {
+      const lights = noirDream.getActivePointLights(player.x, player.z);
+      activeNoirLightCount = Math.min(8, lights.length);
+      for (let li = 0; li < activeNoirLightCount; li++) {
+        const l = lights[li];
+        const flicker = (l.name.includes('Hallway') || l.name.includes('Cross'))
+          ? (0.86 + 0.14 * Math.sin(now * 0.017 + li * 4.1) * Math.sin(now * 0.043))
+          : 1.0;
+        noirPointPosBuf[li * 4 + 0] = l.pos[0];
+        noirPointPosBuf[li * 4 + 1] = l.pos[1];
+        noirPointPosBuf[li * 4 + 2] = l.pos[2];
+        noirPointPosBuf[li * 4 + 3] = l.radius;
+        noirPointColBuf[li * 4 + 0] = l.color[0];
+        noirPointColBuf[li * 4 + 1] = l.color[1];
+        noirPointColBuf[li * 4 + 2] = l.color[2];
+        noirPointColBuf[li * 4 + 3] = l.intensity * flicker;
+      }
+    }
 
     // Reset per-frame render & spatial telemetry counters
     frameCounter++;
@@ -3569,25 +3742,31 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
           ? instBoxRenderer.nonInstanced
           : sceneData.entities;
         for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
-        renderStaticGlbProps();
-        renderDynamicProps();
-        for (const n of npcs) {
-          if (!(riggedNpcModels[n.id] && n.rigSkinFlat)) renderNpc(n);
+        if (!noirDreamActive) {
+          renderStaticGlbProps();
+          renderDynamicProps();
+          for (const n of npcs) {
+            if (!(riggedNpcModels[n.id] && n.rigSkinFlat)) renderNpc(n);
+          }
+          renderFacilityNpcs(false);
         }
-        renderFacilityNpcs(false);
 
         // 1c. ALL GPU-skinned characters in ONE batched skinShadowProg pass (zero program thrashing!)
         if (beginSkinnedPass()) {
-          for (const n of npcs) {
-            if (riggedNpcModels[n.id] && n.rigSkinFlat) {
-              renderRiggedAnaAt(n.x, n.lying ? n.y + 0.50 : n.y, n.z, n.lying ? Math.PI : n.yaw, n.rigSkinFlat, 0, n.lying);
+          if (!noirDreamActive) {
+            for (const n of npcs) {
+              if (riggedNpcModels[n.id] && n.rigSkinFlat) {
+                renderRiggedAnaAt(n.x, n.lying ? n.y + 0.50 : n.y, n.z, n.lying ? Math.PI : n.yaw, n.rigSkinFlat, 0, n.lying);
+              }
             }
           }
           if (player.rigSkinFlat) {
             renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0, player.posture === 'lying');
           }
-          renderGalleryDolls();
-          renderFacilityNpcs(true);
+          if (!noirDreamActive) {
+            renderGalleryDolls();
+            renderFacilityNpcs(true);
+          }
           endSkinnedPass();
         }
       }
@@ -3614,8 +3793,9 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     gl.uniform3fv(skyLoc.skyHorizon, curAnimeAtmo.skyHorizon);
     gl.uniform3fv(skyLoc.sunCol, curAnimeAtmo.sunCol);
     gl.uniform1f(skyLoc.time, curAnimeAtmo.timeSec);
-    gl.uniform1f(skyLoc.nightFactor, curAnimeAtmo.nightFactor);
+    gl.uniform1f(skyLoc.nightFactor, noirDreamActive ? 1.0 : curAnimeAtmo.nightFactor);
     gl.uniform1f(skyLoc.skyBrightness, shaderCfg.skyBrightness);
+    if (skyLoc.noirMode) gl.uniform1f(skyLoc.noirMode, noirDreamActive ? 1.0 : 0.0);
     gl.bindVertexArray(skyVao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     frameDrawMain++;
@@ -3666,27 +3846,33 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         : sceneData.entities;
       for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
       for (let i = 0; i < focusedFallback.length; i++) renderEntity(focusedFallback[i]);
-      renderStaticGlbProps();
-      renderDynamicProps();
-      for (const n of npcs) {
-        if (!(riggedNpcModels[n.id] && n.rigSkinFlat)) renderNpc(n);
+      if (!noirDreamActive) {
+        renderStaticGlbProps();
+        renderDynamicProps();
+        for (const n of npcs) {
+          if (!(riggedNpcModels[n.id] && n.rigSkinFlat)) renderNpc(n);
+        }
+        renderFacilityNpcs(false);
       }
-      renderFacilityNpcs(false);
 
       // 2d. ALL GPU-skinned characters in ONE batched skinMainProg pass!
       if (beginSkinnedPass()) {
-        for (const n of npcs) {
-          if (riggedNpcModels[n.id] && n.rigSkinFlat) {
-            const hlNpc = (n.id === player.focusNpcId) ? 1.0 : 0.0;
-            renderRiggedAnaAt(n.x, n.lying ? n.y + 0.50 : n.y, n.z, n.lying ? Math.PI : n.yaw, n.rigSkinFlat, hlNpc, n.lying);
+        if (!noirDreamActive) {
+          for (const n of npcs) {
+            if (riggedNpcModels[n.id] && n.rigSkinFlat) {
+              const hlNpc = (n.id === player.focusNpcId) ? 1.0 : 0.0;
+              renderRiggedAnaAt(n.x, n.lying ? n.y + 0.50 : n.y, n.z, n.lying ? Math.PI : n.yaw, n.rigSkinFlat, hlNpc, n.lying);
+            }
           }
         }
         // Render Playable Ana in Third Person & Free Cam (hide in First Person so head/hair NEVER obstruct view!)
         if (player.camMode !== 'first_person' && player.rigSkinFlat) {
           renderRiggedAnaAt(player.x, player.y + player.stepSmooth, player.z, player.yaw, player.rigSkinFlat, 0.0, player.posture === 'lying');
         }
-        renderGalleryDolls();
-        renderFacilityNpcs(true);
+        if (!noirDreamActive) {
+          renderGalleryDolls();
+          renderFacilityNpcs(true);
+        }
         endSkinnedPass();
       }
 

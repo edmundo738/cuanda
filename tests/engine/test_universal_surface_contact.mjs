@@ -202,7 +202,7 @@ await test('SURF-05: Live HTTP 200 serving of ?v=7.4 universal surface contact &
     '/js/animation_runtime.js?v=7.4',
     '/js/npc_locomotion.js?v=7.3',
     '/js/facility_npcs.js?v=7.1',
-    '/renderer.js?v=7.4',
+    '/renderer.js?v=7.5',
   ]) {
     const r = await httpGet(`http://127.0.0.1:8080${path}`);
     assert.equal(r.status, 200, `${path} returned HTTP ${r.status}`);
