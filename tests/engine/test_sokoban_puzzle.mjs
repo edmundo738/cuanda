@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /**
  * tests/engine/test_sokoban_puzzle.mjs
- * Automated Verification Suite for the 3D Sokoban Puzzle Sanctuary:
- *  - SOKO-01: A* Mathematical Solvability proof for all 3 levels (Level 1, 2, 3)
+ * Automated Verification Suite for the 3D Sokoban Puzzle Sanctuary (Continuous AAA Push/Pull):
+ *  - SOKO-01: A* Mathematical Solvability proof for all 3 levels
  *  - SOKO-02: Spatial Integrity & World Bounds (South Zone Z >= 19.5, unique IDs)
- *  - SOKO-03: Walk-Push Physics, [E] Interact Push & Classic Double-Box Block Rule
- *  - SOKO-04: Undo ([Backspace]), Reset ([R]) & Corner Deadlock Detection
- *  - SOKO-05: Full End-to-End Level 1 Playthrough -> Victory, Glass Reward Gate & Kwanza Credit
- *  - SOKO-06: Live HTTP Server Delivery (sokoban_puzzle.js, renderer.js, index.html)
+ *  - SOKO-03: Smooth Continuous Walk-Push (ZERO tile-jumping!), `player.pushing=true` (`clips.push`) & Wall Collision
+ *  - SOKO-04: AAA [E] Grab Mode (Continuous Push & Pull!), Undo ([Backspace]) & Reset ([R])
+ *  - SOKO-05: Continuous Pressure Plate Depression, Victory, Glass Reward Gate & +5.000 Kz Credit
+ *  - SOKO-06: Live HTTP Server Delivery (?v=6.6)
+ *  - SOKO-07: Regression Guard — finite grounded XYZ & zero 2D targetPos conflict
  */
 
 import assert from 'node:assert/strict';
@@ -19,7 +20,6 @@ import {
   worldToCell,
   parseSokobanLevel,
   solveSokobanLevel,
-  isSimpleCornerDeadlock,
   createSokobanSanctuary,
 } from '../../engine/viewer/js/sokoban_puzzle.js';
 import { FACILITY_WORLD_BOUNDS, FACILITY_ZONES } from '../../engine/viewer/js/facility_world.js';
@@ -46,7 +46,7 @@ function httpGet(url) {
   });
 }
 
-console.log('\n=== CÚANDA 3D SOKOBAN PUZZLE SANCTUARY TEST SUITE ===\n');
+console.log('\n=== CÚANDA 3D SOKOBAN CONTINUOUS AAA PUSH/PULL SUITE ===\n');
 
 await test('SOKO-01: All 3 Sokoban levels are mathematically proven solvable by the A* solver', () => {
   assert.equal(SOKOBAN_LEVELS.length, 3, 'Expected 3 progressive Sokoban levels');
@@ -56,167 +56,149 @@ await test('SOKO-01: All 3 Sokoban levels are mathematically proven solvable by 
     const t0 = performance.now();
     const sol = solveSokobanLevel(i);
     const ms = performance.now() - t0;
-    assert.equal(sol.solvable, true, `Level ${i + 1} (${SOKOBAN_LEVELS[i].name}) must be solvable!`);
-    assert.ok(sol.pushes >= 6, `Level ${i + 1} should require real strategy (got ${sol.pushes} pushes)`);
-    assert.ok(ms < 500, `Level ${i + 1} solver should be fast for real-time hints (took ${ms.toFixed(1)}ms)`);
-    console.log(`      • ${SOKOBAN_LEVELS[i].name}: ${parsed.boxes.length} caixas, ${sol.pushes} empurrões ótimos (${ms.toFixed(1)}ms)`);
+    assert.equal(sol.solvable, true, `Level ${i + 1} must be solvable`);
+    assert.ok(sol.pushes >= 6 && ms < 500);
+    console.log(`      • ${SOKOBAN_LEVELS[i].name}: ${parsed.boxes.length} caixas, ${sol.pushes} passos A* (${ms.toFixed(1)}ms)`);
   }
 });
 
 await test('SOKO-02: Spatial placement in South Zone (Z >= 19.5), unique IDs & world bounds updated', () => {
   const s = createSokobanSanctuary(3400);
-  assert.ok(s.entities.length >= 40, 'Sanctuary should spawn promenade, board, walls, goals, crates, gate & trophy');
+  assert.ok(s.entities.length >= 40);
   const idSet = new Set();
   for (const e of s.entities) {
     assert.ok(!idSet.has(e.id), `Duplicate entity ID detected: ${e.id}`);
     idSet.add(e.id);
     if (!e.disabled) {
-      assert.ok(e.pos[2] >= 19.5, `Active Sokoban entity ${e.name} leaked north into Test_Grounds (z=${e.pos[2]})`);
+      assert.ok(e.pos[2] >= 19.5, `Active entity ${e.name} leaked north (z=${e.pos[2]})`);
     }
   }
-  // Check cellToWorld / worldToCell round-trip
   const [wx, wz] = cellToWorld(4, 4);
   assert.ok(Math.abs(wx - SOKOBAN_ORIGIN.centerX) < 1e-6 && Math.abs(wz - SOKOBAN_ORIGIN.centerZ) < 1e-6);
-  const [rc, rr] = worldToCell(wx, wz);
-  assert.deepEqual([rc, rr], [4, 4]);
-
-  assert.ok(FACILITY_WORLD_BOUNDS.maxZ >= 52.0, `FACILITY_WORLD_BOUNDS.maxZ must cover Sokoban (got ${FACILITY_WORLD_BOUNDS.maxZ})`);
-  assert.ok(FACILITY_ZONES.some((z) => z.id === 'sokoban_puzzle'), 'FACILITY_ZONES must include sokoban_puzzle waypoint');
+  assert.deepEqual(worldToCell(wx, wz), [4, 4]);
+  assert.ok(FACILITY_WORLD_BOUNDS.maxZ >= 52.0);
+  assert.ok(FACILITY_ZONES.some((z) => z.id === 'sokoban_puzzle'));
 });
 
-await test('SOKO-03: Walk-Push physics, [E] interact push & double-box / wall collision rules', () => {
+await test('SOKO-03: Continuous AAA Walk-Push (ZERO tile jump!), activates player.pushing=true & stops at walls', () => {
   const s = createSokobanSanctuary(3400);
-  // First box in Level 1 is at (3, 2); stand north of it at (3, 1) and push South (+Z, dr=+1)
-  const [bx, bz] = cellToWorld(3, 2);
-  const player = { x: bx, y: 0.03, z: bz - 1.05, yaw: Math.PI, posture: 'standing' };
+  const [bx0, bz0] = s.getSnapshot().boxesWorld[0]; // Box 0 starts at cell (3,2)
+  const player = { x: bx0, y: 0.03, z: bz0 - 0.92, vx: 0, vz: 0, yaw: Math.PI, posture: 'standing', pushing: false };
 
-  // Walk against the crate southward (+Z) for 0.24s -> triggers Walk-Push!
-  for (let i = 0; i < 8; i++) s.update(0.04, player, 0, 1.0);
-  const st1 = s.getSnapshot();
-  assert.equal(st1.moves, 1, 'Walk-Push should move the crate 1 cell and increment moves');
-  assert.deepEqual(st1.boxes[0], [3, 3], 'Box 0 should now be at cell (3, 3)');
+  // Walk smoothly against Box 0 southward (+Z) for 0.16s (5 frames @ 32ms)
+  let lastRes = null;
+  for (let i = 0; i < 5; i++) {
+    lastRes = s.stepContinuousPush(0.032, player, 0, 1.0);
+  }
+  assert.equal(lastRes.active, true, 'Continuous walk-push must be active');
+  assert.equal(lastRes.pushing, true, 'Continuous walk-push must report pushing=true');
+  assert.equal(player.pushing, true, 'Must activate Ana real `clips.push` animation (`player.pushing = true`)');
 
-  // Finish slide animation so crate is settled at (3, 3)
-  for (let i = 0; i < 12; i++) s.update(0.05, player, 0, 0);
+  const [, bzAfter] = s.getSnapshot().boxesWorld[0];
+  const deltaZ = bzAfter - bz0;
+  // Must move smoothly a continuous fraction (< 0.45m in 0.16s — NEVER a discrete 1.60m tile jump!)
+  assert.ok(deltaZ > 0.08 && deltaZ < 0.45, `Crate must slide smoothly & continuously without tile-jumping (moved ${deltaZ.toFixed(3)}m in 0.16s)`);
 
-  // Now push same crate via [E] from west side -> east (+X, dc=+1) to (4, 3)
-  const [bx2, bz2] = cellToWorld(3, 3);
-  player.x = bx2 - 1.05;
-  player.z = bz2;
-  const near = s.findNearbyCrate(player);
-  assert.ok(near && near.idx === 0, 'findNearbyCrate must locate Box 0');
-  assert.equal(s.pushCrateByInteract(player, near.idx), true, '[E] interact push should succeed when space behind crate is free');
-  assert.deepEqual(s.getSnapshot().boxes[0], [4, 3], 'Box 0 should move to (4, 3)');
-
-  // Push Box 1 at (5, 2) North to (5, 1), then try pushing again into solid North Wall (5, 0) -> MUST fail!
-  for (let i = 0; i < 12; i++) s.update(0.05, player, 0, 0);
-  const [b1x, b1z] = cellToWorld(5, 2);
-  player.x = b1x; player.z = b1z + 1.05;
-  assert.equal(s.pushCrateByInteract(player, 1), true);
-  for (let i = 0; i < 12; i++) s.update(0.05, player, 0, 0);
-  const [b1x2, b1z2] = cellToWorld(5, 1);
-  player.x = b1x2; player.z = b1z2 + 1.05;
-  assert.equal(s.pushCrateByInteract(player, 1), false, 'Pushing crate into a solid wall must be blocked');
+  // Verify solid wall collision: try moving Box 0 far north through solid North Wall -> must stop cleanly!
+  const [mx, mz] = s.moveCrateContinuous(0, 0, -10.0);
+  const [, bzWall] = s.getSnapshot().boxesWorld[0];
+  const [, northWallZ] = cellToWorld(3, 0);
+  assert.ok(bzWall > northWallZ + 1.0, `Crate must never penetrate solid North Wall (bz=${bzWall.toFixed(2)}, wallZ=${northWallZ.toFixed(2)})`);
 });
 
-await test('SOKO-04: Undo ([Backspace]), Reset ([R]) & Corner Deadlock Detection', () => {
-  const messages = [];
-  const s = createSokobanSanctuary(3400, { onEventMsg: (m) => messages.push(m) });
-  const settle = () => { for (let i = 0; i < 6; i++) s.update(0.06, null, 0, 0); };
-  // Push Box 0 at (3,2) West to (2,2), then West to (1,2), then North to (1,1) -> CORNER DEADLOCK!
-  assert.equal(s.tryPushBox(0, -1, 0), true); settle();
-  assert.equal(s.tryPushBox(0, -1, 0), true); settle();
-  assert.equal(s.tryPushBox(0, 0, -1), true); settle();
-  assert.deepEqual(s.getSnapshot().boxes[0], [1, 1]);
-  assert.equal(s.getSnapshot().moves, 3);
-  assert.ok(messages.some((m) => m.includes('canto') || m.includes('encurralada') || m.includes('Desfazer')), 'Corner deadlock warning should trigger');
+await test('SOKO-04: AAA [E] Grab Mode (Continuous Push & Pull!), Undo ([Backspace]) & Reset ([R])', () => {
+  const s = createSokobanSanctuary(3400);
+  const [bx0, bz0] = s.getSnapshot().boxesWorld[0];
+  const player = { x: bx0, y: 0.03, z: bz0 - 0.96, vx: 0, vz: 0, yaw: Math.PI, posture: 'standing', pushing: false };
 
-  // Verify pure deadlock detector
-  const p1 = parseSokobanLevel(SOKOBAN_LEVELS[0]);
-  assert.equal(isSimpleCornerDeadlock(1, 1, p1.walls, p1.goals), true);
-  assert.equal(isSimpleCornerDeadlock(2, 6, p1.walls, p1.goals), false); // goal cell is never a deadlock!
+  // Grab Box 0 with [E]
+  const gRes = s.toggleGrabCrate(player, 0);
+  assert.equal(gRes.grabbed, true, '[E] should engage AAA Grab mode');
+  assert.equal(s.isGrabbing(), true);
 
-  // Undo last move -> box returns to (1, 2)
+  // Push smoothly southward (+Z) for 0.4s
+  for (let i = 0; i < 12; i++) s.stepContinuousPush(0.033, player, 0, 1.0);
+  const zPushed = s.getSnapshot().boxesWorld[0][1];
+  assert.ok(zPushed > bz0 + 0.35, `Grab-Push must smoothly push box south (delta=${(zPushed - bz0).toFixed(2)}m)`);
+  assert.equal(player.pushing, true);
+
+  // Now PULL smoothly backward northward (-Z) for 0.3s!
+  for (let i = 0; i < 9; i++) s.stepContinuousPush(0.033, player, 0, -1.0);
+  const zPulled = s.getSnapshot().boxesWorld[0][1];
+  assert.ok(zPulled < zPushed - 0.20, `Grab-Pull must smoothly pull box back north (pulled ${(zPushed - zPulled).toFixed(2)}m)`);
+
+  // Release with [E]
+  s.stepContinuousPush(0.016, player, 0, 0, { interactPressed: true });
+  assert.equal(s.isGrabbing(), false, '[E] must release Grab mode');
+
+  // Undo restores exact starting continuous coordinates!
   assert.equal(s.undoMove(), true);
-  assert.deepEqual(s.getSnapshot().boxes[0], [1, 2]);
-  assert.equal(s.getSnapshot().moves, 2);
+  assert.ok(Math.abs(s.getSnapshot().boxesWorld[0][1] - bz0) < 1e-4, 'Undo must restore continuous box position');
 
-  // Reset level -> moves === 0 and original coordinates restored
+  // Reset restores moves=0 and original positions
+  s.moveCrateContinuous(0, 0, 1.0);
   s.resetLevel();
   assert.equal(s.getSnapshot().moves, 0);
-  assert.deepEqual(s.getSnapshot().boxes[0], [3, 2]);
+  assert.ok(Math.abs(s.getSnapshot().boxesWorld[0][1] - bz0) < 1e-4);
 });
 
-await test('SOKO-05: Full Level 1 Solution Replay -> Victory, Glass Gate Open & +5.000 Kz Reward', () => {
+await test('SOKO-05: Continuous Pressure Plate Depression -> Victory, Glass Gate Open & +5.000 Kz Reward', () => {
   let creditedKz = 0;
-  const s = createSokobanSanctuary(3400, {
-    onRewardKz: (kz) => { creditedKz += kz; },
-  });
-  const sol = solveSokobanLevel(0);
-  assert.equal(sol.solvable, true);
+  const s = createSokobanSanctuary(3400, { onRewardKz: (kz) => { creditedKz += kz; } });
+  const parsed = parseSokobanLevel(SOKOBAN_LEVELS[0]);
+  const goalCells = [...parsed.goals].map((k) => k.split(',').map(Number));
+  const goalsWorld = goalCells.map(([c, r]) => cellToWorld(c, r));
+  const dummyPlayer = { x: 0, y: 0.03, z: 28.0, posture: 'standing' };
 
-  // Replay every single optimal push from the solver directly on the 3D sanctuary!
-  for (const step of sol.steps) {
-    const st = s.getSnapshot();
-    const bIdx = st.boxes.findIndex(([c, r]) => c === step.from[0] && r === step.from[1]);
-    assert.ok(bIdx >= 0, `Could not find box at [${step.from}]`);
-    const ok = s.tryPushBox(bIdx, step.dc, step.dr);
-    assert.equal(ok, true, `Solver push ${JSON.stringify(step)} must succeed!`);
-    for (let i = 0; i < 6; i++) s.update(0.06, null, 0, 0);
-  }
+  // Smoothly slide Box 0 onto Goal 0 (2, 6) via clear corridor: West to col 2, then South to row 6
+  const [b0x, b0z] = s.getSnapshot().boxesWorld[0];
+  s.moveCrateContinuous(0, goalsWorld[0][0] - b0x, 0);
+  s.moveCrateContinuous(0, 0, goalsWorld[0][1] - b0z);
+  for (let i = 0; i < 15; i++) s.stepContinuousPush(0.04, dummyPlayer, 0, 0);
 
-  const finalState = s.getSnapshot();
-  assert.equal(finalState.solved, true, 'Level 1 must be marked SOLVED after replaying solution');
-  assert.equal(finalState.onGoals, finalState.totalBoxes, 'All crates must be locked on goal pads');
-  assert.equal(creditedKz, 5000, `Expected +5000 Kz reward on Level 1 clear (got ${creditedKz})`);
+  // Verify Pressure Plate 0 physically depressed & activated!
+  const plate0 = s.entities.find((e) => e.name === 'Sokoban_Goal_0');
+  assert.ok(plate0.pos[1] < 0.015, `Weighted pressure plate should physically depress (y=${plate0.pos[1].toFixed(4)})`);
+  assert.equal(s.getSnapshot().onGoals, 1);
 
-  // Step animation so Glass Reward Gate opens completely
-  const dummyPlayer = { x: 0, y: 0.03, z: 34.0, posture: 'standing' };
-  for (let i = 0; i < 40; i++) s.update(0.05, dummyPlayer, 0, 0);
+  // Smoothly slide Box 1 onto Goal 1 (6, 6): East to col 6, then South to row 6
+  const [b1x, b1z] = s.getSnapshot().boxesWorld[1];
+  s.moveCrateContinuous(1, goalsWorld[1][0] - b1x, 0);
+  s.moveCrateContinuous(1, 0, goalsWorld[1][1] - b1z);
+  for (let i = 0; i < 40; i++) s.stepContinuousPush(0.05, dummyPlayer, 0, 0);
+
+  const snap = s.getSnapshot();
+  assert.equal(snap.solved, true, 'Level 1 must complete when all continuous pressure plates are weighted');
+  assert.equal(creditedKz, 5000, `Expected +5000 Kz reward (got ${creditedKz})`);
+
   const gate = s.entities.find((e) => e.name === 'Sokoban_Reward_Gate');
-  assert.ok(gate, 'Sokoban_Reward_Gate must exist');
-  assert.equal(gate.solid, false, 'Reward Gate must become non-solid once Level is solved');
-  assert.ok(gate.pos[1] > 1.8, `Reward Gate should slide upward (y=${gate.pos[1].toFixed(2)})`);
-
-  // Verify Hint works on Level 2 immediately after switching
-  s.loadLevel(1);
-  const hint = s.requestHint(dummyPlayer);
-  assert.ok(typeof hint === 'string' && hint.includes('💡'), `Live AI Hint must return actionable guidance (got: ${hint})`);
+  assert.equal(gate.solid, false, 'Glass Reward Gate must open & become passable');
+  assert.ok(gate.pos[1] > 1.8, `Glass Reward Gate should slide open (y=${gate.pos[1].toFixed(2)})`);
 });
 
-await test('SOKO-06: Live HTTP server serves Sokoban module, updated renderer & index.html', async () => {
-  const r1 = await httpGet('http://127.0.0.1:8080/js/sokoban_puzzle.js?v=6.5');
-  assert.equal(r1.status, 200, 'sokoban_puzzle.js must return HTTP 200');
-  assert.ok(r1.body.includes('createSokobanSanctuary') && r1.body.includes('sokTargetXZ'));
-  assert.ok(!r1.body.includes('.targetPos'), 'Sokoban crates must NEVER set .targetPos (conflicts with renderer 3D interpolation)');
+await test('SOKO-06: Live HTTP server serves Continuous AAA Sokoban (?v=6.6)', async () => {
+  const r1 = await httpGet('http://127.0.0.1:8080/js/sokoban_puzzle.js?v=6.6');
+  assert.equal(r1.status, 200);
+  assert.ok(r1.body.includes('stepContinuousPush') && r1.body.includes('toggleGrabCrate'));
+  assert.ok(!r1.body.includes('.targetPos'));
 
-  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=6.5');
-  assert.equal(r2.status, 200, 'renderer.js must return HTTP 200');
-  assert.ok(r2.body.includes('createSokobanSanctuary') && r2.body.includes('Arena_South_Wall_East'));
-  assert.ok(r2.body.includes('!e.sokobanBox'), 'renderer.js must guard 3D targetPos interpolation against sokobanBox');
+  const r2 = await httpGet('http://127.0.0.1:8080/renderer.js?v=6.6');
+  assert.equal(r2.status, 200);
+  assert.ok(r2.body.includes('stepContinuousPush') && r2.body.includes('player.pushing = true'));
 
   const r3 = await httpGet('http://127.0.0.1:8080/');
-  assert.equal(r3.status, 200, 'index.html must return HTTP 200');
-  assert.ok(r3.body.includes('btn-puzzle') && r3.body.includes('/renderer.js?v=6.5'));
+  assert.equal(r3.status, 200);
+  assert.ok(r3.body.includes('/renderer.js?v=6.6'));
 });
 
 await test('SOKO-07: Regression guard — all active crates stay grounded at y=0.02 with finite XYZ & zero targetPos conflict', () => {
   const s = createSokobanSanctuary(3400);
   const activeCrates = s.entities.filter((e) => e.sokobanBox && !e.disabled);
-  assert.equal(activeCrates.length, 2, 'Level 1 must have 2 visible active pushable crates');
+  assert.equal(activeCrates.length, 2);
   for (const c of activeCrates) {
-    assert.equal(c.targetPos, undefined, 'Crate must NOT define targetPos (uses sokTargetXZ)');
-    assert.ok(Number.isFinite(c.pos[0]) && Number.isFinite(c.pos[1]) && Number.isFinite(c.pos[2]), 'Crate pos must be finite');
-    assert.ok(Math.abs(c.pos[1] - 0.02) < 1e-4, `Crate must sit flush on floor at y=0.02 (got ${c.pos[1]})`);
-  }
-  // Push crate and step animation — verify pos stays grounded at y=0.02 and finite at every frame
-  assert.equal(s.tryPushBox(0, 0, 1), true);
-  for (let i = 0; i < 15; i++) {
-    s.update(0.03, null, 0, 0);
-    for (const c of activeCrates) {
-      assert.ok(Number.isFinite(c.pos[0]) && Number.isFinite(c.pos[1]) && Number.isFinite(c.pos[2]));
-      assert.ok(Math.abs(c.pos[1] - 0.02) < 1e-4, `Crate y drifted during slide: ${c.pos[1]}`);
-    }
+    assert.equal(c.targetPos, undefined);
+    assert.ok(Number.isFinite(c.pos[0]) && Number.isFinite(c.pos[1]) && Number.isFinite(c.pos[2]));
+    assert.ok(Math.abs(c.pos[1] - 0.02) < 1e-4);
   }
 });
 

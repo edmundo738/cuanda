@@ -363,10 +363,10 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
   }
   const cratePool = [];
   for (let i = 0; i < 6; i++) {
-    cratePool.push(mkBox(dynamicEntities, `Sokoban_Crate_${i}`, 'sokoban_crate', 'pbr_doorwood', [0, -10, 0], [1.34, 1.18, 1.34], [0.96, 0.78, 0.54], {
+    cratePool.push(mkBox(dynamicEntities, `Sokoban_Crate_${i}`, 'sokoban_crate', 'pbr_doorwood', [0, -10, 0], [1.18, 1.12, 1.18], [0.96, 0.78, 0.54], {
       kind: 13, disabled: true, solid: true, interactable: true, interact_type: 'sokoban_crate',
-      interact_label: '[Andar contra ou E] Empurrar Caixa Sokoban',
-      extra: { sokobanBox: true, boxIndex: i, gridCol: 0, gridRow: 0, onGoal: false, animT: 1, sokStartXZ: [0, 0], sokTargetXZ: [0, 0] },
+      interact_label: '[Andar contra p/ Empurrar · E: Agarrar (Empurrar/Puxar)]',
+      extra: { sokobanBox: true, boxIndex: i, gridCol: 0, gridRow: 0, onGoal: false },
     }));
   }
 
@@ -392,46 +392,199 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     } catch (_) {}
   }
 
-  // Runtime Puzzle State
+  // Subtle AAA wooden/stone scrape audio pulse while sliding a heavy crate
+  let scrapeCooldown = 0;
+  function playSlidePulse(speed) {
+    if (scrapeCooldown > 0 || speed < 0.28) return;
+    scrapeCooldown = 0.18;
+    playTone(92 + Math.min(45, speed * 22), 0.11, 'sine', Math.min(0.045, speed * 0.028));
+  }
+
+  // Runtime Continuous AAA Puzzle State (ZERO discrete tile-snapping!)
   const state = {
     levelIndex: 0,
     parsed: null,
-    boxes: [],          // [{ col, row, ent }]
-    history: [],        // Undo stack of box coordinate snapshots
+    boxes: [],          // [{ x, z, vx, vz, col, row, onGoal, ent }]
+    goalsWorld: [],     // [{ x, z, col, row, pressed, ent }]
+    history: [],        // Continuous Undo stack of [[x, z], ...]
     moves: 0,
     solved: false,
     gateLift: 0,
     claimedRewards: new Set(),
-    pushHoldTimer: 0,
-    pushHoldKey: '',
-    deadlockWarned: false,
+    grabbedIdx: -1,     // Index of crate currently gripped with [E] (Push & Pull!)
+    grabNormal: [0, 1], // Unit normal from player -> crate face when gripped
+    activePushIdx: -1,
+    pushSessionIdle: 99,
     lastHint: '',
     onRewardKz: null,
     onEventMsg: null,
     onStateChange: null,
   };
 
-  function syncGoalHighlights() {
+  function getCrateHalf(ent) {
+    return (ent.size[0] || 1.18) * 0.5;
+  }
+
+  // Continuous AABB overlap test against ALL solid sanctuary walls + other crates + reward gate!
+  function crateCollidesAt(boxIdx, cx, cz) {
+    const ent = state.boxes[boxIdx].ent;
+    const h = getCrateHalf(ent) - 0.015;
+    const minX = cx - h, maxX = cx + h;
+    const minZ = cz - h, maxZ = cz + h;
+
+    // 1. Sanctuary outer playable bounds safety clamp
+    const halfBoard = (SOKOBAN_ORIGIN.cols * SOKOBAN_ORIGIN.cell) * 0.5;
+    if (minX < SOKOBAN_ORIGIN.centerX - halfBoard || maxX > SOKOBAN_ORIGIN.centerX + halfBoard) return true;
+    if (minZ < SOKOBAN_ORIGIN.centerZ - halfBoard - 1.2 || maxZ > SOKOBAN_ORIGIN.centerZ + halfBoard + 5.2) return true;
+
+    // 2. Active level walls
+    for (const w of wallPool) {
+      if (w.disabled || !w.solid) continue;
+      const wx = w.size[0] * 0.5, wz = w.size[2] * 0.5;
+      if (maxX > w.pos[0] - wx && minX < w.pos[0] + wx &&
+          maxZ > w.pos[2] - wz && minZ < w.pos[2] + wz) {
+        return true;
+      }
+    }
+
+    // 3. Glass Reward Gate (when locked) & Treasure Chamber walls
+    if (rewardGate.solid) {
+      const gx = rewardGate.size[0] * 0.5, gz = rewardGate.size[2] * 0.5;
+      if (maxX > rewardGate.pos[0] - gx && minX < rewardGate.pos[0] + gx &&
+          maxZ > rewardGate.pos[2] - gz && minZ < rewardGate.pos[2] + gz) {
+        return true;
+      }
+    }
+
+    // 4. Other active crates (solid crate-vs-crate collision!)
+    for (let j = 0; j < state.boxes.length; j++) {
+      if (j === boxIdx) continue;
+      const ob = state.boxes[j];
+      const oh = getCrateHalf(ob.ent) - 0.01;
+      if (maxX > ob.x - oh && minX < ob.x + oh &&
+          maxZ > ob.z - oh && minZ < ob.z + oh) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // Test if player circle (r = 0.34m) collides with sanctuary walls or other crates (used during [E] Pull)
+  function playerCollidesSanctuaryAt(px, pz, ignoreBoxIdx = -1) {
+    const r = 0.34;
+    for (const w of wallPool) {
+      if (w.disabled || !w.solid) continue;
+      const wx = w.size[0] * 0.5, wz = w.size[2] * 0.5;
+      if (px + r > w.pos[0] - wx && px - r < w.pos[0] + wx &&
+          pz + r > w.pos[2] - wz && pz - r < w.pos[2] + wz) return true;
+    }
+    if (rewardGate.solid) {
+      const gx = rewardGate.size[0] * 0.5, gz = rewardGate.size[2] * 0.5;
+      if (px + r > rewardGate.pos[0] - gx && px - r < rewardGate.pos[0] + gx &&
+          pz + r > rewardGate.pos[2] - gz && pz - r < rewardGate.pos[2] + gz) return true;
+    }
+    for (let j = 0; j < state.boxes.length; j++) {
+      if (j === ignoreBoxIdx) continue;
+      const ob = state.boxes[j];
+      const oh = getCrateHalf(ob.ent);
+      if (px + r > ob.x - oh && px - r < ob.x + oh &&
+          pz + r > ob.z - oh && pz - r < ob.z + oh) return true;
+    }
+    return false;
+  }
+
+  // Smoothly move crate continuously along (dx, dz) with separate X/Z wall sliding!
+  function moveCrateContinuous(boxIdx, dx, dz) {
+    const b = state.boxes[boxIdx];
+    let movedX = 0, movedZ = 0;
+    const subSteps = Math.max(1, Math.ceil(Math.hypot(dx, dz) / 0.05));
+    const sx = dx / subSteps, sz = dz / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      if (Math.abs(sx) > 1e-6 && !crateCollidesAt(boxIdx, b.x + sx, b.z)) {
+        b.x += sx;
+        movedX += sx;
+      }
+      if (Math.abs(sz) > 1e-6 && !crateCollidesAt(boxIdx, b.x, b.z + sz)) {
+        b.z += sz;
+        movedZ += sz;
+      }
+    }
+    b.ent.pos[0] = b.x;
+    b.ent.pos[1] = 0.02;
+    b.ent.pos[2] = b.z;
+    const [gc, gr] = worldToCell(b.x, b.z);
+    b.col = gc;
+    b.row = gr;
+    b.ent.gridCol = gc;
+    b.ent.gridRow = gr;
+    return [movedX, movedZ];
+  }
+
+  function recordUndoCheckpoint() {
+    const snap = state.boxes.map((b) => [b.x, b.z]);
+    const top = state.history[state.history.length - 1];
+    if (top) {
+      let same = true;
+      for (let i = 0; i < snap.length; i++) {
+        if (Math.hypot(snap[i][0] - top[i][0], snap[i][1] - top[i][1]) > 0.12) { same = false; break; }
+      }
+      if (same) return;
+    }
+    state.history.push(snap);
+    if (state.history.length > 60) state.history.shift();
+    state.moves++;
+  }
+
+  function syncPressurePlates(dt = 0.016) {
+    const PLATE_RADIUS = 0.56;
     let onCount = 0;
-    for (let i = 0; i < state.boxes.length; i++) {
-      const b = state.boxes[i];
-      const onGoal = state.parsed.goals.has(`${b.col},${b.row}`);
+    let newlyActivated = false;
+
+    for (const b of state.boxes) {
+      let onGoal = false;
+      for (const g of state.goalsWorld) {
+        if (Math.abs(b.x - g.x) <= PLATE_RADIUS && Math.abs(b.z - g.z) <= PLATE_RADIUS) {
+          onGoal = true;
+          break;
+        }
+      }
+      if (onGoal && !b.onGoal) newlyActivated = true;
+      b.onGoal = onGoal;
       b.ent.onGoal = onGoal;
       b.ent.color = onGoal ? [0.28, 0.92, 0.56] : [0.96, 0.78, 0.54];
-      b.ent.emissive = onGoal ? 0.58 : 0.0;
-      if (onGoal) onCount++;
+      b.ent.emissive = onGoal ? 0.62 : 0.0;
     }
-    const goalArr = [...state.parsed.goals];
-    for (let i = 0; i < goalArr.length; i++) {
-      const covered = state.boxes.some((b) => `${b.col},${b.row}` === goalArr[i]);
-      goalPool[i].color = covered ? [0.26, 0.98, 0.58] : [0.28, 0.78, 1.0];
-      goalPool[i].emissive = covered ? 0.92 : 0.62;
+
+    for (const g of state.goalsWorld) {
+      let covered = false;
+      for (const b of state.boxes) {
+        if (Math.abs(b.x - g.x) <= PLATE_RADIUS && Math.abs(b.z - g.z) <= PLATE_RADIUS) {
+          covered = true;
+          break;
+        }
+      }
+      g.pressed = covered;
+      if (covered) onCount++;
+      // Physically depress pressure plate when weighted down by a crate!
+      const targetY = covered ? 0.008 : 0.032;
+      g.ent.pos[1] += (targetY - g.ent.pos[1]) * Math.min(1, dt * 14.0);
+      g.ent.color = covered ? [0.24, 0.98, 0.56] : [0.28, 0.78, 1.0];
+      g.ent.emissive = covered ? 0.95 : 0.62;
     }
+
+    if (newlyActivated && onCount < state.goalsWorld.length) {
+      playTone(587.33, 0.16, 'triangle', 0.11);
+      if (state.onEventMsg) {
+        state.onEventMsg(`✅ Placa de pressão ativada! (${onCount}/${state.goalsWorld.length})`);
+      }
+    }
+
     const wasSolved = state.solved;
-    state.solved = (onCount === state.boxes.length && state.boxes.length > 0);
+    state.solved = (onCount === state.goalsWorld.length && state.goalsWorld.length > 0);
     rewardGate.solid = !state.solved;
 
     if (state.solved && !wasSolved) {
+      state.grabbedIdx = -1;
       playTone(523.25, 0.14, 'triangle', 0.12);
       setTimeout(() => playTone(659.25, 0.16, 'triangle', 0.12), 110);
       setTimeout(() => playTone(783.99, 0.28, 'triangle', 0.14), 220);
@@ -443,10 +596,12 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
         bonusTxt = ` (+${lvl.rewardKz.toLocaleString('pt-PT')} Kz!)`;
       }
       if (state.onEventMsg) {
-        state.onEventMsg(`🏆 ${lvl.name} COMPLETO em ${state.moves} empurrões! Portão do Tesouro aberto${bonusTxt}`);
+        state.onEventMsg(`🏆 ${lvl.name} COMPLETO! Todas as placas de pressão ativadas — Portão do Tesouro aberto${bonusTxt}`);
       }
+      if (state.onStateChange) state.onStateChange(getSnapshot());
+    } else if (newlyActivated && state.onStateChange) {
+      state.onStateChange(getSnapshot());
     }
-    if (state.onStateChange) state.onStateChange(getSnapshot());
   }
 
   function loadLevel(idx, teleportPlayer = null) {
@@ -458,7 +613,9 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     state.history = [];
     state.moves = 0;
     state.solved = false;
-    state.deadlockWarned = false;
+    state.grabbedIdx = -1;
+    state.activePushIdx = -1;
+    state.pushSessionIdle = 99;
     state.lastHint = '';
 
     // 1. Place Walls
@@ -478,21 +635,23 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
       wallPool[wi].pos[1] = -10;
     }
 
-    // 2. Place Goal Pads
+    // 2. Place Continuous Pressure Plates
+    state.goalsWorld = [];
     let gi = 0;
     for (const gk of parsed.goals) {
       const [c, r] = gk.split(',').map(Number);
       const [wx, wz] = cellToWorld(c, r);
       const g = goalPool[gi++];
       g.disabled = false;
-      g.pos[0] = wx; g.pos[1] = 0.025; g.pos[2] = wz;
+      g.pos[0] = wx; g.pos[1] = 0.032; g.pos[2] = wz;
+      state.goalsWorld.push({ x: wx, z: wz, col: c, row: r, pressed: false, ent: g });
     }
     for (; gi < goalPool.length; gi++) {
       goalPool[gi].disabled = true;
       goalPool[gi].pos[1] = -10;
     }
 
-    // 3. Place Pushable Crates
+    // 3. Place Continuous Pushable Crates
     state.boxes = [];
     for (let bi = 0; bi < cratePool.length; bi++) {
       const ent = cratePool[bi];
@@ -503,10 +662,8 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
         ent.solid = true;
         ent.pos[0] = wx; ent.pos[1] = 0.02; ent.pos[2] = wz;
         ent.gridCol = c; ent.gridRow = r;
-        ent.animT = 1.0;
-        ent.sokStartXZ = [wx, wz];
-        ent.sokTargetXZ = [wx, wz];
-        state.boxes.push({ col: c, row: r, ent });
+        ent.onGoal = false;
+        state.boxes.push({ x: wx, z: wz, vx: 0, vz: 0, col: c, row: r, onGoal: false, ent });
       } else {
         ent.disabled = true;
         ent.pos[1] = -10;
@@ -521,77 +678,31 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
       teleportPlayer.vx = teleportPlayer.vy = teleportPlayer.vz = 0;
       teleportPlayer.yaw = Math.PI;
       teleportPlayer.camYaw = Math.PI;
+      teleportPlayer.pushing = false;
     }
-    syncGoalHighlights();
-    if (state.onEventMsg) state.onEventMsg(`🧩 ${def.name} carregado — ${def.subtitle}!`);
-  }
-
-  function isCellBlocked(c, r, ignoreBoxIdx = -1) {
-    const p = state.parsed;
-    if (c < 0 || c >= p.cols || r < 0 || r >= p.rows) return true;
-    if (p.walls.has(`${c},${r}`)) return true;
-    for (let i = 0; i < state.boxes.length; i++) {
-      if (i === ignoreBoxIdx) continue;
-      if (state.boxes[i].col === c && state.boxes[i].row === r) return true;
-    }
-    return false;
-  }
-
-  function tryPushBox(boxIdx, dc, dr) {
-    const b = state.boxes[boxIdx];
-    if (!b || b.ent.animT < 0.85) return false;
-    const destC = b.col + dc;
-    const destR = b.row + dr;
-    if (isCellBlocked(destC, destR, boxIdx)) return false;
-
-    // Push snapshot onto Undo stack before mutating!
-    state.history.push(state.boxes.map((x) => [x.col, x.row]));
-    if (state.history.length > 80) state.history.shift();
-
-    b.ent.sokStartXZ = [b.ent.pos[0], b.ent.pos[2]];
-    const [tx, tz] = cellToWorld(destC, destR);
-    b.ent.sokTargetXZ = [tx, tz];
-    b.ent.animT = 0.0;
-    b.col = destC;
-    b.row = destR;
-    b.ent.gridCol = destC;
-    b.ent.gridRow = destR;
-    state.moves++;
-    state.lastHint = '';
-
-    const hitGoal = state.parsed.goals.has(`${destC},${destR}`);
-    playTone(hitGoal ? 587.33 : 210.0, hitGoal ? 0.16 : 0.10, hitGoal ? 'triangle' : 'sine', 0.10);
-
-    syncGoalHighlights();
-
-    if (!state.solved && isSimpleCornerDeadlock(destC, destR, state.parsed.walls, state.parsed.goals)) {
-      state.deadlockWarned = true;
-      if (state.onEventMsg) {
-        state.onEventMsg('⚠️ Caixa encostada num canto sem saída! Usa [Backspace] para Desfazer ou [R] para Reiniciar.');
-      }
-    }
-    return true;
+    syncPressurePlates(1.0);
+    if (state.onStateChange) state.onStateChange(getSnapshot());
+    if (state.onEventMsg) state.onEventMsg(`🧩 ${def.name} carregado — empurra suavemente as caixas para as placas de pressão!`);
   }
 
   function undoMove() {
     if (state.history.length === 0) return false;
+    state.grabbedIdx = -1;
     const prev = state.history.pop();
     for (let i = 0; i < state.boxes.length; i++) {
-      const [c, r] = prev[i];
-      const [wx, wz] = cellToWorld(c, r);
+      const [wx, wz] = prev[i];
       const b = state.boxes[i];
-      b.col = c; b.row = r;
-      b.ent.gridCol = c; b.ent.gridRow = r;
-      b.ent.pos[0] = wx; b.ent.pos[2] = wz;
-      b.ent.sokStartXZ = [wx, wz];
-      b.ent.sokTargetXZ = [wx, wz];
-      b.ent.animT = 1.0;
+      b.x = wx; b.z = wz; b.vx = 0; b.vz = 0;
+      b.ent.pos[0] = wx; b.ent.pos[1] = 0.02; b.ent.pos[2] = wz;
+      const [gc, gr] = worldToCell(wx, wz);
+      b.col = gc; b.row = gr;
+      b.ent.gridCol = gc; b.ent.gridRow = gr;
     }
     state.moves = Math.max(0, state.moves - 1);
-    state.deadlockWarned = false;
     playTone(320, 0.08, 'sine', 0.08);
-    syncGoalHighlights();
-    if (state.onEventMsg) state.onEventMsg('↩ Jogada desfeita!');
+    syncPressurePlates(1.0);
+    if (state.onStateChange) state.onStateChange(getSnapshot());
+    if (state.onEventMsg) state.onEventMsg('↩ Último movimento desfeito!');
     return true;
   }
 
@@ -605,12 +716,13 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     const pCell = (pc >= 0 && pc < SOKOBAN_ORIGIN.cols && pr >= 0 && pr < SOKOBAN_ORIGIN.rows && !state.parsed.walls.has(`${pc},${pr}`))
       ? [pc, pr]
       : state.parsed.startCell;
-    const res = solveSokobanState(state.parsed, pCell, state.boxes.map((b) => [b.col, b.row]));
+    const boxCells = state.boxes.map((b) => [b.col, b.row]);
+    const res = solveSokobanState(state.parsed, pCell, boxCells);
     if (res.solvable && res.firstPush) {
       const fp = res.firstPush;
-      state.lastHint = `💡 Empurra a caixa em (${fp.from[0]},${fp.from[1]}) para ${fp.dir} (faltam ${res.pushes} empurrões)!`;
+      state.lastHint = `💡 Empurra a caixa em (${fp.from[0]},${fp.from[1]}) para ${fp.dir} (~${res.pushes} passos até resolver)!`;
     } else {
-      state.lastHint = '⚠️ Posição atual sem solução — clica em ↩ Desfazer ou ↺ Reiniciar!';
+      state.lastHint = '💡 Dica: podes agarrar com [E] para PUXAR a caixa para fora do canto, ou usar ↩ Desfazer!';
     }
     if (state.onEventMsg) state.onEventMsg(state.lastHint);
     if (state.onStateChange) state.onStateChange(getSnapshot());
@@ -621,114 +733,254 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     return player.z >= 20.5 && player.z <= 47.5 && Math.abs(player.x) <= 13.5;
   }
 
-  function cardinalPushFromPlayer(player, ent) {
-    const dx = ent.pos[0] - player.x;
-    const dz = ent.pos[2] - player.z;
+  function faceNormalFromPlayerToBox(player, b) {
+    const dx = b.x - player.x;
+    const dz = b.z - player.z;
     if (Math.abs(dx) >= Math.abs(dz)) return [dx >= 0 ? 1 : -1, 0];
     return [0, dz >= 0 ? 1 : -1];
   }
 
-  /**
-   * Called every physics tick:
-   *  - Smoothly eases sliding crates & opens the glass reward gate when solved
-   *  - Rotates the golden trophy crystal gently
-   *  - Detects natural Walk-Push when Ana walks directly into any Sokoban crate!
-   */
-  function update(dt, player, moveWishX = 0, moveWishZ = 0) {
-    // 1. Animate sliding crates smoothly
-    for (const b of state.boxes) {
-      const e = b.ent;
-      if (e.animT < 1.0) {
-        e.animT = Math.min(1.0, e.animT + dt * 5.2);
-        const s = 1 - Math.pow(1 - e.animT, 3); // Cubic ease-out
-        e.pos[0] = e.sokStartXZ[0] + (e.sokTargetXZ[0] - e.sokStartXZ[0]) * s;
-        e.pos[1] = 0.02;
-        e.pos[2] = e.sokStartXZ[1] + (e.sokTargetXZ[1] - e.sokStartXZ[1]) * s;
-      }
-    }
-
-    // 2. Animate translucent blue reward gate rising smoothly when solved + floating crystal!
-    const targetLift = state.solved ? 2.45 : 0.0;
-    state.gateLift += (targetLift - state.gateLift) * Math.min(1, dt * 4.5);
-    rewardGate.pos[1] = state.gateLift;
-    trophyCrystal.rotation_y = (trophyCrystal.rotation_y || 0) + dt * 1.4;
-    trophyCrystal.pos[1] = 1.08 + Math.sin(performance.now ? performance.now() * 0.003 : 0) * 0.08;
-
-    // 3. Natural Walk-Push detection when Ana walks firmly against a crate!
-    if (!player || !isPlayerInsideZone(player) || player.posture !== 'standing') {
-      state.pushHoldTimer = 0;
-      state.pushHoldKey = '';
-      return;
-    }
-    const wishMag = Math.hypot(moveWishX, moveWishZ);
-    if (wishMag < 0.25) {
-      state.pushHoldTimer = 0;
-      state.pushHoldKey = '';
-      return;
-    }
-    const wx = moveWishX / wishMag;
-    const wz = moveWishZ / wishMag;
-
-    let candidate = null;
-    for (let i = 0; i < state.boxes.length; i++) {
-      const e = state.boxes[i].ent;
-      if (e.animT < 0.92) continue;
-      const dx = e.pos[0] - player.x;
-      const dz = e.pos[2] - player.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > 1.42) continue;
-      const [dc, dr] = cardinalPushFromPlayer(player, e);
-      // Player must be pushing roughly aligned with the box normal AND centered along that face
-      const align = wx * dc + wz * dr;
-      const lateral = dc !== 0 ? Math.abs(dz) : Math.abs(dx);
-      if (align > 0.55 && lateral < 0.74) {
-        candidate = { idx: i, dc, dr, key: `${i}:${dc},${dr}` };
-        break;
-      }
-    }
-
-    if (candidate) {
-      if (state.pushHoldKey === candidate.key) {
-        state.pushHoldTimer += dt;
-        if (state.pushHoldTimer >= 0.08) {
-          if (tryPushBox(candidate.idx, candidate.dc, candidate.dr)) {
-            state.pushHoldTimer = -0.10; // Gentle cooldown before consecutive push
-          } else {
-            state.pushHoldTimer = 0;
-          }
-        }
-      } else {
-        state.pushHoldKey = candidate.key;
-        state.pushHoldTimer = 0;
-      }
-    } else {
-      state.pushHoldTimer = 0;
-      state.pushHoldKey = '';
-    }
-  }
-
   function findNearbyCrate(player) {
-    let best = null, bestD = 1.65;
+    let best = null, bestD = 1.55;
     for (let i = 0; i < state.boxes.length; i++) {
       const e = state.boxes[i].ent;
       const dx = Math.max(0, Math.abs(player.x - e.pos[0]) - e.size[0] * 0.5);
       const dz = Math.max(0, Math.abs(player.z - e.pos[2]) - e.size[2] * 0.5);
       const d = Math.hypot(dx, dz);
-      if (d < bestD) { bestD = d; best = { idx: i, ent: e }; }
+      if (d < bestD) { bestD = d; best = { idx: i, ent: e, dist: d }; }
     }
     return best;
   }
 
-  function pushCrateByInteract(player, boxIdx) {
-    const b = state.boxes[boxIdx];
-    if (!b) return false;
-    const [dc, dr] = cardinalPushFromPlayer(player, b.ent);
-    return tryPushBox(boxIdx, dc, dr);
+  /**
+   * Toggle AAA Grab-Lock on a crate ([E]): lets Ana smoothly PUSH forward AND PULL backward
+   * with her hands braced on the crate using her real `clips.push` animation!
+   */
+  function toggleGrabCrate(player, boxIdx = -1) {
+    if (state.grabbedIdx >= 0) {
+      state.grabbedIdx = -1;
+      if (player) player.pushing = false;
+      if (state.onEventMsg) state.onEventMsg('Soltou a caixa.');
+      return { grabbed: false, released: true };
+    }
+    const idx = boxIdx >= 0 ? boxIdx : (findNearbyCrate(player)?.idx ?? -1);
+    if (idx < 0 || !state.boxes[idx]) return { grabbed: false, released: false };
+    const b = state.boxes[idx];
+    const [nx, nz] = faceNormalFromPlayerToBox(player, b);
+    state.grabbedIdx = idx;
+    state.grabNormal = [nx, nz];
+    recordUndoCheckpoint();
+    if (state.onStateChange) state.onStateChange(getSnapshot());
+    if (state.onEventMsg) state.onEventMsg('👐 Caixa agarrada! Usa WASD para Empurrar ou Puxar suavemente · [E/Espaço] Soltar');
+    return { grabbed: true, idx, normal: [nx, nz] };
+  }
+
+  /**
+   * Continuous AAA Push/Pull Physics Tick (called EVERY frame inside renderer.js stepPhysics!).
+   * Zero discrete tiles! Drives `player.pushing = true` so Ana plays her real `clips.push` animation
+   * smoothly synchronized with continuous crate velocity & ground friction!
+   */
+  function stepContinuousPush(dt, player, moveWishX = 0, moveWishZ = 0, opts = {}) {
+    const safeDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
+    scrapeCooldown = Math.max(0, scrapeCooldown - safeDt);
+    state.pushSessionIdle += safeDt;
+
+    // 1. Animate translucent blue reward gate rising smoothly when solved + floating crystal!
+    const targetLift = state.solved ? 2.45 : 0.0;
+    state.gateLift += (targetLift - state.gateLift) * Math.min(1, safeDt * 4.5);
+    rewardGate.pos[1] = state.gateLift;
+    trophyCrystal.rotation_y = (trophyCrystal.rotation_y || 0) + safeDt * 1.4;
+    trophyCrystal.pos[1] = 1.08 + Math.sin(performance.now ? performance.now() * 0.003 : 0) * 0.08;
+
+    const PUSH_SPEED = 1.52;  // Heavy tactile AAA pushing pace (m/s)
+    const PULL_SPEED = 1.25;  // Slightly heavier when pulling backward (m/s)
+    const FRICTION = 11.5;    // Smooth heavy stone-on-marble deceleration when released
+
+    let isPushingNow = false;
+    let grabbedActive = false;
+    let activeBoxIdx = -1;
+    let prompt = '';
+
+    const canControl = Boolean(player && isPlayerInsideZone(player) && player.posture === 'standing' && !player.heldProp && !player.heldEntity);
+    const wishMag = Math.hypot(moveWishX, moveWishZ);
+    const wx = wishMag > 1e-4 ? moveWishX / wishMag : 0;
+    const wz = wishMag > 1e-4 ? moveWishZ / wishMag : 0;
+
+    // === MODE A: AAA GRAB-LOCKED PUSH & PULL ([E]) ===
+    if (canControl && state.grabbedIdx >= 0 && state.boxes[state.grabbedIdx]) {
+      if (opts.jumpPressed || opts.interactPressed) {
+        toggleGrabCrate(player);
+      } else {
+        grabbedActive = true;
+        isPushingNow = true;
+        activeBoxIdx = state.grabbedIdx;
+        const b = state.boxes[state.grabbedIdx];
+        const [nx, nz] = state.grabNormal;
+        const half = getCrateHalf(b.ent);
+        const handDist = half + 0.39; // Exact hands-on-crate spacing for Ana's `push` clip!
+
+        // Project WASD input along the gripped face axis (push > 0, pull < 0)
+        const along = moveWishX * nx + moveWishZ * nz;
+        let moveAmt = 0;
+        if (Math.abs(along) > 0.12) {
+          const spd = along > 0 ? PUSH_SPEED : PULL_SPEED;
+          const desired = Math.max(-1, Math.min(1, along)) * spd * safeDt;
+          if (desired > 0) {
+            // Pushing forward: check crate collision first, then follow seamlessly with Ana!
+            const [mx, mz] = moveCrateContinuous(state.grabbedIdx, nx * desired, nz * desired);
+            moveAmt = mx * nx + mz * nz;
+          } else {
+            // Pulling backward: verify Ana has free space behind her, then move both coupled!
+            const candPx = b.x - nx * (handDist - desired);
+            const candPz = b.z - nz * (handDist - desired);
+            if (!playerCollidesSanctuaryAt(candPx, candPz, state.grabbedIdx)) {
+              const [mx, mz] = moveCrateContinuous(state.grabbedIdx, nx * desired, nz * desired);
+              moveAmt = mx * nx + mz * nz;
+            }
+          }
+          b.vx = (nx * moveAmt) / safeDt;
+          b.vz = (nz * moveAmt) / safeDt;
+          playSlidePulse(Math.abs(moveAmt) / safeDt);
+        } else {
+          b.vx = 0; b.vz = 0;
+        }
+
+        // Smoothly couple Ana's feet/hands right against the gripped crate face + face the crate!
+        const targetPx = b.x - nx * handDist;
+        const targetPz = b.z - nz * handDist;
+        const follow = Math.min(1, safeDt * 18.0);
+        player.x += (targetPx - player.x) * follow;
+        player.z += (targetPz - player.z) * follow;
+        player.vx = (nx * moveAmt) / safeDt;
+        player.vz = (nz * moveAmt) / safeDt;
+        player.horizSpeed = Math.abs(moveAmt) / safeDt;
+        player.pushing = true;
+
+        const targetYaw = Math.atan2(nx, -nz);
+        const dyaw = Math.atan2(Math.sin(targetYaw - player.yaw), Math.cos(targetYaw - player.yaw));
+        player.yaw = Math.atan2(Math.sin(player.yaw + dyaw * Math.min(1, safeDt * 16.0)), Math.cos(player.yaw + dyaw * Math.min(1, safeDt * 16.0)));
+        prompt = `${b.ent.name} [WASD: Empurrar / Puxar Suave · E / Espaço: Soltar]`;
+      }
+    }
+
+    // === MODE B: DIRECT CONTINUOUS AAA WALK-PUSH (Just walk into any crate!) ===
+    if (!grabbedActive && canControl && wishMag > 0.12) {
+      let bestIdx = -1, bestScore = -1, bestNorm = [0, 1];
+      for (let i = 0; i < state.boxes.length; i++) {
+        const b = state.boxes[i];
+        const half = getCrateHalf(b.ent);
+        const dx = b.x - player.x;
+        const dz = b.z - player.z;
+        // Surface distance from player center to crate AABB
+        const surfX = Math.max(0, Math.abs(dx) - half);
+        const surfZ = Math.max(0, Math.abs(dz) - half);
+        const surfDist = Math.hypot(surfX, surfZ);
+        if (surfDist > 0.46) continue;
+
+        const [nx, nz] = faceNormalFromPlayerToBox(player, b);
+        const align = wx * nx + wz * nz;
+        const lateral = nx !== 0 ? Math.abs(dz) : Math.abs(dx);
+        if (align > 0.38 && lateral <= half + 0.16) {
+          const score = align - surfDist;
+          if (score > bestScore) {
+            bestScore = score;
+            bestIdx = i;
+            bestNorm = [nx, nz];
+          }
+        }
+      }
+
+      if (bestIdx >= 0) {
+        const b = state.boxes[bestIdx];
+        const [nx, nz] = bestNorm;
+        isPushingNow = true;
+        activeBoxIdx = bestIdx;
+
+        // Record continuous Undo checkpoint once per push session
+        if (state.activePushIdx !== bestIdx || state.pushSessionIdle > 0.40) {
+          recordUndoCheckpoint();
+          if (state.onStateChange) state.onStateChange(getSnapshot());
+        }
+        state.activePushIdx = bestIdx;
+        state.pushSessionIdle = 0;
+
+        // Smooth continuous force along player's actual wish vector (biased cleanly along crate face!)
+        const pushMag = Math.min(1, wishMag);
+        const targetVx = (nx * 0.82 + wx * 0.18) * PUSH_SPEED * pushMag;
+        const targetVz = (nz * 0.82 + wz * 0.18) * PUSH_SPEED * pushMag;
+        const accel = 1 - Math.exp(-14.0 * safeDt);
+        b.vx += (targetVx - b.vx) * accel;
+        b.vz += (targetVz - b.vz) * accel;
+
+        const [mx, mz] = moveCrateContinuous(bestIdx, b.vx * safeDt, b.vz * safeDt);
+        const actualSpd = Math.hypot(mx, mz) / safeDt;
+        b.vx = mx / safeDt;
+        b.vz = mz / safeDt;
+        playSlidePulse(actualSpd);
+
+        // Drive Ana's real `clips.push` animation & turn smoothly toward the crate face!
+        player.pushing = true;
+        const targetYaw = Math.atan2(nx, -nz);
+        const dyaw = Math.atan2(Math.sin(targetYaw - player.yaw), Math.cos(targetYaw - player.yaw));
+        player.yaw = Math.atan2(Math.sin(player.yaw + dyaw * Math.min(1, safeDt * 14.0)), Math.cos(player.yaw + dyaw * Math.min(1, safeDt * 14.0)));
+
+        // Smoothly pace Ana right behind the sliding crate so her hands stay locked on the wood (ZERO jitter!)
+        const half = getCrateHalf(b.ent);
+        const idealDist = half + 0.37;
+        const curFaceDist = (b.x - player.x) * nx + (b.z - player.z) * nz;
+        const followX = mx + (curFaceDist > idealDist ? nx * Math.min(curFaceDist - idealDist, 0.06) : 0);
+        const followZ = mz + (curFaceDist > idealDist ? nz * Math.min(curFaceDist - idealDist, 0.06) : 0);
+        if (!playerCollidesSanctuaryAt(player.x + followX, player.z + followZ, bestIdx)) {
+          player.x += followX;
+          player.z += followZ;
+        }
+        player.vx = b.vx;
+        player.vz = b.vz;
+        player.horizSpeed = Math.max(actualSpd, 0.15);
+        prompt = `${b.ent.name} [A Empurrar Suave · E: Agarrar p/ Puxar · Backspace: Desfazer]`;
+      }
+    }
+
+    // 2. Smooth heavy inertia + gentle magnetic centering onto pressure plates for all non-pushed crates!
+    for (let i = 0; i < state.boxes.length; i++) {
+      if (i === activeBoxIdx) continue;
+      const b = state.boxes[i];
+      const spd = Math.hypot(b.vx, b.vz);
+      if (spd > 0.01) {
+        const drop = Math.exp(-FRICTION * safeDt);
+        b.vx *= drop;
+        b.vz *= drop;
+        const [mx, mz] = moveCrateContinuous(i, b.vx * safeDt, b.vz * safeDt);
+        if (Math.hypot(mx, mz) < 1e-5) { b.vx = 0; b.vz = 0; }
+      } else {
+        b.vx = 0; b.vz = 0;
+        // Subtle magnetic settle onto pressure plate center once released nearly over it!
+        for (const g of state.goalsWorld) {
+          const d = Math.hypot(g.x - b.x, g.z - b.z);
+          if (d > 0.004 && d < 0.38) {
+            const pull = Math.min(d, safeDt * 1.15);
+            moveCrateContinuous(i, ((g.x - b.x) / d) * pull, ((g.z - b.z) / d) * pull);
+            break;
+          }
+        }
+      }
+    }
+
+    // 3. Update physical Pressure Plates, victory state & Glass Reward Gate
+    syncPressurePlates(safeDt);
+
+    return {
+      active: grabbedActive || isPushingNow,
+      grabbed: grabbedActive,
+      pushing: isPushingNow,
+      boxIdx: activeBoxIdx,
+      prompt,
+    };
   }
 
   function getSnapshot() {
     const def = SOKOBAN_LEVELS[state.levelIndex];
-    const onGoals = state.boxes.filter((b) => b.ent.onGoal).length;
+    const onGoals = state.goalsWorld.filter((g) => g.pressed).length;
     return {
       levelIndex: state.levelIndex,
       levelCount: SOKOBAN_LEVELS.length,
@@ -739,6 +991,8 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
       onGoals,
       totalBoxes: state.boxes.length,
       boxes: state.boxes.map((b) => [b.col, b.row]),
+      boxesWorld: state.boxes.map((b) => [b.x, b.z]),
+      grabbed: state.grabbedIdx >= 0,
       moves: state.moves,
       canUndo: state.history.length > 0,
       solved: state.solved,
@@ -755,13 +1009,15 @@ export function createSokobanSanctuary(startId = 3400, callbacks = null) {
     loadLevel,
     resetLevel: (player) => loadLevel(state.levelIndex, player),
     nextLevel: (player) => loadLevel(state.levelIndex + 1, player),
-    tryPushBox,
+    moveCrateContinuous,
+    toggleGrabCrate,
     undoMove,
     requestHint,
-    update,
+    stepContinuousPush,
+    update: stepContinuousPush,
     isPlayerInsideZone,
     findNearbyCrate,
-    pushCrateByInteract,
+    isGrabbing: () => state.grabbedIdx >= 0,
     getSnapshot,
     setCallbacks: ({ onRewardKz, onEventMsg, onStatusMessage, onStateChange } = {}) => {
       if (onRewardKz) state.onRewardKz = onRewardKz;
@@ -795,7 +1051,7 @@ export function initSokobanHudUI({ sokoban = null, getSanctuary = null, getPlaye
       <span id="sok-title" style="color:#7ae9b1;font-weight:700;font-size:12px;">🧩 Nível 1</span>
       <span id="sok-badge" style="background:#1c4736;color:#9ff7c8;padding:1px 6px;border-radius:4px;font-size:10px;">0/2</span>
     </div>
-    <div id="sok-sub" style="color:#a9cad8;font-size:10px;margin-bottom:6px;">Empurra as caixas caminhando contra elas ou com [E]</div>
+    <div id="sok-sub" style="color:#a9cad8;font-size:10px;margin-bottom:6px;">Anda contra a caixa para empurrar suavemente · [E] Agarrar (Empurrar/Puxar)</div>
     <div id="sok-stats" style="color:#e5edf2;margin-bottom:7px;">Jogadas: <b>0</b> · Recompensa: <b>5 000 Kz</b></div>
     <div id="sok-hint" style="display:none;background:rgba(243,179,92,0.14);border:1px solid rgba(243,179,92,0.45);border-radius:5px;padding:5px 6px;color:#ffe6bc;font-size:10px;margin-bottom:7px;"></div>
     <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;margin-bottom:5px;">

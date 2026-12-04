@@ -291,7 +291,9 @@ export function stepRetargetedAnimation(animState, pack, ctx, dt) {
       animState.activeClipName = 'crouch_walk';
     }
   } else if (ctx.pushing && clips.push) {
-    animState.locoPhase = (animState.locoPhase + safeDt / clips.push.duration) % 1;
+    // Pace push clip naturally with actual horizontal push speed (stays braced with hands on crate when stationary!)
+    const pushRate = speed > 0.08 ? clamp(speed / 1.35, 0.42, 1.35) : 0.08;
+    animState.locoPhase = (animState.locoPhase + (safeDt * pushRate) / clips.push.duration) % 1;
     sample = sampleRetargetedClip(clips.push, animState.locoPhase);
     animState.activeClipName = 'push';
   } else if (ctx.dancing && clips.dance && speed < 0.15) {

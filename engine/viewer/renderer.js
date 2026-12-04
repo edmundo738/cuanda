@@ -22,7 +22,7 @@ import {
   stepRetargetedAnimation,
   computeGroundedRigSkinMatrices,
   evaluateSimpleRigFromPack,
-} from '/js/animation_runtime.js?v=5.2';
+} from '/js/animation_runtime.js?v=6.6';
 import {
   FACILITY_ZONES,
   buildFacilityExpansion,
@@ -71,7 +71,7 @@ import { loadStaticGlb } from '/js/static_glb_loader.js?v=5.7';
 import { buildWfcModernHouseAndTerrain } from '/js/wfc_house_builder.js?v=6.3';
 import { loadSavedShaderConfig, initShaderStudioUI } from '/js/shader_studio_ui.js?v=6.2';
 import { initSicsInspectorUI } from '/js/sics_inspector_ui.js?v=6.3';
-import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.5';
+import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?v=6.6';
 
 (() => {
   'use strict';
@@ -886,6 +886,24 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
       return;
     }
 
+    // Continuous AAA Crate Push / Pull System (ZERO discrete tile jumping! Uses Ana's real `clips.push` animation!)
+    if (sokobanSanctuary) {
+      const sokRes = sokobanSanctuary.stepContinuousPush(dt, player, wx, wz, { interactPressed, jumpPressed });
+      if (sokobanHud) {
+        sokobanHud.setVisible(sokobanSanctuary.isPlayerInsideZone(player));
+      }
+      if (sokRes && sokRes.active) {
+        if (!sokRes.grabbed && interactPressed && sokRes.boxIdx >= 0) {
+          sokobanSanctuary.toggleGrabCrate(player, sokRes.boxIdx);
+        }
+        player.pushing = true;
+        player.grounded = true;
+        player.vy = 0;
+        player.focusLabel = sokRes.prompt || '';
+        return;
+      }
+    }
+
     if (player.grounded) player.coyote = PHYS.COYOTE;
     else player.coyote = Math.max(0, player.coyote - dt);
     if (jumpPressed) player.jbuf = PHYS.JBUF;
@@ -1138,17 +1156,14 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
         const d = Math.hypot(dx, dz);
         if (d < nearFurnD) { nearFurnD = d; nearFacFurn = e; }
       }
-      // 4b. Check nearby Pushable Sokoban Crate (kind = 13)
+      // 4b. Check nearby Pushable Sokoban Crate (kind = 13 — walk into it to push smoothly, or [E] to grab & push/pull!)
       const nearSokobanCrate = sokobanSanctuary ? sokobanSanctuary.findNearbyCrate(player) : null;
 
       if (nearSokobanCrate) {
         player.focusId = nearSokobanCrate.ent.id;
-        player.focusLabel = `${nearSokobanCrate.ent.name} [Andar contra ela ou E: Empurrar · Backspace: Desfazer]`;
+        player.focusLabel = `${nearSokobanCrate.ent.name} [Andar p/ Empurrar Suave · E: Agarrar (Empurrar/Puxar)]`;
         if (interactPressed) {
-          const pushed = sokobanSanctuary.pushCrateByInteract(player, nearSokobanCrate.idx);
-          if (pushed) {
-            triggerPlayerAction(player, 'interact', anaAnimPack, { duration: 0.28, eventText: player.lastEvent });
-          }
+          sokobanSanctuary.toggleGrabCrate(player, nearSokobanCrate.idx);
           return;
         }
       } else if (nearProp) {
@@ -1357,14 +1372,6 @@ import { createSokobanSanctuary, initSokobanHudUI } from '/js/sokoban_puzzle.js?
     // Show contextual Parkour wall/vault prompt when no interactable item is focused
     if (!player.focusLabel && pkRes && pkRes.prompt) {
       player.focusLabel = pkRes.prompt;
-    }
-
-    // 3D Sokoban Puzzle Sanctuary tick (Walk-Push physics, smooth crate slides, glass reward gate & contextual HUD!)
-    if (sokobanSanctuary) {
-      sokobanSanctuary.update(dt, player, wx, wz);
-      if (sokobanHud) {
-        sokobanHud.setVisible(sokobanSanctuary.isPlayerInsideZone(player));
-      }
     }
 
     // Spatial volume attenuation for radio (follows Radio_01 even when carried in Ana's hand!)
