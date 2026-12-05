@@ -82,9 +82,11 @@ import {
   createNoirAmbientAudio,
   initNoirDreamUI,
   NOIR_OBJECTIVES,
-} from '/js/noir_dream_level.js?v=8.0';
-import { enforceGlobalSceneCoherence } from '/js/cuanda_coherence_engine.js?v=8.0';
-import { initLiveTestAuditorUI } from '/js/live_test_auditor_ui.js?v=8.0';
+} from '/js/noir_dream_level.js?v=9.0';
+import { enforceGlobalSceneCoherence } from '/js/cuanda_coherence_engine.js?v=9.0';
+import { initLiveTestAuditorUI } from '/js/live_test_auditor_ui.js?v=9.0';
+import { createPostFxPipeline } from '/js/postfx_pipeline.js?v=9.0';
+import { initCuandaEditor } from '/js/cuanda_editor.js?v=9.0';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -308,6 +310,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   const apa           = new AdaptivePerformanceGovernor('BALANCED', true);
   let instBoxRenderer = null;
   let perfProfiler    = null;
+  const postFx        = createPostFxPipeline(gl);
+  let cuandaEditor    = null;
+  let lastEditorCamEye = [0, 3, 6];
+  let lastEditorCamDir = [0, 0, -1];
   let frameCounter    = 0;
   let lastShadowX     = 1e9, lastShadowZ = 1e9, lastShadowSunY = -99;
   let frameDrawMain = 0, frameDrawShadow = 0, frameSkinnedDraws = 0, frameCulled = 0, frameDrawn = 0;
@@ -1790,16 +1796,31 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     }
   }
 
-  function renderNoirGlbProps() {
-    if (!noirDreamActive || !noirDream || !noirDream.glbProps || noirDream.glbProps.length === 0) return;
+  const editorGlbProps = []; // Models spawned/imported via Cúanda Editor in ANY map!
+  const editorGlbLoading = new Set();
+  function loadEditorGlbAsset(key, url) {
+    if (!key || !url || noirGlbModels.has(key) || editorGlbLoading.has(key)) return;
+    editorGlbLoading.add(key);
+    loadStaticGlb(gl, url)
+      .then((mdl) => { if (mdl) noirGlbModels.set(key, mdl); })
+      .catch((err) => console.warn('[Editor GLB]', key, err.message))
+      .finally(() => editorGlbLoading.delete(key));
+  }
+
+  function renderGlbPropList(list, forceDynamicMat = false) {
+    if (!list || list.length === 0) return;
     const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
-    const maxDist = Math.min(apa.profile.maxDrawDist, activePass === 'shadow' ? 42 : 78);
+    const maxDist = Math.min(apa.profile.maxDrawDist, activePass === 'shadow' ? 42 : 95);
     const maxDistSq = maxDist * maxDist;
     const cx = curEyePos[0], cy = curEyePos[1], cz = curEyePos[2];
 
-    for (let i = 0; i < noirDream.glbProps.length; i++) {
-      const item = noirDream.glbProps[i];
-      const mdl = noirGlbModels.get(item.modelKey);
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      let mdl = noirGlbModels.get(item.modelKey);
+      if (!mdl && item.modelUrl) {
+        loadEditorGlbAsset(item.modelKey, item.modelUrl);
+        continue;
+      }
       if (!mdl || !mdl.primitives) continue;
 
       const sc = item.scale || 1.0;
@@ -1816,7 +1837,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       }
       frameDrawn++;
 
-      let m = item._cachedMat;
+      let m = (!forceDynamicMat && !item.editorCreated) ? item._cachedMat : null;
       if (!m) {
         m = mat4.translate(px, py, pz);
         if (item.rotY) m = mat4.mul(m, mat4.rotateY(item.rotY));
@@ -1857,6 +1878,15 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         frameDrawMain++;
         if (pr.doubleSided) gl.enable(gl.CULL_FACE);
       }
+    }
+  }
+
+  function renderNoirGlbProps() {
+    if (noirDreamActive && noirDream && noirDream.glbProps && noirDream.glbProps.length > 0) {
+      renderGlbPropList(noirDream.glbProps, Boolean(typeof cuandaEditor !== 'undefined' && cuandaEditor && cuandaEditor.isEditMode()));
+    }
+    if (editorGlbProps.length > 0) {
+      renderGlbPropList(editorGlbProps, true);
     }
   }
 
@@ -2950,10 +2980,18 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   }
 
   canvas.addEventListener('click', () => {
+    if (cuandaEditor && cuandaEditor.isEditMode()) return;
     if (!pointerLocked && (!devMenu || !devMenu.isOpen())) enterGame();
   });
   canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   canvas.addEventListener('mousedown', (e) => {
+    if (cuandaEditor && cuandaEditor.isEditMode()) {
+      // In Edit Mode: Right/Middle mouse orbits/looks camera, Left mouse selects & drags gizmo!
+      if (e.button === 2 || e.button === 1) {
+        draggingLook = true; lastMouseX = e.clientX; lastMouseY = e.clientY;
+      }
+      return;
+    }
     if (pointerLocked) {
       if (e.button === 0) performPlayerPunch();
       else if (e.button === 2) {
@@ -2971,6 +3009,14 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   canvas.addEventListener('wheel', (e) => {
     if (player.camMode === 'third_person') {
       player.camDist = Math.max(1.6, Math.min(8.5, player.camDist + e.deltaY * 0.0025));
+    } else if (player.camMode === 'free_cam' && player.freeCamPos) {
+      const step = -e.deltaY * 0.012;
+      const fx = Math.sin(player.camYaw) * Math.cos(player.camPitch);
+      const fy = Math.sin(player.camPitch);
+      const fz = -Math.cos(player.camYaw) * Math.cos(player.camPitch);
+      player.freeCamPos[0] += fx * step;
+      player.freeCamPos[1] += fy * step;
+      player.freeCamPos[2] += fz * step;
     }
   }, { passive: true });
   document.addEventListener('pointerlockchange', () => {
@@ -3092,6 +3138,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       pendingReportOpen = true; // Opens immediately after current WebGL2 render pass so screenshot is crisp!
       return;
     }
+    if (code === 'F1') { e.preventDefault(); if (cuandaEditor) cuandaEditor.toggle(); return; }
     if (code === 'F2') { e.preventDefault(); if (devMenu) devMenu.toggle(); return; }
     if (code === 'F3') { e.preventDefault(); if (shaderStudio) shaderStudio.toggle(); return; }
     if (code === 'F4') { e.preventDefault(); if (sicsInspector) sicsInspector.toggle(); return; }
@@ -3360,6 +3407,107 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   });
   const btnLiveTests = document.getElementById('btn-live-tests');
   if (btnLiveTests) btnLiveTests.addEventListener('click', () => liveTestAuditor.toggle());
+
+  // Cúanda Editor v1.0 — Visual 3D World Editor + Post FX Studio + CICS Procedural Creator ([F1])
+  let prevCamModeBeforeEdit = 'third_person';
+  cuandaEditor = initCuandaEditor({
+    getCanvas: () => canvas,
+    getSceneData: () => sceneData,
+    getEditorGlbProps: () => editorGlbProps,
+    getPlayer: () => player,
+    getCameraVP: () => curVP,
+    getCameraEyeDir: () => ({ eye: lastEditorCamEye, dir: lastEditorCamDir }),
+    getPostFx: () => postFx,
+    getVfxEngine: () => vfxEngine,
+    isNoirActive: () => noirDreamActive,
+    rebuildScene: () => {
+      if (sceneData && Array.isArray(sceneData.entities)) {
+        enforceGlobalSceneCoherence(sceneData, {
+          worldName: noirDreamActive ? 'NoirDream_Edited' : 'MainWorld_Edited',
+        });
+      }
+      rebuildSpatialAndBatches();
+    },
+    loadGlbAsset: (key, url) => loadEditorGlbAsset(key, url),
+    focusCameraOn: (pos, radius = 2.0) => {
+      const dist = Math.max(3.5, Math.min(26, radius * 2.4));
+      player.camMode = 'free_cam';
+      player.freeCamPos = [pos[0] + dist * 0.65, pos[1] + dist * 0.55, pos[2] + dist * 0.72];
+      const dx = pos[0] - player.freeCamPos[0];
+      const dy = pos[1] - player.freeCamPos[1];
+      const dz = pos[2] - player.freeCamPos[2];
+      player.camYaw = Math.atan2(dx, -dz);
+      player.camPitch = Math.atan2(dy, Math.hypot(dx, dz));
+      player.pitch = player.camPitch;
+    },
+    setEditMode: (editing) => {
+      if (editing) {
+        if (document.pointerLockElement === canvas && document.exitPointerLock) {
+          document.exitPointerLock();
+        }
+        prevCamModeBeforeEdit = player.camMode === 'free_cam' ? 'third_person' : player.camMode;
+        player.camMode = 'free_cam';
+        if (!player.freeCamPos) {
+          player.freeCamPos = [player.x, player.y + 3.2, player.z + 5.5];
+        } else {
+          player.freeCamPos[0] = lastEditorCamEye[0];
+          player.freeCamPos[1] = Math.max(1.2, lastEditorCamEye[1] + 0.6);
+          player.freeCamPos[2] = lastEditorCamEye[2];
+        }
+        const b = document.getElementById('btn-cam');
+        if (b) b.textContent = 'Câmara: Editor';
+      } else {
+        player.camMode = prevCamModeBeforeEdit || 'third_person';
+        const b = document.getElementById('btn-cam');
+        if (b) b.textContent = player.camMode === 'first_person' ? 'Câmara: 1P' : 'Câmara: 3P';
+      }
+    },
+    loadCustomSceneData: (loaded) => {
+      if (!loaded || !Array.isArray(loaded.entities)) return;
+      if (noirDreamActive && loaded.mapType !== 'noir_dream') {
+        exitNoirDreamLevel();
+      }
+      sceneData = {
+        ...loaded,
+        entities: loaded.entities.map((e) => ({
+          ...e,
+          pos: Array.isArray(e.pos) ? [...e.pos] : [0, 0, 0],
+          size: Array.isArray(e.size) ? [...e.size] : [1, 1, 1],
+          color: Array.isArray(e.color) ? [...e.color] : [0.7, 0.7, 0.7],
+        })),
+      };
+      enforceGlobalSceneCoherence(sceneData, { worldName: loaded.name || 'LoadedEditorScene' });
+      editorGlbProps.length = 0;
+      if (Array.isArray(loaded.editorGlbProps)) {
+        for (const gp of loaded.editorGlbProps) {
+          editorGlbProps.push({ ...gp, pos: [...gp.pos], editorCreated: true });
+          if (gp.modelKey && gp.modelUrl) loadEditorGlbAsset(gp.modelKey, gp.modelUrl);
+        }
+      }
+      if (loaded.postFx && postFx) {
+        postFx.setConfig(loaded.postFx);
+      }
+      if (loaded.playerSpawn && Array.isArray(loaded.playerSpawn)) {
+        player.x = loaded.playerSpawn[0];
+        player.y = loaded.playerSpawn[1];
+        player.z = loaded.playerSpawn[2];
+        player.vx = player.vy = player.vz = 0;
+      }
+      rebuildSpatialAndBatches();
+    },
+  });
+  window.__CUANDA_EDITOR__ = cuandaEditor;
+  window.__CUANDA_POSTFX__ = postFx;
+  const btnEditor = document.getElementById('btn-editor');
+  if (btnEditor) btnEditor.addEventListener('click', () => cuandaEditor.toggle());
+  const btnEditorSplash = document.getElementById('btn-editor-splash');
+  if (btnEditorSplash) {
+    btnEditorSplash.addEventListener('click', () => {
+      const ov = document.getElementById('click-overlay');
+      if (ov) ov.style.display = 'none';
+      cuandaEditor.open();
+    });
+  }
   const btnPuzzle = document.getElementById('btn-puzzle');
   if (btnPuzzle) btnPuzzle.addEventListener('click', () => {
     if (noirDreamActive) exitNoirDreamLevel();
@@ -3912,6 +4060,12 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     curVP = mat4.mul(proj, view);
     const invVP = mat4.invert(curVP);
     camFrustum.setFromViewProjection(curVP);
+    lastEditorCamEye = [cam.eye[0], cam.eye[1], cam.eye[2]];
+    const cdx = cam.target[0] - cam.eye[0];
+    const cdy = cam.target[1] - cam.eye[1];
+    const cdz = cam.target[2] - cam.eye[2];
+    const cdl = Math.hypot(cdx, cdy, cdz) || 1;
+    lastEditorCamDir = [cdx / cdl, cdy / cdl, cdz / cdl];
 
     // Basic Day/Night Cycle sky & sun offset from WorldClock
     const dayNight = worldClock.getDayNightState();
@@ -3973,9 +4127,8 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
           ? instBoxRenderer.nonInstanced
           : sceneData.entities;
         for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
-        if (noirDreamActive) {
-          renderNoirGlbProps();
-        } else {
+        renderNoirGlbProps();
+        if (!noirDreamActive) {
           renderStaticGlbProps();
           renderDynamicProps();
           for (const n of npcs) {
@@ -4008,9 +4161,13 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       shadowSkipped = true;
     }
 
-    // Pass 2: Anime-Realistic Stylized Sky Dome + Forward PBR-Cel Render
+    // Pass 2: Anime-Realistic Stylized Sky Dome + Forward PBR-Cel Render (optionally into Post FX FBO)
     curAnimeAtmo = computeAnimeAtmosphere(dayNight, now * 0.001);
-    gl.viewport(0, 0, canvas.width, canvas.height);
+    const postFxBound = postFx.beginScenePass(canvas.width, canvas.height);
+    if (!postFxBound) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
     gl.clearColor(curAnimeAtmo.skyHorizon[0], curAnimeAtmo.skyHorizon[1], curAnimeAtmo.skyHorizon[2], 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
@@ -4079,9 +4236,8 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         : sceneData.entities;
       for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
       for (let i = 0; i < focusedFallback.length; i++) renderEntity(focusedFallback[i]);
-      if (noirDreamActive) {
-        renderNoirGlbProps();
-      } else {
+      renderNoirGlbProps();
+      if (!noirDreamActive) {
         renderStaticGlbProps();
         renderDynamicProps();
         for (const n of npcs) {
@@ -4119,6 +4275,15 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       vfxStudio.updateStats();
 
       renderDiagnostics3D();
+    }
+
+    // Pass 3: Real-Time WebGL2 Post FX Arsenal (Bloom, Glare, DoF, Color Grading, Vignette, Grain, Sharpen, CA)
+    if (postFxBound) {
+      postFx.endAndComposite(canvas.width, canvas.height, now * 0.001);
+    }
+    // Pass 4: Cúanda Editor 3D Viewport Selection Box & X/Y/Z Gizmo Overlay
+    if (cuandaEditor) {
+      cuandaEditor.renderGizmoOverlay();
     }
 
     lastCpuMs = performance.now() - tCpuStart;

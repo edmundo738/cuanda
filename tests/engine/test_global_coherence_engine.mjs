@@ -86,19 +86,19 @@ await test('GLOBAL-02: Noir Dream Level #1 passes 8/8 Global Probes + 11/11 SICS
 await test('GLOBAL-03: Global Coherence Engine is wired natively into renderer.js for BOTH Main Map & Noir Dream + served HTTP 200', async () => {
   const rendJs = fs.readFileSync('engine/viewer/renderer.js', 'utf8');
   const idxHtml = fs.readFileSync('engine/viewer/index.html', 'utf8');
-  assert.ok(idxHtml.includes('/renderer.js?v=8.0'), 'index.html loads /renderer.js?v=8.0');
+  assert.ok(idxHtml.includes('/renderer.js?v=9.0'), 'index.html loads /renderer.js?v=9.0');
   assert.ok(idxHtml.includes('id="btn-live-tests"'), 'index.html exposes #btn-live-tests [F8] button');
-  assert.ok(rendJs.includes("from '/js/cuanda_coherence_engine.js?v=8.0'"), 'renderer.js imports cuanda_coherence_engine.js');
-  assert.ok(rendJs.includes("from '/js/live_test_auditor_ui.js?v=8.0'"), 'renderer.js imports live_test_auditor_ui.js');
+  assert.ok(rendJs.includes("from '/js/cuanda_coherence_engine.js?v=9.0'"), 'renderer.js imports cuanda_coherence_engine.js');
+  assert.ok(rendJs.includes("from '/js/live_test_auditor_ui.js?v=9.0'"), 'renderer.js imports live_test_auditor_ui.js');
   assert.ok(rendJs.includes('enforceGlobalSceneCoherence(sceneData'), 'renderer.js enforces Global Coherence on Main Map');
   assert.ok(rendJs.includes('window.__CUANDA_COHERENCE__'), 'renderer.js exposes live global coherence report');
 
-  const r = await httpGet('http://127.0.0.1:8080/js/cuanda_coherence_engine.js?v=8.0');
-  assert.equal(r.status, 200, 'Live server serves /js/cuanda_coherence_engine.js?v=8.0');
+  const r = await httpGet('http://127.0.0.1:8080/js/cuanda_coherence_engine.js?v=9.0');
+  assert.equal(r.status, 200, 'Live server serves /js/cuanda_coherence_engine.js?v=9.0');
   assert.ok(r.body.includes('enforceGlobalSceneCoherence'), 'Served module exports enforceGlobalSceneCoherence');
 
-  const rUi = await httpGet('http://127.0.0.1:8080/js/live_test_auditor_ui.js?v=8.0');
-  assert.equal(rUi.status, 200, 'Live server serves /js/live_test_auditor_ui.js?v=8.0');
+  const rUi = await httpGet('http://127.0.0.1:8080/js/live_test_auditor_ui.js?v=9.0');
+  assert.equal(rUi.status, 200, 'Live server serves /js/live_test_auditor_ui.js?v=9.0');
   assert.ok(rUi.body.includes('Relatar Erro / Problema'), 'Live test auditor exposes per-test Report Error button');
 });
 

@@ -179,6 +179,7 @@
     <span><kbd>B</kbd> Bloquear</span>
     <span><kbd>G</kbd> Acenar</span>
     <span><kbd>V</kbd> Câmara (3P/1P/Free)</span>
+    <button class="btn" id="btn-editor" style="background:linear-gradient(135deg,#0f3d5e,#1a5a8a);border-color:#38bdf8;color:#f0f9ff;font-weight:800;box-shadow:0 0 10px rgba(56,189,248,0.3);">🛠️ Editor [F1]</button>
     <button class="btn" id="btn-dev" style="background:#1c4260;border-color:#5ec4ff;color:#dff3ff;font-weight:700;">🛠 Dev Menu [F2]</button>
     <button class="btn" id="btn-shader" style="background:#3b1d5a;border-color:#c084fc;color:#f3e8ff;font-weight:700;">🎨 Shader [F3]</button>
     <button class="btn" id="btn-sics" style="background:#154231;border-color:#5ed698;color:#d6ffea;font-weight:700;">🏗️ SICS [F4]</button>
@@ -205,12 +206,13 @@
       </p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
         <div class="pill">CLICAR PARA JOGAR COMO ANA</div>
+        <button id="btn-editor-splash" onclick="event.stopPropagation();" style="background:linear-gradient(135deg,#0f3d5e,#1a5a8a);color:#f0f9ff;border:1px solid #38bdf8;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🛠️ CÚANDA EDITOR 3D</button>
         <button id="btn-noir-splash" onclick="event.stopPropagation();" style="background:#1c1410;color:#ffdfc2;border:1px solid #f09242;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🌙 SONHO #01 · BECO NOIR</button>
         <a href="/studio.html" onclick="event.stopPropagation();" style="display:inline-block;background:#0ea5e9;color:#08131d;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🎨 3D STUDIO</a>
       </div>
     </div>
   </div>
 
-  <script type="module" src="/renderer.js?v=8.0"></script>
+  <script type="module" src="/renderer.js?v=9.0"></script>
 </body>
 </html>

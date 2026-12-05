@@ -851,7 +851,7 @@ void EngineServer::handle_client(int client_fd) {
     line_ss >> method >> raw_path;
 
     const bool is_studio_upload = (raw_path.rfind("/api/studio/", 0) == 0);
-    const bool is_cors_upload = (raw_path.rfind("/api/cors/", 0) == 0);
+    const bool is_cors_upload = (raw_path.rfind("/api/cors/", 0) == 0) || (raw_path.rfind("/api/editor/", 0) == 0);
     const size_t max_body_limit = is_studio_upload ? (24u * 1024u * 1024u)
                                 : is_cors_upload   ? (4u * 1024u * 1024u)
                                                    : kMaxPayloadBytes;
@@ -1400,6 +1400,102 @@ void EngineServer::handle_client(int client_fd) {
             }
         }
         oss << "]}";
+        send_text(client_fd, 200, "OK", "application/json", oss.str(), config_.cors_origin);
+        return;
+    }
+
+    // Cúanda Editor v1.0 API: Asset Discovery & Scene Save/Load (/api/editor/*)
+    if (method == "GET" && path == "/api/editor/assets") {
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"models\":[";
+        bool first = true;
+        const std::pair<std::string, std::string> dirs[] = {
+            {"assets/house_pack/models", "/assets/house_pack/models/"},
+            {"assets/props/nsambo", "/assets/props/nsambo/"},
+            {"assets/studio_models", "/assets/studio_models/"},
+        };
+        std::error_code ec;
+        for (const auto& d : dirs) {
+            if (!std::filesystem::exists(d.first, ec)) continue;
+            for (const auto& entry : std::filesystem::directory_iterator(d.first, ec)) {
+                if (!entry.is_regular_file(ec)) continue;
+                std::string fn = entry.path().filename().string();
+                if (fn.size() < 5 || fn.substr(fn.size() - 4) != ".glb") continue;
+                if (fn == "ana_rigged.glb") continue; // Skip character skeletal rig
+                std::string key = fn.substr(0, fn.size() - 4);
+                std::string cat = (key.rfind("noir_", 0) == 0) ? "noir_urban"
+                                : (d.first.find("nsambo") != std::string::npos ? "angola_props" : "house_furniture");
+                if (!first) oss << ",";
+                oss << "{\"key\":\"" << json_escape(key) << "\",\"url\":\"" << json_escape(d.second + fn)
+                    << "\",\"category\":\"" << cat << "\",\"bytes\":" << entry.file_size(ec) << "}";
+                first = false;
+            }
+        }
+        oss << "]}";
+        send_text(client_fd, 200, "OK", "application/json", oss.str(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "GET" && path == "/api/editor/scenes") {
+        std::error_code ec;
+        std::filesystem::create_directories("world/editor_scenes", ec);
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"scenes\":[";
+        bool first = true;
+        for (const auto& entry : std::filesystem::directory_iterator("world/editor_scenes", ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            std::string fn = entry.path().filename().string();
+            if (fn.size() < 6 || fn.substr(fn.size() - 5) != ".json") continue;
+            if (!first) oss << ",";
+            oss << "{\"name\":\"" << json_escape(fn) << "\",\"bytes\":" << entry.file_size(ec) << "}";
+            first = false;
+        }
+        oss << "]}";
+        send_text(client_fd, 200, "OK", "application/json", oss.str(), config_.cors_origin);
+        return;
+    }
+
+    if (method == "POST" && path == "/api/editor/scene/save") {
+        std::string raw_name = extract_json_string(body, "name");
+        if (raw_name.empty()) raw_name = "untitled_scene";
+        std::string safe;
+        for (char c : raw_name) {
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
+                safe.push_back(c);
+            else if (c == ' ')
+                safe.push_back('_');
+        }
+        if (safe.empty()) safe = "untitled_scene";
+        std::error_code ec;
+        std::filesystem::create_directories("world/editor_scenes", ec);
+        std::string out_path = "world/editor_scenes/" + safe + ".cuanda.json";
+        std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+        if (ofs.is_open()) {
+            ofs << body;
+            ofs.close();
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"file\":\"" + json_escape(safe + ".cuanda.json") + "\",\"path\":\"" + json_escape(out_path) + "\"}",
+                      config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "application/json",
+                      "{\"ok\":false,\"error\":\"Failed to save editor scene\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path.rfind("/api/editor/scene/", 0) == 0) {
+        std::string fn = path.substr(std::strlen("/api/editor/scene/"));
+        if (fn.empty() || fn.find("..") != std::string::npos || fn.find('/') != std::string::npos || fn.find('\\') != std::string::npos) {
+            send_text(client_fd, 400, "Bad Request", "application/json", "{\"ok\":false,\"error\":\"Invalid scene name\"}", config_.cors_origin);
+            return;
+        }
+        std::ifstream ifs("world/editor_scenes/" + fn, std::ios::binary);
+        if (!ifs.is_open()) {
+            send_text(client_fd, 404, "Not Found", "application/json", "{\"ok\":false,\"error\":\"Scene not found\"}", config_.cors_origin);
+            return;
+        }
+        std::ostringstream oss;
+        oss << ifs.rdbuf();
         send_text(client_fd, 200, "OK", "application/json", oss.str(), config_.cors_origin);
         return;
     }
