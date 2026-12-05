@@ -88,6 +88,8 @@ import { initLiveTestAuditorUI } from '/js/live_test_auditor_ui.js?v=9.0';
 import { createPostFxPipeline } from '/js/postfx_pipeline.js?v=9.0';
 import { initCuandaEditor } from '/js/cuanda_editor.js?v=9.0';
 import { createTerrainSplatRenderer } from '/js/terrain_splat_renderer.js?v=9.0';
+import { createGamepadController } from '/js/gamepad_controller.js?v=9.0';
+import { initGamepadUI } from '/js/gamepad_ui.js?v=9.0';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -3156,7 +3158,13 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     if (code === 'F4') { e.preventDefault(); if (sicsInspector) sicsInspector.toggle(); return; }
     if (code === 'F5') { e.preventDefault(); if (perfProfiler) perfProfiler.toggle(); return; }
     if (code === 'F6') { e.preventDefault(); if (vfxStudio) vfxStudio.toggle(); return; }
+    if (code === 'F7') { e.preventDefault(); if (gamepadUI) gamepadUI.toggle(); return; }
     if (code === 'F8') { e.preventDefault(); if (liveTestAuditor) liveTestAuditor.toggle(); return; }
+    if (code === 'Escape' && gamepadCtrl && gamepadCtrl.isListeningRemap()) {
+      gamepadCtrl.cancelRemap();
+      return;
+    }
+    if (gamepadCtrl) gamepadCtrl.notifyKeyboardMouseActivity();
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
     if (code === 'KeyV' && !keys.has('KeyV')) {
@@ -3419,6 +3427,30 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   });
   const btnLiveTests = document.getElementById('btn-live-tests');
   if (btnLiveTests) btnLiveTests.addEventListener('click', () => liveTestAuditor.toggle());
+
+  // Universal Multi-Controller, Gamepad & Joystick Manager ([F7] — Xbox, PlayStation, Switch, HOTAS/Joystick, Touch)
+  const btnGamepad = document.getElementById('btn-gamepad');
+  const gamepadCtrl = createGamepadController();
+  const updateGamepadButtonLabel = () => {
+    if (!btnGamepad) return;
+    const pads = gamepadCtrl.getConnectedPads();
+    const prof = gamepadCtrl.getActiveProfile();
+    if (pads.length > 0) {
+      btnGamepad.textContent = `🎮 ${prof.shortLabel}${pads.length > 1 ? ` ×${pads.length}` : ''} [F7]`;
+      btnGamepad.style.borderColor = prof.accent;
+    } else if (gamepadCtrl.getConfig().virtualTouchEnabled) {
+      btnGamepad.textContent = '📱 Virtual Stick [F7]';
+      btnGamepad.style.borderColor = '#14b8a6';
+    } else {
+      btnGamepad.textContent = '🎮 Controles [F7]';
+      btnGamepad.style.borderColor = '#38bdf8';
+    }
+  };
+  const gamepadUI = initGamepadUI(gamepadCtrl, { onProfileChange: updateGamepadButtonLabel });
+  if (btnGamepad) btnGamepad.addEventListener('click', () => gamepadUI.toggle());
+  updateGamepadButtonLabel();
+  window.__CUANDA_GAMEPAD__ = gamepadCtrl;
+  window.__CUANDA_GAMEPAD_UI__ = gamepadUI;
 
   // Cúanda Editor v1.0 — Visual 3D World Editor + Post FX Studio + CICS Procedural Creator ([F1])
   let prevCamModeBeforeEdit = 'third_person';
@@ -3911,6 +3943,8 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     }
   }
 
+  let prevGroundedForHaptics = true;
+
   function frameInner(now) {
     const tCpuStart = performance.now();
     resize();
@@ -3918,11 +3952,25 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     const dt = Math.min(0.05, rawFrameMs / 1000);
     lastT = now;
 
+    // Poll Universal Multi-Controller / Gamepad / Joystick / Virtual Touch Stick
+    const gp = gamepadCtrl.poll(dt);
+
+    // Allow starting the game straight from splash overlay with any controller button (A/✕/Start)
+    const splashEl = document.getElementById('click-overlay');
+    if (splashEl && splashEl.style.display !== 'none' && (gp.pressed.jump || gp.pressed.interact || gp.pressed.toggleMenu)) {
+      splashEl.style.display = 'none';
+    }
+
+    // Controller UI toggles work even while paused
+    if (gp.pressed.toggleMenu && gamepadUI) gamepadUI.toggle();
+    if (gp.pressed.toggleEditor && cuandaEditor) cuandaEditor.toggle();
+
     const simPaused = worldClock.paused;
     let ticksThisFrame = 0;
 
     let fIn = 0, rIn = 0, upIn = 0;
-    const sprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    const kbSprint = keys.has('ShiftLeft') || keys.has('ShiftRight');
+    const sprint = kbSprint || gp.sprint;
     const anaRigModel = riggedNpcModels[2] || null;
 
     if (!simPaused) {
@@ -3933,7 +3981,73 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       if (keys.has('KeyA') || keys.has('ArrowLeft')) rIn -= 1;
       if (keys.has('Space')) upIn += 1;
       if (keys.has('KeyC') || keys.has('ControlLeft')) upIn -= 1;
-      player.sprinting = sprint && keys.has('AltLeft');
+
+      // Blend proportional analog stick + flight stick + virtual touch stick seamlessly
+      if (!gamepadUI.isOpen()) {
+        fIn = Math.max(-1, Math.min(1, fIn + gp.moveForward));
+        rIn = Math.max(-1, Math.min(1, rIn + gp.moveRight));
+        upIn = Math.max(-1, Math.min(1, upIn + gp.moveUp));
+
+        // Right Stick / Flight Stick Twist -> smooth orbital / 1P / free camera look
+        if (Math.abs(gp.lookYawDelta) > 1e-5 || Math.abs(gp.lookPitchDelta) > 1e-5) {
+          player.camYaw += gp.lookYawDelta;
+          player.camPitch = Math.max(-1.28, Math.min(1.18, player.camPitch + gp.lookPitchDelta));
+          player.pitch = player.camPitch;
+          if (player.camMode === 'first_person') player.yaw = player.camYaw;
+        }
+
+        // Controller Blocking (LB / L1)
+        player.blocking = keys.has('KeyB') || gp.block;
+
+        // Controller Discrete Actions + Dual-Rumble Haptics
+        if (gp.pressed.jump) { queuedJump = true; gamepadCtrl.rumble('jump'); }
+        if (gp.pressed.interact) { queuedInteract = true; gamepadCtrl.rumble('interact'); }
+        if (gp.pressed.camera) {
+          const m = setCameraMode(player);
+          const b = document.getElementById('btn-cam');
+          if (b) b.textContent = m === 'third_person' ? 'Câmara: 3P' : (m === 'first_person' ? 'Câmara: 1P' : 'Câmara: Free');
+          gamepadCtrl.rumble('interact', 0.5);
+        }
+        if (gp.pressed.crouch && player.camMode !== 'free_cam') {
+          if (player.parkour && player.parkour.state === 'ledge_hang') {
+            queuedCrouch = true;
+          } else {
+            player.crouching = !player.crouching;
+            player.lastEvent = player.crouching ? 'Postura: Agachada (Crouch)' : 'Postura: Em pé';
+          }
+        }
+        if (gp.pressed.roll && player.grounded && player.posture === 'standing' && player.actionClip !== 'roll') {
+          const rYaw = (player.camMode === 'third_person') ? player.camYaw : player.yaw;
+          const rFx = Math.sin(rYaw), rFz = -Math.cos(rYaw);
+          const rRx = Math.cos(rYaw), rRz = Math.sin(rYaw);
+          let dxR = rFx * fIn + rRx * rIn;
+          let dzR = rFz * fIn + rRz * rIn;
+          const lenR = Math.hypot(dxR, dzR);
+          if (lenR > 0.1) { dxR /= lenR; dzR /= lenR; }
+          else { dxR = rFx; dzR = rFz; }
+          player.rollDirX = dxR;
+          player.rollDirZ = dzR;
+          player.yaw = Math.atan2(dxR, -dzR);
+          player.vx = dxR * 4.55;
+          player.vz = dzR * 4.55;
+          triggerPlayerAction(player, 'roll', anaAnimPack, { duration: 0.72, eventText: 'Esquiva: Roll!' });
+          gamepadCtrl.rumble('roll');
+        }
+        if (gp.pressed.punch) { performPlayerPunch(); gamepadCtrl.rumble('punch'); }
+        if (gp.pressed.kick && player.posture === 'standing' && player.camMode !== 'free_cam') {
+          triggerPlayerAction(player, 'kick', anaAnimPack, { duration: 0.56, eventText: 'Ataque: Kick!' });
+          gamepadCtrl.rumble('kick');
+        }
+        if (gp.pressed.wave) { player.socialMode = 'wave'; player.socialTimer = 2.4; player.lastEvent = 'Social: Acenar (Wave)!'; }
+        if (gp.pressed.dance) { player.socialMode = 'dance'; player.socialTimer = 4.0; player.lastEvent = 'Social: Dançar (Dance)!'; }
+        if (gp.pressed.cheer) { player.socialMode = 'cheer'; player.socialTimer = 3.0; player.lastEvent = 'Social: Celebrar (Cheer)!'; }
+        if (gp.pressed.undoOrReset) {
+          if (sokobanSanctuary && sokobanSanctuary.isPlayerInsideZone(player)) sokobanSanctuary.undoMove();
+          else resetPlayer();
+        }
+      }
+
+      player.sprinting = sprint && (keys.has('AltLeft') || gp.sprintIntensity > 0.80);
 
       if (player.camMode === 'free_cam') {
         stepFreeCamera(player, dt, fIn, rIn, upIn, sprint);
@@ -3949,6 +4063,15 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         queuedJump = false; queuedInteract = false; queuedGrab = false; queuedCrouch = false;
         physAcc -= FIXED_DT;
         ticksThisFrame++;
+      }
+
+      // Contextual Dual-Rumble Haptics: Landing thump & Sokoban/Noir heavy crate pushing
+      if (!prevGroundedForHaptics && player.grounded) {
+        gamepadCtrl.rumble('land', 0.85);
+      }
+      prevGroundedForHaptics = Boolean(player.grounded);
+      if (player.pushing && Math.hypot(player.vx, player.vz) > 0.25) {
+        gamepadCtrl.rumble('push', 0.65);
       }
 
       updatePlayerAnaAnimation(player, anaAnimPack, anaRigModel, sceneData, dt, handleMeleeHitCheck);
@@ -4352,8 +4475,12 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       if (perfProfiler) perfProfiler.refresh();
 
       const prompt = document.getElementById('interact-prompt');
-      if (player.focusLabel) { prompt.style.display = 'block'; prompt.textContent = player.focusLabel; }
-      else prompt.style.display = 'none';
+      if (player.focusLabel) {
+        prompt.style.display = 'block';
+        prompt.textContent = gamepadCtrl ? gamepadCtrl.formatPromptText(player.focusLabel) : player.focusLabel;
+      } else {
+        prompt.style.display = 'none';
+      }
       document.getElementById('event-banner').textContent = player.lastEvent;
 
       const npcEl = document.getElementById('npc-list');
