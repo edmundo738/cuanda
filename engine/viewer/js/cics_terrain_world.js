@@ -131,11 +131,31 @@ export function opTectonicTerrain(_inputs, params) {
       const ridged = 1.0 - Math.abs(2.0 * fbm2D(nx * 4.2, nz * 4.2, seed + 77, 4) - 1.0);
 
       let elevNorm;
+      const distCenter = Math.hypot(nx - 0.5, nz - 0.5);
       if (algorithm === 'ridged') {
         elevNorm = 0.25 * fbm + 0.55 * ridged * ridged + 0.25 * tectonicLift;
       } else if (algorithm === 'voronoi_terrace') {
         const raw = plates[p1].baseElev + 0.35 * fbm + 0.20 * tectonicLift;
         elevNorm = Math.round(raw * 6) / 6 + (fbm - 0.5) * 0.08;
+      } else if (algorithm === 'archipelago') {
+        // davudk Islands/Archipelago: volcanic peaks rising from surrounding sea
+        const islandFalloff = Math.max(0, 1.0 - Math.pow(distCenter * 2.05, 1.8));
+        const subIslands = Math.pow(fbm2D(nx * 4.5, nz * 4.5, seed + 333, 4), 1.35);
+        elevNorm = 0.06 + (0.68 * islandFalloff + 0.42 * subIslands) * (0.45 + 0.55 * ridged);
+      } else if (algorithm === 'crater') {
+        // davudk Impact Crater: raised rim + depressed bowl + subtle central rebound peak
+        const rNorm = distCenter / 0.34;
+        const rim = Math.exp(-Math.pow((rNorm - 1.0) * 3.4, 2)) * 0.48;
+        const bowl = rNorm < 1.0 ? -0.30 * (1.0 - rNorm * rNorm) : 0.0;
+        const rebound = Math.exp(-rNorm * rNorm * 18.0) * 0.18;
+        elevNorm = 0.36 + rim + bowl + rebound + (fbm - 0.5) * 0.22;
+      } else if (algorithm === 'glacial_fjord') {
+        // davudk Glacial Fjord: steep U-shaped glacial troughs carved toward coast
+        const valley1 = Math.abs(nz - 0.5 - 0.14 * Math.sin(nx * Math.PI * 2.5));
+        const valley2 = Math.abs(nx - 0.52 + 0.12 * Math.cos(nz * Math.PI * 2.0));
+        const uCarve1 = Math.exp(-Math.pow(valley1 / 0.11, 4)) * 0.58;
+        const uCarve2 = Math.exp(-Math.pow(valley2 / 0.09, 4)) * 0.42;
+        elevNorm = 0.42 + 0.44 * ridged + 0.22 * fbm - Math.max(uCarve1, uCarve2);
       } else {
         elevNorm = plates[p1].baseElev * 0.55 + 0.42 * fbm + 0.24 * ridged + tectonicLift;
       }
@@ -863,3 +883,212 @@ export function generateCausalWorldEcosystem(opts = {}) {
     nextId,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Cartographer Cultural Architectural Contexts & Non-Destructive City Expansion
+// ---------------------------------------------------------------------------
+export const URBAN_CULTURES = {
+  luanda_modern:   { label: 'Luanda Moderna',       wallMats: ['pbr_plaster', 'pbr_concrete'],    roofMat: 'pbr_concrete',  floorMat: 'pbr_wood_oak',   lotW: 6.4, lotD: 5.6, wallH: 3.0 },
+  angolan_village: { label: 'Aldeia / Savana',      wallMats: ['pbr_wood_cedar', 'pbr_plaster'],  roofMat: 'pbr_wood_dark', floorMat: 'pbr_stone',      lotW: 5.8, lotD: 5.2, wallH: 2.7 },
+  noir_industrial: { label: 'Bairro Noir Industrial', wallMats: ['pbr_brick_red', 'pbr_concrete'], roofMat: 'pbr_asphalt',   floorMat: 'pbr_concrete_dark', lotW: 6.8, lotD: 5.8, wallH: 3.2 },
+  coastal_citadel: { label: 'Cidadela Costeira',    wallMats: ['pbr_stone', 'pbr_plaster'],       roofMat: 'pbr_brick_red', floorMat: 'pbr_stone',      lotW: 6.2, lotD: 6.0, wallH: 3.1 },
+};
+
+/**
+ * Cartographer `grow.ts`-inspired Non-Destructive City Expansion:
+ * Adds new urban lots + connects them to existing road network via A* (reusing existing roads!)
+ * WITHOUT destroying or moving any previously built structures!
+ */
+export function expandExistingCity(worldState, opts = {}) {
+  if (!worldState || !worldState.field) return null;
+  const field = worldState.field;
+  const h = field.ensureMutableLayer('height');
+  const slopeDeg = field.getLayer('slopeDeg');
+  const biome = field.getLayer('biome');
+  const riverMask = field.getLayer('riverMask');
+  const roadMask = field.ensureMutableLayer('roadMask', 0);
+  const buildMask = field.ensureMutableLayer('buildingMask', 0);
+  const W = field.width, H = field.height, N = W * H;
+  const waterLevel = field.detail.get('waterLevel') || 0.8;
+  const baseY = Number(worldState.params?.origin?.[1]) || 0;
+  const addCount = Math.max(1, Math.min(4, Number(opts.addBuildings) || 2));
+  const culture = URBAN_CULTURES[opts.culture] || URBAN_CULTURES.luanda_modern;
+  const existingLots = worldState.lots || [];
+  const existingCount = existingLots.length;
+
+  // Score free flat dry cells OUTSIDE existing built lots
+  const candidates = [];
+  for (let z = 3; z < H - 3; z++) {
+    for (let x = 3; x < W - 3; x++) {
+      const i = z * W + x;
+      if (buildMask[i] > 0.5 || biome[i] === BIOME_ID.WATER || (riverMask && riverMask[i] > 0.5)) continue;
+      if (slopeDeg[i] > 20) continue;
+      // Prefer proximity to existing roads / settlements (organic urban sprawl!)
+      let minDistLot = Infinity;
+      for (const l of existingLots) minDistLot = Math.min(minDistLot, Math.hypot(l.gx - x, l.gz - z));
+      const score = (20 - slopeDeg[i]) * 2.0 - Math.abs(minDistLot - 6.0) * 1.4;
+      candidates.push({ x, z, i, score });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+
+  const newLots = [];
+  const minSpacing = Math.max(4, Math.round(W * 0.20));
+  for (const c of candidates) {
+    if (newLots.length >= addCount) break;
+    const allLots = [...existingLots, ...newLots];
+    if (allLots.some((l) => Math.hypot(l.gx - c.x, l.gz - c.z) < minSpacing)) continue;
+
+    const [wx, wz] = field.gridToWorld(c.x, c.z);
+    const lotElev = Math.max(waterLevel + 0.35, h[c.i]);
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const nx = c.x + dx, nz = c.z + dz;
+        if (nx >= 0 && nx < W && nz >= 0 && nz < H) {
+          const ni = nz * W + nx;
+          if (buildMask[ni] < 0.5) {
+            h[ni] = lotElev;
+            buildMask[ni] = 1;
+          }
+        }
+      }
+    }
+    newLots.push({
+      id: `Lot_${existingCount + newLots.length + 1}`,
+      gx: c.x, gz: c.z,
+      worldPos: [Number(wx.toFixed(2)), Number(lotElev.toFixed(2)), Number(wz.toFixed(2))],
+      width: culture.lotW,
+      depth: culture.lotD,
+    });
+  }
+
+  // Connect each new lot to nearest existing lot via A* with existing-road discount!
+  const costGrid = new Float32Array(N);
+  for (let i = 0; i < N; i++) {
+    if (roadMask[i] > 0.5) costGrid[i] = 0.3;
+    else if (biome[i] === BIOME_ID.WATER) costGrid[i] = 28.0;
+    else costGrid[i] = 1.0 + slopeDeg[i] * 0.45;
+  }
+
+  const newRoadPaths = [];
+  const newEntities = [];
+  let nextId = opts.startId || (worldState.nextId || 98000);
+  const groupId = worldState.groupId || `CICS_Expand_${Date.now().toString(36).slice(-3)}`;
+
+  for (let li = 0; li < newLots.length; li++) {
+    const lot = newLots[li];
+    // Connect to nearest prior lot
+    const anchorPool = existingLots.length > 0 ? existingLots : newLots.slice(0, li);
+    if (anchorPool.length > 0) {
+      let nearest = anchorPool[0];
+      let bestD = Infinity;
+      for (const a of anchorPool) {
+        const d = Math.hypot(a.gx - lot.gx, a.gz - lot.gz);
+        if (d < bestD) { bestD = d; nearest = a; }
+      }
+      const path = aStarRoad(W, H, costGrid, lot.gz * W + lot.gx, nearest.gz * W + nearest.gx);
+      if (path.length > 1) {
+        newRoadPaths.push(path);
+        for (const idx of path) {
+          roadMask[idx] = 1;
+          costGrid[idx] = 0.3;
+        }
+      }
+    }
+
+    const house = buildSemanticSmartHouse({
+      name: `${groupId}_ExpHouse_${existingCount + li + 1}`,
+      origin: [lot.worldPos[0], baseY + lot.worldPos[1] + 0.01, lot.worldPos[2]],
+      width: lot.width,
+      depth: lot.depth,
+      wallHeight: culture.wallH,
+      startId: nextId,
+      groupId,
+      wallMat: culture.wallMats[(existingCount + li) % culture.wallMats.length],
+      floorMat: culture.floorMat,
+      roofMat: culture.roofMat,
+    });
+    nextId = house.nextId;
+    for (const e of house.entities) newEntities.push(e);
+  }
+
+  // Persist into worldState non-destructively!
+  worldState.lots = [...existingLots, ...newLots];
+  worldState.roadPaths = [...(worldState.roadPaths || []), ...newRoadPaths];
+  worldState.buildingsBuilt = (worldState.buildingsBuilt || 0) + newLots.length;
+  worldState.nextId = nextId;
+  field.computeSlopeAndCurvature('height');
+
+  const report = enforceGlobalSceneCoherence({ name: `${groupId}_Expand`, entities: newEntities }, { isNoir: false });
+  return {
+    preservedLots: existingCount,
+    addedLots: newLots,
+    addedRoads: newRoadPaths.length,
+    entities: newEntities,
+    report,
+    nextId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Ymir `paint.rs`-inspired Live Interactive Terrain Brush (Sculpt / Road / River)
+// ---------------------------------------------------------------------------
+export function applyTerrainBrush(field, wx, wz, opts = {}) {
+  if (!field) return false;
+  const mode = opts.mode || 'raise'; // 'raise' | 'lower' | 'smooth' | 'road' | 'river'
+  const radiusM = Math.max(1.5, Math.min(18, Number(opts.radius) || 4.5));
+  const strength = Math.max(0.05, Math.min(2.5, Number(opts.strength) || 0.45));
+  const h = field.ensureMutableLayer('height');
+  const roadMask = field.ensureMutableLayer('roadMask', 0);
+  const riverMask = field.ensureMutableLayer('riverMask', 0);
+  const W = field.width, H = field.height;
+  const waterLevel = field.detail.get('waterLevel') || 0.8;
+
+  let modified = 0;
+  const hCopy = mode === 'smooth' ? new Float32Array(h) : null;
+
+  for (let gz = 0; gz < H; gz++) {
+    for (let gx = 0; gx < W; gx++) {
+      const [cx, cz] = field.gridToWorld(gx, gz);
+      const dist = Math.hypot(cx - wx, cz - wz);
+      if (dist > radiusM) continue;
+      const falloff = Math.pow(1.0 - dist / radiusM, 2);
+      const i = gz * W + gx;
+      modified++;
+
+      if (mode === 'raise') {
+        h[i] += strength * falloff;
+      } else if (mode === 'lower') {
+        h[i] = Math.max(0.15, h[i] - strength * falloff);
+      } else if (mode === 'smooth' && gx > 0 && gx < W - 1 && gz > 0 && gz < H - 1) {
+        const avg = (hCopy[i - 1] + hCopy[i + 1] + hCopy[i - W] + hCopy[i + W] + hCopy[i]) / 5.0;
+        h[i] = h[i] + (avg - h[i]) * Math.min(1, strength * falloff);
+      } else if (mode === 'road') {
+        if (falloff > 0.25) {
+          roadMask[i] = 1;
+          riverMask[i] = 0;
+          if (h[i] < waterLevel + 0.2) h[i] = waterLevel + 0.22;
+        }
+      } else if (mode === 'river') {
+        if (falloff > 0.22) {
+          riverMask[i] = 1;
+          roadMask[i] = 0;
+          h[i] = Math.max(0.2, Math.min(h[i], waterLevel * 0.9));
+        }
+      }
+    }
+  }
+
+  if (modified > 0) {
+    field.computeSlopeAndCurvature('height');
+    opClimateBiomesAndSplat([field], { seed: 1337 });
+    // Copy updated biome/splat layers back onto `field` in place
+    const updated = opClimateBiomesAndSplat([field], { seed: 1337 });
+    for (const ln of ['biome', 'temperature', 'moisture', 'splatGrass', 'splatDirt', 'splatRock', 'splatSnow']) {
+      const arr = updated.getLayer(ln);
+      if (arr) field.setLayer(ln, arr);
+    }
+  }
+  return modified > 0;
+}
+

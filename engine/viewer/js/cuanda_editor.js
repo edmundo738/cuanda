@@ -9,7 +9,16 @@
  */
 
 import { ENGINE_VALID_PBR_MATS, enforceGlobalSceneCoherence } from './cuanda_coherence_engine.js?v=9.0';
-import { CICS_STYLES, generateCicsStructure } from './cics_procedural_creator.js?v=9.0';
+import {
+  CICS_STYLES,
+  URBAN_CULTURES,
+  DEFAULT_WFC3D_TILESET,
+  generateCicsStructure,
+  cutOpeningInEntity,
+  expandExistingCity,
+  applyTerrainBrush,
+} from './cics_procedural_creator.js?v=9.0';
+import { exportToGLB, exportToOBJ, triggerDownload } from './cics_exporters.js?v=9.0';
 import { POSTFX_PRESETS } from './postfx_pipeline.js?v=9.0';
 import { NOIR_GLB_METRICS, seatOnFloorY } from './noir_sics_wfc.js';
 
@@ -93,6 +102,9 @@ export function initCuandaEditor(ctx) {
   let hierFilter = 'all';
   let hierSearch = '';
   let nextEditorId = 8000;
+  let activeWorldState = null;
+  let activeBrushMode = 'none';
+  let activeFieldLayer = 'biome';
   let discoveredModels = [];
 
   // Undo/Redo Command Stack (Command Pattern!)
@@ -564,6 +576,8 @@ export function initCuandaEditor(ctx) {
         `}
         <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;">
           <button class="ce-btn act" id="ins-snap-floor">⬇ Assentar no Chão</button>
+          ${!isGlb && r.kind === 0 ? `<button class="ce-btn" id="ins-csg-door" title="OpenGeometry + Aedifex CSG Subtract">🚪 Cortar Porta CSG</button>` : ''}
+          ${!isGlb && r.kind === 0 ? `<button class="ce-btn" id="ins-csg-win" title="OpenGeometry + Aedifex CSG Subtract">🪟 Cortar Janela CSG</button>` : ''}
           ${r.kind === 2 ? `<button class="ce-btn" id="ins-toggle-door">🚪 ${r.state_open ? 'Fechar' : 'Abrir'} Porta</button>` : ''}
           ${r.cicsGroup ? `<button class="ce-btn edit" id="ins-regen-group">🔄 Regenerar Grupo CICS</button>` : ''}
         </div>
@@ -622,6 +636,35 @@ export function initCuandaEditor(ctx) {
       };
       const doorBtn = body.querySelector('#ins-toggle-door');
       if (doorBtn) doorBtn.onclick = () => { r.state_open = !r.state_open; renderRightPanel(); };
+      const bindCsgCut = (btnId, type) => {
+        const btn = body.querySelector(btnId);
+        if (!btn) return;
+        btn.onclick = () => {
+          const sd = ctx.getSceneData?.();
+          if (!sd) return;
+          const res = cutOpeningInEntity(r, { type }, nextEditorId);
+          if (!res) { toast('⚠️ Parede demasiado pequena para abrir vão.'); return; }
+          nextEditorId = res.nextId + 4;
+          const origRef = r;
+          executeCmd({
+            label: `CSG Cut ${type} in ${origRef.name}`,
+            do: () => {
+              const idx = sd.entities.indexOf(origRef);
+              if (idx >= 0) sd.entities.splice(idx, 1, ...res.entities);
+              selected = { kind: 'entity', ref: res.entities[res.entities.length - 1] };
+            },
+            undo: () => {
+              const ids = new Set(res.entities.map((e) => e.id));
+              sd.entities = sd.entities.filter((e) => !ids.has(e.id));
+              sd.entities.push(origRef);
+              selected = { kind: 'entity', ref: origRef };
+            },
+          });
+          toast(`✂️ CSG ${type === 'door' ? 'Porta' : 'Janela'}: ${res.entities.length} sólidos (vol err=${res.verification.volumeError})!`);
+        };
+      };
+      bindCsgCut('#ins-csg-door', 'door');
+      bindCsgCut('#ins-csg-win', 'window');
 
       const regenBtn = body.querySelector('#ins-regen-group');
       if (regenBtn) {
@@ -636,27 +679,35 @@ export function initCuandaEditor(ctx) {
 
     if (rightTab === 'cics') {
       const styleOpts = Object.entries(CICS_STYLES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
+      const cultOpts = Object.entries(URBAN_CULTURES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
       body.innerHTML = `
-        <div style="font-weight:800;color:#7dd3fc;margin-bottom:4px;">🏗️ CICS v2.0 — Motor Procedural Inteligente</div>
+        <div style="font-weight:800;color:#7dd3fc;margin-bottom:4px;">🏗️ CICS v2.5 — Estúdio Procedural Completo (13/13 Repos)</div>
         <div style="color:#94a3b8;font-size:10px;margin-bottom:8px;line-height:1.35;">
-          Combina DAG + DataField2D (Ymir/TopoTopo), CSG & Mitering (Aedifex/OpenGeometry), WFC 3D 6-Dir (three-collapse/arpentry/evesfect) e Mundo Causal com Erosão, Rios & Estradas A*/Tensor (Symbios/Cartographer/fabio-t/davudk/AuraLite).
+          DAG + DataField2D (TopoTopo/Ymir) · Malha GPU Splatting (Symbios) · CSG & Mitering (OpenGeometry/Aedifex) · Cavernas SDF · WFC 3D 6-Dir (three-collapse/arpentry/evesfect) · Export .GLB/.OBJ/.PNG!
         </div>
         <div class="ce-row"><label>Motor / Tipo</label>
           <select class="ce-sel" id="cics-type">
             <option value="causal_world">🌍 Mundo Causal (Erosão + Rios + Estradas + Casas + Floresta)</option>
-            <option value="smart_house">🏛️ Casa Semântica CSG (Mitering + Vãos Reais + Salas)</option>
+            <option value="smart_house">🏛️ Casa Semântica CSG (Mitering + Vãos Reais + Auto-Salas)</option>
+            <option value="sdf_cave">🕳️ Caverna Natural 3D SDF (TopoTopo Implicit Field)</option>
             <option value="wfc3d">🧩 Complexo WFC 3D (6-Dir + Sockets + Pesos Espaciais)</option>
             <option value="building">🏢 Edifício Multi-Pisos Rápido</option>
             <option value="room">🚪 Divisão / Sala c/ Porta Real</option>
             <option value="terrain">⛰️ Terraço / Colina c/ Rampas</option>
           </select>
         </div>
-        <div class="ce-row"><label>Estilo PBR</label><select class="ce-sel" id="cics-style">${styleOpts}</select></div>
-        <div class="ce-row"><label>Relevo / Alg.</label>
+        <div class="ce-row"><label>Estilo / Cultura</label>
+          <select class="ce-sel" id="cics-style">${styleOpts}</select>
+          <select class="ce-sel" id="cics-culture">${cultOpts}</select>
+        </div>
+        <div class="ce-row"><label>Geologia</label>
           <select class="ce-sel" id="cics-algo">
             <option value="tectonic_fbm">Tectónica + fBm (Cartographer/davudk)</option>
             <option value="ridged">Cordilheira Ridged (Symbios)</option>
             <option value="voronoi_terrace">Terraços Voronoi (Symbios)</option>
+            <option value="archipelago">🏝️ Arquipélago / Ilhas (davudk)</option>
+            <option value="crater">☄️ Cratera de Impacto (davudk)</option>
+            <option value="glacial_fjord">🏔️ Fiorde Glacial U-Valley (davudk)</option>
           </select>
         </div>
         <div class="ce-row"><label>Larg / Prof (m)</label>
@@ -671,10 +722,22 @@ export function initCuandaEditor(ctx) {
           <input class="ce-in ce-num" type="number" id="cics-drops" value="800" min="0" max="5000" step="100" />
           <input class="ce-in ce-num" type="number" id="cics-houses" value="2" min="1" max="6" />
         </div>
-        <button class="ce-btn act" id="cics-gen-btn" style="width:100%;padding:8px;margin-top:6px;">✨ Gerar no Mundo Vivo (CICS v2.0 + SICS)</button>
-        <div id="cics-status" style="margin-top:8px;color:#86efac;font-size:10.5px;line-height:1.4;"></div>
-        <div id="cics-field-wrap" style="display:none;margin-top:8px;border-top:1px solid #1e293b;padding-top:6px;">
-          <div style="font-size:10.5px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">🗺️ DataField2D — Camadas (Ymir / Symbios)</div>
+        <div class="ce-row">
+          <label style="width:auto;color:#e2e8f0;"><input type="checkbox" id="cics-smooth-gpu" checked /> Malha Contínua GPU Splatting (Symbios WebGL2)</label>
+        </div>
+        <div style="display:flex;gap:4px;margin-top:6px;">
+          <button class="ce-btn act" id="cics-gen-btn" style="flex:1;padding:7px;">✨ Gerar no Mundo Vivo</button>
+          <button class="ce-btn edit" id="cics-expand-btn" title="Cartographer grow.ts: expande cidade sem destruir casas existentes">➕ Expandir Cidade</button>
+        </div>
+        <div id="cics-status" style="margin-top:6px;color:#86efac;font-size:10.5px;line-height:1.4;"></div>
+
+        <div id="cics-dag-wrap" style="display:${activeWorldState ? 'block' : 'none'};margin-top:6px;border-top:1px solid #1e293b;padding-top:6px;">
+          <div style="font-size:10.5px;color:#c084fc;font-weight:700;margin-bottom:4px;">🔗 Grafo de Nós DAG (TopoTopo / Ymir)</div>
+          <div id="cics-dag-nodes" style="display:flex;flex-wrap:wrap;gap:3px;font-size:9.5px;"></div>
+        </div>
+
+        <div id="cics-field-wrap" style="display:${activeWorldState?.field ? 'block' : 'none'};margin-top:6px;border-top:1px solid #1e293b;padding-top:6px;">
+          <div style="font-size:10.5px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">🗺️ DataField2D + Escultura Live (Ymir / Symbios)</div>
           <div style="display:flex;gap:3px;flex-wrap:wrap;margin-bottom:4px;" id="cics-layer-btns">
             <button class="ce-btn" data-layer="biome">Bioma</button>
             <button class="ce-btn" data-layer="height">Altura</button>
@@ -682,18 +745,53 @@ export function initCuandaEditor(ctx) {
             <button class="ce-btn" data-layer="waterFlow">Rios</button>
             <button class="ce-btn" data-layer="roadMask">Estradas</button>
           </div>
-          <canvas id="cics-field-canvas" width="180" height="180" style="width:180px;height:180px;border:1px solid #334155;border-radius:4px;image-rendering:pixelated;"></canvas>
+          <div style="display:flex;gap:3px;flex-wrap:wrap;margin-bottom:4px;" id="cics-brush-btns">
+            <button class="ce-btn ${activeBrushMode === 'none' ? 'act' : ''}" data-brush="none">👁 Ver</button>
+            <button class="ce-btn ${activeBrushMode === 'raise' ? 'act' : ''}" data-brush="raise">⬆ Elevar</button>
+            <button class="ce-btn ${activeBrushMode === 'lower' ? 'act' : ''}" data-brush="lower">⬇ Cavar</button>
+            <button class="ce-btn ${activeBrushMode === 'smooth' ? 'act' : ''}" data-brush="smooth">〰 Suavizar</button>
+            <button class="ce-btn ${activeBrushMode === 'road' ? 'act' : ''}" data-brush="road">🛣 Estrada</button>
+            <button class="ce-btn ${activeBrushMode === 'river' ? 'act' : ''}" data-brush="river">💧 Rio</button>
+          </div>
+          <canvas id="cics-field-canvas" width="180" height="180" style="width:180px;height:180px;border:1px solid #334155;border-radius:4px;image-rendering:pixelated;cursor:crosshair;"></canvas>
+        </div>
+
+        <details style="margin-top:6px;border-top:1px solid #1e293b;padding-top:5px;">
+          <summary style="cursor:pointer;color:#93c5fd;font-size:10.5px;font-weight:700;">⚙️ Regras JSON WFC 3D (arpentry / three-collapse)</summary>
+          <textarea id="cics-wfc-json" style="width:100%;height:92px;margin-top:4px;background:#0f172a;color:#cbd5e1;border:1px solid #334155;border-radius:4px;font-family:monospace;font-size:9.5px;padding:4px;">${JSON.stringify(DEFAULT_WFC3D_TILESET, null, 1)}</textarea>
+        </details>
+
+        <div style="margin-top:8px;border-top:1px solid #1e293b;padding-top:6px;">
+          <div style="font-size:10.5px;color:#fcd34d;font-weight:700;margin-bottom:4px;">📦 Exportar Mundo / Arquitetura (Aedifex / AuraLite / OpenGeometry)</div>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;">
+            <button class="ce-btn" id="cics-exp-glb">⬇ .GLB (glTF 2.0)</button>
+            <button class="ce-btn" id="cics-exp-obj">⬇ .OBJ (3D Mesh)</button>
+            <button class="ce-btn" id="cics-exp-png">⬇ Heightmap .PNG</button>
+          </div>
         </div>
       `;
 
-      let lastWorldField = null;
-      const drawFieldLayer = (layerName) => {
-        if (!lastWorldField) return;
+      const renderDagChips = (report) => {
+        const el = body.querySelector('#cics-dag-nodes');
+        const wrap = body.querySelector('#cics-dag-wrap');
+        if (!el || !report) return;
+        if (wrap) wrap.style.display = 'block';
+        el.innerHTML = report.map((n, idx) => `
+          <span style="background:${n.cached ? '#14532d' : '#1e3a5f'};border:1px solid ${n.cached ? '#22c55e' : '#38bdf8'};color:#e2e8f0;padding:2px 5px;border-radius:4px;">
+            ${idx + 1}. ${n.id} (${n.cached ? 'CACHE' : `${n.ms}ms`})
+          </span>
+        `).join('<span style="color:#64748b;">→</span>');
+      };
+
+      const drawFieldLayer = (layerName = activeFieldLayer) => {
+        activeFieldLayer = layerName;
+        const fld = activeWorldState?.field;
+        if (!fld) return;
         const cv = body.querySelector('#cics-field-canvas');
         if (!cv) return;
         const g = cv.getContext('2d');
-        const W = lastWorldField.width, H = lastWorldField.height;
-        const arr = lastWorldField.getLayer(layerName);
+        const W = fld.width, H = fld.height;
+        const arr = fld.getLayer(layerName);
         if (!arr) return;
         let minV = Infinity, maxV = -Infinity;
         for (let i = 0; i < arr.length; i++) {
@@ -730,9 +828,41 @@ export function initCuandaEditor(ctx) {
         g.putImageData(img, 0, 0);
       };
 
+      if (activeWorldState?.dagReport) renderDagChips(activeWorldState.dagReport);
+      if (activeWorldState?.field) drawFieldLayer(activeFieldLayer);
+
       body.querySelectorAll('#cics-layer-btns button').forEach((btn) => {
         btn.onclick = () => drawFieldLayer(btn.dataset.layer);
       });
+      body.querySelectorAll('#cics-brush-btns button').forEach((btn) => {
+        btn.onclick = () => {
+          activeBrushMode = btn.dataset.brush;
+          body.querySelectorAll('#cics-brush-btns button').forEach((b) => b.classList.toggle('act', b === btn));
+        };
+      });
+
+      // Live Ymir-style Interactive Sculpt/Paint on DataField2D canvas -> updates WebGL2 Smooth Mesh instantly!
+      const fieldCv = body.querySelector('#cics-field-canvas');
+      if (fieldCv) {
+        let painting = false;
+        const paintAtEvent = (ev) => {
+          if (!activeWorldState?.field || activeBrushMode === 'none') return;
+          const rect = fieldCv.getBoundingClientRect();
+          const u = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+          const v = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+          const fld = activeWorldState.field;
+          const wx = fld.region.minX + u * (fld.region.maxX - fld.region.minX);
+          const wz = fld.region.minZ + v * (fld.region.maxZ - fld.region.minZ);
+          if (applyTerrainBrush(fld, wx, wz, { mode: activeBrushMode, radius: 4.8, strength: 0.42 })) {
+            drawFieldLayer(activeFieldLayer);
+            const ts = ctx.getTerrainSplat?.();
+            if (ts) ts.upsertField(activeWorldState.groupId, fld, activeWorldState.params?.origin?.[1] || 0);
+          }
+        };
+        fieldCv.addEventListener('mousedown', (ev) => { painting = true; paintAtEvent(ev); });
+        fieldCv.addEventListener('mousemove', (ev) => { if (painting) paintAtEvent(ev); });
+        window.addEventListener('mouseup', () => { painting = false; });
+      }
 
       body.querySelector('#cics-gen-btn').onclick = () => {
         const type = body.querySelector('#cics-type').value;
@@ -740,6 +870,14 @@ export function initCuandaEditor(ctx) {
         const dVal = Number(body.querySelector('#cics-d').value) || 8;
         const fVal = Number(body.querySelector('#cics-f').value) || 3;
         const seedVal = Number(body.querySelector('#cics-seed').value) || 2049;
+        const useSmoothGpu = Boolean(body.querySelector('#cics-smooth-gpu')?.checked);
+        let customTileset = null;
+        if (type === 'wfc3d') {
+          try {
+            const parsed = JSON.parse(body.querySelector('#cics-wfc-json')?.value || '');
+            if (Array.isArray(parsed) && parsed.length > 0) customTileset = parsed;
+          } catch (_e) { toast('⚠️ JSON WFC inválido; usando tileset padrão.'); }
+        }
         const params = {
           type,
           style: body.querySelector('#cics-style').value,
@@ -751,6 +889,7 @@ export function initCuandaEditor(ctx) {
           worldSize: Math.max(24, Math.min(54, Math.max(wVal, dVal) * 2.8)),
           droplets: Number(body.querySelector('#cics-drops').value) || 800,
           maxBuildings: Number(body.querySelector('#cics-houses').value) || 2,
+          tileset: customTileset || undefined,
           seed: seedVal,
           origin: getSpawnOrigin(),
           startId: nextEditorId,
@@ -759,15 +898,26 @@ export function initCuandaEditor(ctx) {
         nextEditorId = res.nextId + 10;
         const sd = ctx.getSceneData?.();
         const glbList = ctx.getEditorGlbProps?.();
+        const ts = ctx.getTerrainSplat?.();
+
+        // When Smooth GPU Splatting is enabled for Causal World, render continuous smooth WebGL2 terrain mesh
+        // instead of boxy terrain cells — while keeping all Smart Houses, Doors, Windows & Trees!
+        const entsToAdd = (type === 'causal_world' && useSmoothGpu && ts && res.field)
+          ? res.entities.filter((e) => !e.name.includes('_Cell_'))
+          : res.entities;
+
         executeCmd({
           label: `CICS Generate ${res.groupId}`,
           do: () => {
-            for (const e of res.entities) sd.entities.push(e);
+            for (const e of entsToAdd) sd.entities.push(e);
             for (const g of (res.glbProps || [])) {
               ctx.loadGlbAsset?.(g.modelKey, `/assets/house_pack/models/${g.modelKey}.glb`);
               glbList.push(g);
             }
-            selected = res.entities[0] ? { kind: 'entity', ref: res.entities[0] } : null;
+            if (type === 'causal_world' && useSmoothGpu && ts && res.field) {
+              ts.upsertField(res.groupId, res.field, params.origin[1] || 0);
+            }
+            selected = entsToAdd[0] ? { kind: 'entity', ref: entsToAdd[0] } : null;
           },
           undo: () => {
             sd.entities = sd.entities.filter((e) => e.cicsGroup !== res.groupId);
@@ -776,25 +926,87 @@ export function initCuandaEditor(ctx) {
                 if (glbList[i].cicsGroup === res.groupId) glbList.splice(i, 1);
               }
             }
+            if (ts && type === 'causal_world') ts.removeField(res.groupId);
             selected = null;
           },
         });
         const stEl = body.querySelector('#cics-status');
         let extraInfo = '';
-        if (res.rooms) extraInfo += ` · 🏠 ${res.rooms.length} divisões detectadas (mitering + CSG OK)`;
-        if (res.solved) extraInfo += ` · 🧩 WFC 3D (${res.solved.dims.width}×${res.solved.dims.height}×${res.solved.dims.depth}, ${res.solved.attempts}x, ${res.doorCount} portas)`;
+        if (res.rooms) extraInfo += ` · 🏠 ${res.rooms.length} divisões (mitering + CSG OK)`;
+        if (res.rockVoxels) extraInfo += ` · 🕳️ SDF Caverna (${res.rockVoxels} rochas / ${res.openVoxels} ar)`;
+        if (res.solved) extraInfo += ` · 🧩 WFC 3D (${res.solved.dims.width}×${res.solved.dims.height}×${res.solved.dims.depth}, ${res.doorCount} portas)`;
         if (res.dagReport) {
           const totalMs = res.dagReport.reduce((a, n) => a + n.ms, 0).toFixed(1);
-          extraInfo += ` · 🌍 DAG ${res.dagReport.length} nós (${totalMs}ms) · ${res.buildingsBuilt} casas · ${res.trees?.length || 0} árvores · ${res.roadPaths?.length || 0} estradas`;
+          extraInfo += ` · 🌍 DAG ${res.dagReport.length} nós (${totalMs}ms) · ${res.buildingsBuilt} casas · ${res.trees?.length || 0} árvores`;
         }
-        if (stEl) stEl.textContent = `✅ ${res.groupId}: ${res.entities.length} peças${extraInfo} · SICS ${res.report.passedCount}/${res.report.totalCount} PASS!`;
+        if (stEl) stEl.textContent = `✅ ${res.groupId}: ${entsToAdd.length} peças${extraInfo} · SICS ${res.report.passedCount}/${res.report.totalCount} PASS!`;
         if (res.field) {
-          lastWorldField = res.field;
+          activeWorldState = res;
           const wrap = body.querySelector('#cics-field-wrap');
           if (wrap) wrap.style.display = 'block';
-          drawFieldLayer('biome');
+          renderDagChips(res.dagReport);
+          drawFieldLayer(activeFieldLayer);
         }
-        toast(`🏗️ ${res.groupId} construído com CICS v2.0 + SICS!`);
+        toast(`🏗️ ${res.groupId} construído com CICS v2.5 + SICS!`);
+      };
+
+      // Cartographer Non-Destructive City Expansion button!
+      body.querySelector('#cics-expand-btn').onclick = () => {
+        if (!activeWorldState?.field) {
+          toast('⚠️ Gere primeiro um Mundo Causal para expandir a cidade!');
+          return;
+        }
+        const cult = body.querySelector('#cics-culture')?.value || 'luanda_modern';
+        const exp = expandExistingCity(activeWorldState, { addBuildings: 2, culture: cult, startId: nextEditorId });
+        if (!exp || exp.addedLots.length === 0) {
+          toast('ℹ️ Sem novos lotes planos disponíveis neste terreno.');
+          return;
+        }
+        nextEditorId = exp.nextId + 10;
+        const sd = ctx.getSceneData?.();
+        const ts = ctx.getTerrainSplat?.();
+        executeCmd({
+          label: `Expand City (+${exp.addedLots.length} houses)`,
+          do: () => {
+            for (const e of exp.entities) sd.entities.push(e);
+            if (ts) ts.upsertField(activeWorldState.groupId, activeWorldState.field, activeWorldState.params?.origin?.[1] || 0);
+          },
+          undo: () => {
+            const ids = new Set(exp.entities.map((e) => e.id));
+            sd.entities = sd.entities.filter((e) => !ids.has(e.id));
+          },
+        });
+        drawFieldLayer(activeFieldLayer);
+        toast(`🏙️ Cidade expandida (+${exp.addedLots.length} casas, +${exp.addedRoads} estradas A*) preservando ${exp.preservedLots} lotes!`);
+      };
+
+      // Real 3D Exporters (.GLB, .OBJ, Heightmap .PNG)
+      body.querySelector('#cics-exp-glb').onclick = () => {
+        const sd = ctx.getSceneData?.();
+        const ents = selected?.kind === 'entity' && selected.ref?.cicsGroup
+          ? sd.entities.filter((e) => e.cicsGroup === selected.ref.cicsGroup)
+          : (sd?.entities || []).filter((e) => e.editorCreated);
+        const bytes = exportToGLB(ents.length > 0 ? ents : (sd?.entities || []).slice(0, 80), activeWorldState?.field || null, { name: 'Cuanda_Export' });
+        triggerDownload('cuanda_world.glb', bytes, 'model/gltf-binary');
+        toast(`📦 Exportado cuanda_world.glb (${(bytes.byteLength / 1024).toFixed(1)} KB glTF 2.0)!`);
+      };
+      body.querySelector('#cics-exp-obj').onclick = () => {
+        const sd = ctx.getSceneData?.();
+        const ents = selected?.kind === 'entity' && selected.ref?.cicsGroup
+          ? sd.entities.filter((e) => e.cicsGroup === selected.ref.cicsGroup)
+          : (sd?.entities || []).filter((e) => e.editorCreated);
+        const objTxt = exportToOBJ(ents.length > 0 ? ents : (sd?.entities || []).slice(0, 80), activeWorldState?.field || null, { name: 'Cuanda_Export' });
+        triggerDownload('cuanda_world.obj', objTxt, 'text/plain');
+        toast(`📦 Exportado cuanda_world.obj (${(objTxt.length / 1024).toFixed(1)} KB Wavefront OBJ)!`);
+      };
+      body.querySelector('#cics-exp-png').onclick = () => {
+        const cv = body.querySelector('#cics-field-canvas');
+        if (!cv || !activeWorldState?.field) { toast('⚠️ Gere um Mundo Causal primeiro para exportar o Heightmap.'); return; }
+        drawFieldLayer('height');
+        cv.toBlob((blob) => {
+          if (blob) triggerDownload('cuanda_heightmap.png', blob, 'image/png');
+          toast('🗺️ Exportado cuanda_heightmap.png!');
+        }, 'image/png');
       };
       return;
     }

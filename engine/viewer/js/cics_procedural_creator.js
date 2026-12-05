@@ -15,9 +15,29 @@
 import { enforceGlobalSceneCoherence } from './cuanda_coherence_engine.js?v=9.0';
 import { seatOnFloorY, flushToWallCoord } from './noir_sics_wfc.js';
 import { DataField2D, ProceduralDAG } from './cics_node_graph.js?v=9.0';
-import { ArchitecturalGraph, buildSemanticSmartHouse, solidSubtractBoxes, verifySolidSet } from './cics_geometry_kernel.js?v=9.0';
+import {
+  ArchitecturalGraph,
+  buildSemanticSmartHouse,
+  solidSubtractBoxes,
+  solidIntersectBoxes,
+  solidUnionBoxes,
+  shellSolid,
+  sweepProfileAlongPath,
+  cutOpeningInEntity,
+  generateSdfCaveSystem,
+  verifySolidSet,
+} from './cics_geometry_kernel.js?v=9.0';
 import { solveWfc3D, generateWfc3DStructure, validateTileset, DEFAULT_WFC3D_TILESET } from './cics_wfc3d_solver.js?v=9.0';
-import { createWorldPipelineDAG, generateCausalWorldEcosystem, computeChunkLodGrid, BIOME_ID, BIOME_META } from './cics_terrain_world.js?v=9.0';
+import {
+  createWorldPipelineDAG,
+  generateCausalWorldEcosystem,
+  expandExistingCity,
+  applyTerrainBrush,
+  URBAN_CULTURES,
+  computeChunkLodGrid,
+  BIOME_ID,
+  BIOME_META,
+} from './cics_terrain_world.js?v=9.0';
 
 export {
   DataField2D,
@@ -25,6 +45,12 @@ export {
   ArchitecturalGraph,
   buildSemanticSmartHouse,
   solidSubtractBoxes,
+  solidIntersectBoxes,
+  solidUnionBoxes,
+  shellSolid,
+  sweepProfileAlongPath,
+  cutOpeningInEntity,
+  generateSdfCaveSystem,
   verifySolidSet,
   solveWfc3D,
   generateWfc3DStructure,
@@ -32,6 +58,9 @@ export {
   DEFAULT_WFC3D_TILESET,
   createWorldPipelineDAG,
   generateCausalWorldEcosystem,
+  expandExistingCity,
+  applyTerrainBrush,
+  URBAN_CULTURES,
   computeChunkLodGrid,
   BIOME_ID,
   BIOME_META,
@@ -330,5 +359,6 @@ export function generateCicsStructure(params) {
   }
   if (params.type === 'wfc3d') return generateWfc3DStructure(params);
   if (params.type === 'causal_world') return generateCausalWorldEcosystem(params);
+  if (params.type === 'sdf_cave') return generateSdfCaveSystem(params);
   return generateProceduralBuilding(params);
 }

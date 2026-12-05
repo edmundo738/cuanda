@@ -87,6 +87,7 @@ import { enforceGlobalSceneCoherence } from '/js/cuanda_coherence_engine.js?v=9.
 import { initLiveTestAuditorUI } from '/js/live_test_auditor_ui.js?v=9.0';
 import { createPostFxPipeline } from '/js/postfx_pipeline.js?v=9.0';
 import { initCuandaEditor } from '/js/cuanda_editor.js?v=9.0';
+import { createTerrainSplatRenderer } from '/js/terrain_splat_renderer.js?v=9.0';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -311,6 +312,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   let instBoxRenderer = null;
   let perfProfiler    = null;
   const postFx        = createPostFxPipeline(gl);
+  const terrainSplat  = createTerrainSplatRenderer(gl);
   let cuandaEditor    = null;
   let lastEditorCamEye = [0, 3, 6];
   let lastEditorCamDir = [0, 0, -1];
@@ -1191,6 +1193,16 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
             (player.y >= surfY - PHYS.STEP_H - 0.10 || prevY >= surfY - 0.35)) {
           player.y = surfY; player.vy = 0; player.grounded = true;
         }
+      }
+    }
+
+    // Continuous Smooth GPU-Splatted Terrain heightmap surface follow (Symbios / Ymir / wrgdevs)
+    const smoothTerrainY = terrainSplat ? terrainSplat.sampleHeightAt(player.x, player.z) : null;
+    if (smoothTerrainY !== null && player.vy <= 0.5 && player.y <= smoothTerrainY + 0.28) {
+      if (!hitV || bestFloor < smoothTerrainY) {
+        player.y = smoothTerrainY;
+        player.vy = 0;
+        player.grounded = true;
       }
     }
 
@@ -3418,6 +3430,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     getCameraVP: () => curVP,
     getCameraEyeDir: () => ({ eye: lastEditorCamEye, dir: lastEditorCamDir }),
     getPostFx: () => postFx,
+    getTerrainSplat: () => terrainSplat,
     getVfxEngine: () => vfxEngine,
     isNoirActive: () => noirDreamActive,
     rebuildScene: () => {
@@ -3498,6 +3511,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   });
   window.__CUANDA_EDITOR__ = cuandaEditor;
   window.__CUANDA_POSTFX__ = postFx;
+  window.__CUANDA_TERRAIN__ = terrainSplat;
   const btnEditor = document.getElementById('btn-editor');
   if (btnEditor) btnEditor.addEventListener('click', () => cuandaEditor.toggle());
   const btnEditorSplash = document.getElementById('btn-editor-splash');
@@ -4265,6 +4279,11 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
           renderFacilityNpcs(true);
         }
         endSkinnedPass();
+      }
+
+      // 2d-b. Smooth Continuous GPU Height/Slope Splatted Terrain Mesh (Symbios/Ymir/wrgdevs)
+      if (terrainSplat) {
+        frameDrawMain += terrainSplat.render(curVP, cam.eye, curAnimeAtmo, now * 0.001);
       }
 
       // 2e. Back-to-front Alpha-Blended Architectural Blue Reflective Glass & Brook Water Pass
