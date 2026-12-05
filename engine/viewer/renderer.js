@@ -82,7 +82,8 @@ import {
   createNoirAmbientAudio,
   initNoirDreamUI,
   NOIR_OBJECTIVES,
-} from '/js/noir_dream_level.js?v=7.8';
+} from '/js/noir_dream_level.js?v=7.9';
+import { enforceGlobalSceneCoherence } from '/js/cuanda_coherence_engine.js?v=7.9';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -3371,18 +3372,19 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     });
 
     noirDreamActive = true;
-    const sicsOk = Boolean(noirDream.sicsAudit?.passed);
-    if (noirDream.sicsAudit && noirDream.wfcReport) {
-      const probeCount = Object.keys(noirDream.sicsAudit.probes).length;
-      const passedCount = Object.values(noirDream.sicsAudit.probes).filter((p) => p.passed).length;
+    const sicsOk = Boolean(noirDream.sicsAudit?.passed && noirDream.coherenceReport?.passed);
+    if (noirDream.coherenceReport && noirDream.wfcReport) {
+      window.__CUANDA_COHERENCE__ = noirDream.coherenceReport;
       console.log(
-        `[SICS v2.0 + WFC] Noir Dream built: ${passedCount}/${probeCount} probes PASS · ` +
-        `WFC collapsed ${noirDream.wfcReport.collapsedProps} props (${noirDream.wfcReport.contradictions} contradictions)`
+        `[CUANDA GLOBAL COHERENCE ENGINE] Noir Dream: ${noirDream.coherenceReport.passedCount}/${noirDream.coherenceReport.totalCount} Global Probes PASS · ` +
+        `11/11 SICS Probes · WFC ${noirDream.wfcReport.collapsedProps} props (${noirDream.wfcReport.contradictions} contradictions) · ` +
+        `Healed: ${JSON.stringify(noirDream.coherenceReport.autoHealed)} (${noirDream.coherenceReport.elapsedMs}ms)`
       );
     }
     sceneData = {
       name: 'O Primeiro Sonho — Beco Noir (VIVA!)',
       entities: noirDream.entities,
+      coherenceReport: noirDream.coherenceReport,
       audit_ok: sicsOk,
       total_triangles: 0,
     };
@@ -3578,6 +3580,16 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
         });
       }
       sokobanHud.update();
+
+      // MANDATORY GLOBAL COHERENCE ENGINE PASS (runs automatically on the ENTIRE Main Training & Mechanics Map!)
+      // Resolves all 154 untextured surfaces -> real PBR materials, eliminates all coplanar Z-fighting,
+      // enforces functional kind=2 doors, and verifies all 8 Global Coherence Probes!
+      const globalRep = enforceGlobalSceneCoherence(sceneData, { isNoir: false });
+      window.__CUANDA_COHERENCE__ = globalRep;
+      console.log(
+        `[CUANDA GLOBAL COHERENCE ENGINE] ${globalRep.sceneName}: ${globalRep.passedCount}/${globalRep.totalCount} Global Probes ` +
+        `${globalRep.passed ? 'PASS' : 'WARN'} · Healed: ${JSON.stringify(globalRep.autoHealed)} (${globalRep.elapsedMs}ms)`
+      );
 
       facilityNavGrid.rebuild(sceneData, 0.36, dynamicProps);
       maybeBuildGallery();

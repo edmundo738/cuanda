@@ -18,6 +18,7 @@ import {
   seatOnFloorY,
   flushToWallCoord,
 } from './noir_sics_wfc.js';
+import { enforceGlobalSceneCoherence } from './cuanda_coherence_engine.js';
 
 export const NOIR_SPAWN = Object.freeze({
   pos: [-0.2, 0.0, 16.4],
@@ -124,10 +125,43 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     });
   };
 
-  // SICS v2.0 Helper: Recessed interior ceiling fixture (for indoor hallway & open window beacon — ZERO floating boxes!)
+  // SICS v2.0 Helper: Recessed interior ceiling fixture (flushed strictly against ceiling slab y = 4.95m!)
   const addCeilingFixtureLight = (name, x, y, z, color, intensity, radius, anchoredBy = 'hallway_ceiling') => {
-    mkBox(`${name}_Plate`, 'decor', 'pbr_metal', [x, y + 0.06, z], [0.28, 0.05, 0.28], [0.22, 0.24, 0.26], { solid: false });
+    mkBox(`${name}_Plate`, 'decor', 'pbr_metal', [x, 4.90, z], [0.34, 0.05, 0.34], [0.22, 0.24, 0.26], { solid: false });
     pointLights.push({ name, pos: [x, y - 0.05, z], radius, color, intensity, anchoredBy });
+  };
+
+  // Architectural Noir Helper: Adds clean upper-story tenement windows along tall building facades
+  // (0.025m proud of facade face -> ZERO Z-fighting, atmospheric dark + sparse warm/cyan lit apartments!)
+  const addFacadeWindows = (prefix, axis, faceCoord, normalSign, startAlong, endAlong, levels = [6.4, 9.4, 12.2]) => {
+    const step = 3.2;
+    const len = Math.abs(endAlong - startAlong);
+    const dir = endAlong >= startAlong ? 1 : -1;
+    const count = Math.floor(len / step);
+    const isZ = axis === 'z';
+    let idx = 0;
+    for (let li = 0; li < levels.length; li++) {
+      const wy = levels[li];
+      for (let i = 0; i < count; i++) {
+        const along = startAlong + dir * (step * (i + 0.5));
+        const hash = Math.abs(Math.sin(along * 12.9898 + wy * 78.233) * 43758.5453) % 1;
+        const lit = hash > 0.72;
+        const warm = hash > 0.84;
+        const glassCol = lit ? (warm ? [0.95, 0.62, 0.26] : [0.46, 0.72, 0.86]) : [0.06, 0.08, 0.11];
+        const em = lit ? 0.58 : 0.0;
+        const wPos = isZ
+          ? [faceCoord + normalSign * 0.025, wy, along]
+          : [along, wy, faceCoord + normalSign * 0.025];
+        const wSize = isZ ? [0.04, 1.55, 1.10] : [1.10, 1.55, 0.04];
+        const sPos = isZ
+          ? [faceCoord + normalSign * 0.06, wy - 0.08, along]
+          : [along, wy - 0.08, faceCoord + normalSign * 0.06];
+        const sSize = isZ ? [0.10, 0.08, 1.24] : [1.24, 0.08, 0.10];
+        mkBox(`${prefix}_Win${idx}`, 'decor', 'pbr_glass', wPos, wSize, glassCol, { solid: false, emissive: em });
+        mkBox(`${prefix}_Sill${idx}`, 'decor', 'pbr_noir_concrete', sPos, sSize, [0.18, 0.20, 0.23], { solid: false });
+        idx++;
+      }
+    }
   };
 
   // SICS v2.0 Helper: Ground-seated Poly Haven Manhole + Real 3D Volumetric Raymarched Steam Plume (ZERO box cubes!)
@@ -166,30 +200,33 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   // =========================================================================
   // ACT 1 — CLAUSTROPHOBIC STARTING ALLEY (X: -3.2..+3.2, Z: +2.6..+20.5)
   // =========================================================================
-  mkBox('Noir_BackArch_L', 'wall', 'pbr_stone', [-2.6, 0, 20.8], [1.6, 5.2, 1.8], [0.18, 0.20, 0.23]);
-  mkBox('Noir_BackArch_R', 'wall', 'pbr_stone', [ 2.6, 0, 20.8], [1.6, 5.2, 1.8], [0.18, 0.20, 0.23]);
-  mkBox('Noir_BackArch_Top', 'wall', 'pbr_stone', [0, 4.2, 20.8], [6.8, 3.8, 1.8], [0.18, 0.20, 0.23]);
-  mkBox('Noir_BackGrate', 'wall', 'pbr_metal', [0, 0, 21.4], [5.8, 4.3, 0.16], [0.11, 0.12, 0.14]);
+  // Clean non-overlapping back arch (pillars end exactly at y=4.20 under top lintel!)
+  mkBox('Noir_BackArch_L',   'wall', 'pbr_stone', [-2.40, 0.0, 20.8], [1.56, 4.20, 1.8], [0.18, 0.20, 0.23]);
+  mkBox('Noir_BackArch_R',   'wall', 'pbr_stone', [ 2.40, 0.0, 20.8], [1.56, 4.20, 1.8], [0.18, 0.20, 0.23]);
+  mkBox('Noir_BackArch_Top', 'wall', 'pbr_stone', [ 0.00, 4.2, 20.8], [6.36, 3.80, 1.8], [0.18, 0.20, 0.23]);
+  mkBox('Noir_BackGrate',    'wall', 'pbr_metal', [ 0.00, 0.0, 21.8], [3.20, 4.20, 0.14], [0.11, 0.12, 0.14]);
   addBuilding('Noir_GhostBack_L', -5.4, 29.0, 5.0, 14.0, 15.0, [0.16, 0.18, 0.21]);
   addBuilding('Noir_GhostBack_R',  5.4, 29.0, 5.0, 14.0, 15.0, [0.17, 0.19, 0.22]);
 
   // Towering brick & concrete alley walls (returned as hostWall objects for WFC!)
   const wAlley1West = addBuilding('Noir_Alley1_WestWall', -6.8, 11.2, 7.2, 18.6, 15.0, [0.26, 0.22, 0.20], 'pbr_noir_brick');
+  addFacadeWindows('Alley1_W', 'z', -3.20, 1, 3.8, 18.6);
   // Industrial yellow gas pipe mounted flush on West wall (matching reference noir aesthetic!)
   mkBox('Noir_Pipe_Yellow_W', 'decor', 'pbr_metal', [-3.12, 2.95, 11.0], [0.12, 0.12, 15.0], [0.76, 0.58, 0.18], { solid: false });
   mkBox('Noir_Pipe_Vert_W',   'decor', 'pbr_metal', [-3.12, 0.00, 17.6], [0.12, 9.50, 0.12], [0.68, 0.52, 0.18], { solid: false });
 
   // Right side: tall tenement behind spawn + climbable LOW ROOF (y = 2.10m, X: +3.2..+9.6, Z: +4.8..+11.8)
   const wAlley1EastSouth = addBuilding('Noir_Alley1_EastSouth', 6.8, 16.5, 7.2, 9.4, 14.8, [0.22, 0.24, 0.27], 'pbr_noir_concrete');
+  addFacadeWindows('Alley1_ES', 'z', 3.20, -1, 12.6, 19.6);
   mkBox('Noir_LowRoof_Block', 'stairs_top', 'pbr_noir_concrete', [6.4, 0, 8.3], [6.4, 2.10, 7.0], [0.24, 0.26, 0.29], { solid: true });
   const wLowRoofEast = mkBox('Noir_LowRoof_EastWall', 'wall', 'pbr_noir_brick', [10.0, 0, 8.3], [0.8, 13.5, 7.0], [0.20, 0.22, 0.25]);
   mkBox('Noir_RoofEdge_Trim', 'decor', 'pbr_metal', [3.22, 2.04, 8.3], [0.14, 0.10, 6.8], [0.42, 0.36, 0.28], { solid: false });
 
-  // CORRUGATED ZINC SHEETS blocking Act 1 alley at Z = +2.8
-  mkBox('Noir_ZincSheet_1', 'wall', 'pbr_noir_zinc', [-1.55, 0, 2.9], [3.3, 3.6, 0.24], [0.58, 0.56, 0.54], { rotY: 0.06 });
-  mkBox('Noir_ZincSheet_2', 'wall', 'pbr_noir_zinc', [ 1.65, 0, 2.7], [3.2, 3.3, 0.24], [0.52, 0.56, 0.60], { rotY: -0.05 });
-  mkBox('Noir_Debris_Beam', 'wall', 'pbr_noir_rust', [0.0, 0, 3.25], [2.4, 1.35, 0.72], [0.42, 0.36, 0.32]);
-  mkBox('Noir_Alley1_Overhead', 'wall', 'pbr_noir_rust', [0, 5.2, 3.0], [6.6, 0.45, 2.4], [0.24, 0.26, 0.29]);
+  // CORRUGATED ZINC SHEETS blocking Act 1 alley at Z = +2.9 (staggered in Z -> 100% sealed at x=0 with ZERO Z-fighting!)
+  mkBox('Noir_ZincSheet_1', 'wall', 'pbr_noir_zinc', [-1.52, 0, 3.05], [3.32, 3.6, 0.22], [0.58, 0.56, 0.54], { rotY: 0.04 });
+  mkBox('Noir_ZincSheet_2', 'wall', 'pbr_noir_zinc', [ 1.52, 0, 2.68], [3.32, 3.3, 0.22], [0.52, 0.56, 0.60], { rotY: -0.04 });
+  mkBox('Noir_Debris_Beam', 'wall', 'pbr_noir_rust', [ 0.00, 0, 3.65], [2.40, 1.35, 0.68], [0.42, 0.36, 0.32]);
+  mkBox('Noir_Alley1_Overhead', 'wall', 'pbr_noir_rust', [0, 5.2, 3.0], [6.36, 0.45, 2.2], [0.24, 0.26, 0.29]);
 
   // DUMPSTER #1 (Push to right low-roof edge X ≈ +2.55, Z ∈ [+5.6..+10.8] -> climb onto roof y=2.10m!)
   addDumpster('Noir_Dumpster_1', -1.55, 10.6, { minX: -2.48, maxX: 2.55, minZ: 4.35, maxZ: 15.8 });
@@ -203,10 +240,10 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   // =========================================================================
   // ACT 2 & 3 — OPEN WINDOW ON ROOF -> REAL DOOR-LINED HALLWAY (y = 2.10m)
   // =========================================================================
-  // North facade of the roof with REAL WALKABLE OPEN WINDOW at X = +5.5..+7.3 (center 6.4, Z = +4.8)
-  mkBox('Noir_WinWall_L',   'wall', 'pbr_noir_brick', [4.35, 2.10, 4.8], [2.30, 6.2, 0.42], [0.24, 0.22, 0.21]);
-  mkBox('Noir_WinWall_R',   'wall', 'pbr_noir_brick', [8.45, 2.10, 4.8], [2.30, 6.2, 0.42], [0.24, 0.22, 0.21]);
-  mkBox('Noir_WinWall_Top', 'wall', 'pbr_noir_brick', [6.40, 4.35, 4.8], [1.90, 3.95, 0.42], [0.24, 0.22, 0.21]);
+  // North facade of the roof with REAL WALKABLE OPEN WINDOW at X = +5.5..+7.3 (center 6.4, Z = +4.95)
+  mkBox('Noir_WinWall_L',   'wall', 'pbr_noir_brick', [4.35, 2.10, 4.95], [2.30, 6.20, 0.36], [0.24, 0.22, 0.21]);
+  mkBox('Noir_WinWall_R',   'wall', 'pbr_noir_brick', [8.45, 2.10, 4.95], [2.30, 6.20, 0.36], [0.24, 0.22, 0.21]);
+  mkBox('Noir_WinWall_Top', 'wall', 'pbr_noir_brick', [6.40, 4.35, 4.95], [1.80, 3.95, 0.36], [0.24, 0.22, 0.21]);
   // Window sill (real registered pbr_cedar!) + open swung glass sash
   mkBox('Noir_OpenWin_Sill', 'stairs_top', 'pbr_cedar', [6.40, 2.10, 4.8], [1.82, 0.14, 0.48], [0.46, 0.34, 0.24]);
   mkBox('Noir_OpenWin_Sash', 'decor', 'pbr_glass', [5.52, 2.24, 4.35], [0.10, 2.05, 0.85], [0.58, 0.72, 0.82], {
@@ -304,6 +341,8 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   addBuilding('Noir_StreetBarrier_Mid', -2.55, -4.4, 9.8, 8.2, 13.5, [0.22, 0.23, 0.26], 'pbr_noir_concrete');
   const wCourtWest = addBuilding('Noir_Courtyard_WestBldg', -8.8, -14.2, 7.2, 12.6, 15.2, [0.24, 0.22, 0.21], 'pbr_noir_brick');
   const wCourtEast = addBuilding('Noir_Courtyard_EastBldg',  7.8, -15.6, 7.2,  9.0, 14.5, [0.20, 0.22, 0.25], 'pbr_noir_concrete');
+  addFacadeWindows('Court_W', 'z', -5.20,  1, -19.0, -9.5);
+  addFacadeWindows('Court_E', 'z',  4.20, -1, -19.0, -12.0);
 
   // COURTYARD BACK WALL (Z = -19.6, height = 2.12m -> jump over using Dumpster #2!)
   mkBox('Noir_Courtyard_Wall',    'wall',  'pbr_noir_concrete', [-0.6, 0, -19.6], [9.4, 2.12, 0.55], [0.28, 0.30, 0.33]);
@@ -329,15 +368,17 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   const wLabA = addBuilding('Noir_Lab_BlockA', -7.1, -23.6, 9.8, 7.2, 14.2, [0.23, 0.22, 0.22], 'pbr_noir_brick');
   const wLabB = addBuilding('Noir_Lab_BlockB',  6.6, -23.6, 8.8, 7.2, 14.8, [0.20, 0.22, 0.25], 'pbr_noir_concrete');
 
-  // Stone Arch #1 spanning Entry Corridor at Z = -25.0
-  mkBox('Noir_Arch1_Top',     'wall', 'pbr_stone', [0.0,   3.6, -25.0], [4.6, 3.2, 1.8], [0.16, 0.17, 0.20]);
-  mkBox('Noir_Arch1_PillarL', 'wall', 'pbr_stone', [-1.85, 0.0, -25.0], [0.75, 3.8, 1.8], [0.16, 0.17, 0.20]);
-  mkBox('Noir_Arch1_PillarR', 'wall', 'pbr_stone', [ 1.85, 0.0, -25.0], [0.75, 3.8, 1.8], [0.16, 0.17, 0.20]);
+  // Stone Arch #1 spanning Entry Corridor at Z = -25.0 (pillars terminate cleanly at y = 3.60 under lintel!)
+  mkBox('Noir_Arch1_Top',     'wall', 'pbr_stone', [ 0.00, 3.6, -25.0], [4.40, 3.20, 1.8], [0.16, 0.17, 0.20]);
+  mkBox('Noir_Arch1_PillarL', 'wall', 'pbr_stone', [-1.82, 0.0, -25.0], [0.75, 3.60, 1.8], [0.16, 0.17, 0.20]);
+  mkBox('Noir_Arch1_PillarR', 'wall', 'pbr_stone', [ 1.82, 0.0, -25.0], [0.75, 3.60, 1.8], [0.16, 0.17, 0.20]);
 
   // Cross-alley at Z = -29.0 + Central Mega-Block C forcing path East to X = +7.2
   mkBox('Noir_FalseDeadEnd_W_Grate', 'wall', 'pbr_metal', [-11.5, 0, -29.0], [0.18, 4.2, 3.8], [0.12, 0.13, 0.15]);
   const wLabC = addBuilding('Noir_Lab_BlockC', -3.25, -34.0, 17.5, 6.4, 15.6, [0.22, 0.21, 0.23], 'pbr_noir_brick');
   const wLabESide = addBuilding('Noir_Lab_BlockE_Side', 10.6, -39.0, 3.2, 22.0, 15.0, [0.20, 0.23, 0.26], 'pbr_noir_concrete');
+  addFacadeWindows('Lab_C_N', 'x', -30.80,  1, -10.5, 4.5);
+  addFacadeWindows('Lab_E',   'z',   9.00, -1, -44.5, -30.5);
   mkBox('Noir_Pipe_Lab_Yellow', 'decor', 'pbr_metal', [5.58, 2.75, -34.0], [0.12, 0.12, 6.6], [0.78, 0.60, 0.16], { solid: false });
   mkBox('Noir_Lab_FalseSheet_E', 'wall', 'pbr_noir_zinc', [7.2, 0, -45.5], [3.6, 3.4, 0.24], [0.46, 0.45, 0.44]);
 
@@ -345,6 +386,8 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
   mkBox('Noir_Arch2_Top', 'wall', 'pbr_stone', [1.2, 3.5, -39.0], [1.9, 3.4, 3.8], [0.16, 0.18, 0.21]);
   const wLabD = addBuilding('Noir_Lab_BlockD',  1.15, -46.9, 8.7, 12.2, 16.0, [0.20, 0.22, 0.24], 'pbr_noir_concrete');
   const wLabFinalW = addBuilding('Noir_Lab_FinalW', -9.8, -47.0, 4.4, 12.4, 16.2, [0.23, 0.21, 0.21], 'pbr_noir_brick');
+  addFacadeWindows('Lab_FinalW', 'z', -7.60,  1, -52.0, -42.0);
+  addFacadeWindows('Lab_BlockD', 'z', -3.20, -1, -52.0, -42.0);
 
   // Labyrinth anchored lights (STRICTLY mounted on real walls or seated cleanly at curb corners!)
   addWallLamp('Lamp_Lab_Cross',    'x', -30.80,  1,  1.2, 4.25, [0.76, 0.88, 0.96], 2.7, 14.0);
@@ -865,6 +908,7 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     letterEnt,
     wfcReport,
     sicsAudit: null,
+    coherenceReport: null,
     state,
     spawn: NOIR_SPAWN,
     stepNoirDream,
@@ -874,6 +918,11 @@ export function createNoirDreamLevel(startId = 6000, callbacks = null) {
     getActivePointLights,
     resetLevel,
   };
+  // Mandatory Global Engine Coherence Pipeline (resolves any coplanar Z-fighting & validates 8 Global Probes!)
+  levelObj.coherenceReport = enforceGlobalSceneCoherence(
+    { name: 'O Primeiro Sonho — Beco Noir (VIVA!)', entities, glbProps },
+    { isNoir: true, glbProps, sanctuaryPoints: [{ name: 'VIVA_Letter', pos: letterEnt.pos, radius: 1.25 }] },
+  );
   levelObj.sicsAudit = auditNoirSceneWithSics(levelObj);
   return levelObj;
 }
