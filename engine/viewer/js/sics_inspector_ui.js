@@ -37,6 +37,10 @@ export function initSicsInspectorUI({ getSics, getHouseReport, getSceneEntities,
     <div id="sics-summary-box" style="background:rgba(255,255,255,0.04);border:1px solid rgba(122,233,177,0.3);border-radius:7px;padding:8px;margin-bottom:9px;line-height:1.5;"></div>
 
     <details style="margin-bottom:8px;">
+      <summary style="cursor:pointer;color:#f3b35c">Detalhes das junções e falhas</summary>
+      <pre id="sics-geometry-issues" style="white-space:pre-wrap;max-height:180px;overflow:auto;font-size:10px;color:#d8e6f2"></pre>
+    </details>
+    <details style="margin-bottom:8px;">
       <summary style="cursor:pointer;color:#d4b3ff">Rastreio da escada construída</summary>
       <pre id="sics-construction-trace" style="white-space:pre-wrap;max-height:180px;overflow:auto;font-size:10px;color:#d8e6f2"></pre>
     </details>
@@ -110,6 +114,7 @@ export function initSicsInspectorUI({ getSics, getHouseReport, getSceneEntities,
 
   function refresh() {
     const sics = getSics();
+    if (sics && getSceneEntities) sics.setSceneEntities(getSceneEntities() || []);
     const rep = (sics ? sics.validate({ runNavSim: true }) : getHouseReport());
     if (!rep) {
       summaryBox.textContent = 'Casa SICS ainda a carregar...';
@@ -118,15 +123,23 @@ export function initSicsInspectorUI({ getSics, getHouseReport, getSceneEntities,
     const pass = rep.status === 'PASS';
     const nav = rep.navigation || { status: 'NOT_TESTED', reachableRooms: [], unreachableRooms: [] };
     const stairAudit = rep.geometryAudits?.house_stair;
+    const wallAudit = rep.geometryAudits?.house_wall_joints;
+    const wallStatus = wallAudit ? (wallAudit.valid ? `PASS (${wallAudit.checkedPieces} peças; união AABB)` : `FALHA: ${wallAudit.issues.length} lacunas/sobreposições`) : 'NÃO TESTADA';
+    const slabAudit = rep.geometryAudits?.house_slab_joints;
+    const slabStatus = slabAudit ? (slabAudit.valid ? 'PASS (cobertura e junções AABB)' : `FALHA: ${slabAudit.issues.length} (área em falta ${slabAudit.uncoveredArea.toFixed(4)} m²)`) : 'NÃO TESTADA';
+    const details = [wallAudit, slabAudit].filter(Boolean).flatMap(a => a.issues || []);
+    panel.querySelector('#sics-geometry-issues').textContent = details.length ? details.map(i => JSON.stringify(i)).join('\n') : 'Sem falhas detetadas nas verificações de junção; cobertura limitada a AABB.';
     const trace = sics?.constructionTrace?.house_stair || [];
     panel.querySelector('#sics-construction-trace').textContent = trace.length ? trace.map(e => `${e.seq} ${e.type} ${JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'seq' && k !== 'type')))}`).join('\n') : 'Sem rastreio.';
     const stairStatus = stairAudit ? (stairAudit.valid ? `PASS (${stairAudit.checkedSteps} degraus; vão e altura livre AABB)` : `FALHA: ${stairAudit.issues.map(i => i.code + (i.obstacle ? ' — ' + i.obstacle : '')).join(', ')}`) : 'NÃO TESTADA';
     summaryBox.innerHTML = `
-      <div>Estado Validador: <b style="color:${pass ? '#7ae9b1' : '#ff7b89'}">${rep.status}</b> (Hard: ${rep.hardViolations} · Func: ${rep.functionalViolations})</div>
+      <div>SICS (regras verificadas; cobertura parcial): <b style="color:${pass ? '#7ae9b1' : '#ff7b89'}">${rep.status}</b> (Hard: ${rep.hardViolations} · Func: ${rep.functionalViolations})</div>
       <div>Escada construída: <b>${escapeHtml(stairStatus)}</b> · sem teste de avatar/estrutura</div>
+      <div>Junções de paredes: <b>${escapeHtml(wallStatus)}</b></div>
+      <div>Junções da laje: <b>${escapeHtml(slabStatus)}</b> · apenas corte horizontal</div>
       <div>Estrutura: <b>${rep.counts.walls}</b> paredes · <b>${rep.counts.openings}</b> aberturas · <b>${rep.counts.transitions || 0}</b> transições</div>
       <div>Semântica: <b>${rep.counts.rooms}</b> divisões · <b>${rep.counts.relations}</b> relações espaciais</div>
-      <div>Simulação Navegação: <b style="color:${nav.status === 'PASS' ? '#7ae9b1' : '#ff7b89'}">${nav.status}</b> (${nav.reachableRooms.length}/${rep.counts.rooms} divisões · ${nav.visitedCells || 0} cél.)</div>
+      <div>Navegação em grelha (portais; não percurso físico): <b style="color:${nav.status === 'PASS' ? '#7ae9b1' : '#ff7b89'}">${nav.status}</b> (${nav.reachableRooms.length}/${rep.counts.rooms} divisões · ${nav.visitedCells || 0} cél.)</div>
     `;
     if (sics && roomSelect.options.length === 0) {
       for (const r of sics.rooms.values()) {

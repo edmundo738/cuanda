@@ -1032,7 +1032,7 @@ export function initCuandaEditor(ctx) {
               wfcLiveBuilder.seed,
             );
             if (!resAuto.solved?.success) {
-              if (stLive) stLive.textContent = `⚠️ Conflito WFC em (${gx},${gz}) para "${wfcLiveBuilder.intent}" — vizinhos não suportam esta peça!`;
+              if (stLive) stLive.textContent = `⚠️ Conflito WFC em (${gx},${gz}) para "${wfcLiveBuilder.intent}": ${resAuto.solved?.error?.code || resAuto.solved?.reason || "vizinhos incompatíveis"}`;
               toast('⚠️ Conflito de sockets WFC nesta célula!');
               return;
             }

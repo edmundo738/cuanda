@@ -323,18 +323,19 @@ export function buildCoherentPrototypeTable(modules = COHERENT_WFC_MODULES) {
 
 /** Normalize pins from either an Array `[{x,y,z,...}]` or a Map `{'x,y,z': 'moduleId'|spec}`. */
 function normalizePins(pins) {
-  if (!pins) return [];
+  if (pins == null) return [];
   if (Array.isArray(pins)) return pins;
+  if (typeof pins !== 'object') return [{ invalidPin: pins }];
   const arr = [];
   for (const [k, v] of Object.entries(pins)) {
     const parts = k.split(',').map(Number);
-    if (parts.length !== 3 || parts.some(Number.isNaN)) continue;
-    const [x, y, z] = parts;
-    if (typeof v === 'string') {
-      arr.push({ x, y, z, moduleId: v });
-    } else if (v && typeof v === 'object') {
-      arr.push({ x, y, z, ...v });
+    if (parts.length !== 3 || parts.some(n => !Number.isInteger(n)) || !(typeof v === 'string' || (v && typeof v === 'object' && !Array.isArray(v)))) {
+      arr.push({ invalidPin: { key: k, value: v } });
+      continue;
     }
+    const [x, y, z] = parts;
+    if (typeof v === 'string') arr.push({ x, y, z, moduleId: v });
+    else arr.push({ ...v, x, y, z });
   }
   return arr;
 }
@@ -393,7 +394,8 @@ export function solveCoherentWfc3D(opts = {}) {
     // Apply pinned constraints (e.g., guaranteed main street + building entrance or user brush pins!)
     const stack = [];
     for (const pin of pins) {
-      if (pin.x < 0 || pin.x >= width || pin.y < 0 || pin.y >= height || pin.z < 0 || pin.z >= depth) continue;
+      if (!pin || typeof pin !== 'object' || pin.invalidPin !== undefined || !Number.isInteger(pin.x) || !Number.isInteger(pin.y) || !Number.isInteger(pin.z)) return { error: { code: 'PIN_INVALID', pin } };
+      if (pin.x < 0 || pin.x >= width || pin.y < 0 || pin.y >= height || pin.z < 0 || pin.z >= depth) return { error: { code: 'PIN_OUT_OF_BOUNDS', pin } };
       const idx = cellIndex(pin.x, pin.y, pin.z);
       const matches = domains[idx].filter((pi) => {
         const pr = protos[pi];
@@ -407,10 +409,9 @@ export function solveCoherentWfc3D(opts = {}) {
         }
         return true;
       });
-      if (matches.length > 0) {
-        domains[idx] = matches;
-        stack.push(idx);
-      }
+      if (!matches.length) return { error: { code: 'PIN_NO_MATCH', pin } };
+      domains[idx] = matches;
+      stack.push(idx);
     }
     return { domains, stack };
   }
@@ -471,7 +472,12 @@ export function solveCoherentWfc3D(opts = {}) {
   let totalBacktracks = 0;
   for (let attempt = 1; attempt <= 16; attempt++) {
     const rng = new SeededRng(seed + attempt * 7919);
-    const { domains, stack } = initDomains(activePins);
+    const { domains, stack, error } = initDomains(activePins);
+    if (error) {
+      // Default seeds are optional; explicit user pins are never discarded.
+      if (opts.pins === undefined) return solveCoherentWfc3D({ ...opts, pins: [] });
+      return { ok:false, success:false, error, reason:error.code, attempts:0, backtracks:0, dims:{width,height,depth}, protos, grid:[], cellIndex, idx:cellIndex, pins:activePins };
+    }
     // Initial global arc-consistency pass
     for (let i = 0; i < totalCells; i++) stack.push(i);
     if (!propagate(domains, stack)) continue;

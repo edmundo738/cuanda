@@ -3929,12 +3929,16 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     document.getElementById('engine-info').textContent =
       `C++20 + Facility | ${data.entities.length} entidades | ${galleryDolls.length || 38} Bonecas Galeria | ${npcs.length + facilityNpcs.length} NPCs`;
     const b = document.getElementById('audit-badge');
+    // Server audit covers only its original scene, not entities appended by
+    // the browser. No global PASS or global triangle count can be inferred.
     if (data.audit && data.audit.passed) {
-      b.textContent = `AUDIT OK (${data.audit.total_triangles} tris)`;
-      b.style.color = '#7ae9b1';
+      b.textContent = 'AUDITORIA PARCIAL · base servidor OK';
+      b.style.color = '#f3c66b';
+      b.title = `Apenas cena base C++; ${data.audit.total_triangles} triângulos estimados no servidor. A cena composta não tem auditoria integral.`;
     } else {
-      b.textContent = `AUDIT ERR (${data.audit ? data.audit.error_count : '?'})`;
-      b.style.color = '#ff8b8b';
+      b.textContent = `AUDITORIA BASE: ${data.audit ? 'ERRO' : 'NÃO TESTADA'} · cena completa parcial`;
+      b.style.color = data.audit ? '#ff8b8b' : '#f3c66b';
+      b.title = 'O relatório do servidor não certifica as entidades adicionadas no browser.';
     }
   }
 

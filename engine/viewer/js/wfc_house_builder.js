@@ -21,6 +21,7 @@
 
 import { SicsSpatialEngine } from './sics_kernel.js';
 import { solveStraightStair, auditStraightStair } from './cics_stair_construction.js?v=9.0';
+import { connectSlabToWalls, auditSlabCoverage, auditWallJunctions } from './cics_architectural_connectors.js?v=9.0';
 
 // ---------------------------------------------------------------------------
 // Seeded PRNG (Mulberry32) for deterministic WFC generation & reproducible seeds
@@ -688,16 +689,31 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addBox('Floor_Guest',   'floor', 'pbr_parquet',  [x0 + 2.0,  y1, z0 + 3.0],  [3.8, 0.018, 5.8], [0.96, 0.92, 0.86], { solid: false });
 
   // SICS-Integrated Wall Builder: registers wall in Spatial Graph + cuts real openings (ZERO overlapping walls or orphan doors!)
+  const wallConnectorSpecs = [];
   const addWallSegment = (name, pbrMat, x1, z1, x2, z2, yBase, height, color = [0.92, 0.92, 0.92], opening = null) => {
     const floorIdx = yBase >= y2 - 0.1 ? 1 : 0;
     sics.registerWall(name, floorIdx, x1, z1, x2, z2, yBase, height, wallT, name.includes('_Ext_'));
+    // Preserve existing wall solids as hosts; trim the new segment to the
+    // exact shared volume at corners/T-junctions, keeping a single owner.
+    const addConnectedWallPiece = (pieceName, pos, size, mat, col) => {
+      const base = { min:[pos[0]-size[0]/2,pos[1],pos[2]-size[2]/2], max:[pos[0]+size[0]/2,pos[1]+size[1],pos[2]+size[2]/2] };
+      wallConnectorSpecs.push({name:pieceName, box:base});
+      const existing = entities.filter(e => e.tag === 'wall' && /^(?:(?:GF|F2)_(?:Int|Ext)_|F2_Balcony_Wall_)/.test(e.name));
+      const joined = connectSlabToWalls(base, existing);
+      if (!joined.ok) throw new Error(`${pieceName}: wall junction ${joined.reason}`);
+      joined.solids.forEach((box,i) => {
+        const n = i ? `${pieceName}_Join${i}` : pieceName;
+        addBox(n, 'wall', mat, [(box.min[0]+box.max[0])/2,box.min[1],(box.min[2]+box.max[2])/2],
+          [box.max[0]-box.min[0],box.max[1]-box.min[1],box.max[2]-box.min[2]], col);
+      });
+    };
     const alongX = Math.abs(x2 - x1) >= Math.abs(z2 - z1);
     const len = alongX ? Math.abs(x2 - x1) : Math.abs(z2 - z1);
     const cx = (x1 + x2) * 0.5;
     const cz = (z1 + z2) * 0.5;
 
     if (!opening) {
-      addBox(name, 'wall', pbrMat, [cx, yBase, cz], alongX ? [len, height, wallT] : [wallT, height, len], color);
+      addConnectedWallPiece(name, [cx, yBase, cz], alongX ? [len, height, wallT] : [wallT, height, len], pbrMat, color);
       return;
     }
 
@@ -730,8 +746,8 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
       const mid = (pStart + pEnd) * 0.5;
       const px = alongX ? (Math.min(x1, x2) + mid) : cx;
       const pz = alongX ? cz : (Math.min(z1, z2) + mid);
-      addBox(`${name}_${suffix}`, solid ? 'wall' : 'window', mat, [px, py, pz],
-        alongX ? [segL, ph, wallT] : [wallT, ph, segL], col, { solid });
+      if (solid) addConnectedWallPiece(`${name}_${suffix}`, [px, py, pz], alongX ? [segL, ph, wallT] : [wallT, ph, segL], mat, col);
+      else addBox(`${name}_${suffix}`, 'window', mat, [px, py, pz], alongX ? [segL, ph, wallT] : [wallT, ph, segL], col, { solid:false });
     };
 
     placePiece('L', 0, oStart, yBase, height);
@@ -900,9 +916,28 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
 
   // --- 5. SECOND FLOOR SLAB (y = y2 - slabT .. y2 = 3.40m) WITH EXACT SICS STAIRWELL CUTOUT! ---
   // Cutout matches stair footprint EXACTLY: X ∈ [-60.15, -58.05], Z ∈ [-8.40, -3.40] (ZERO headroom blockage!)
+  // Join slabs to the actual lower-floor wall solids, preserving the walls.
+  // Explicit AABB subtraction avoids overlapping parts being silently shrunk
+  // by the later global coherence pass.
+  const slabConnections = [];
   const addSlab = (name, mat, pos, size, col) => {
-    addBox(name, 'floor', mat, pos, size, col);
-    sics.registerSlab(name, 1, pos, size);
+    const base = { min:[pos[0]-size[0]/2,pos[1],pos[2]-size[2]/2], max:[pos[0]+size[0]/2,pos[1]+size[1],pos[2]+size[2]/2] };
+    const walls = entities.filter(e => e.tag === 'wall' && e.name.startsWith('GF_'));
+    const joined = connectSlabToWalls(base, walls);
+    if (!joined.ok) throw new Error(`${name}: ${joined.reason}`);
+    slabConnections.push({ name, cutterCount:joined.cutterCount, solidCount:joined.solids.length, valid:joined.integrity.valid });
+    joined.solids.forEach((box, i) => {
+      const pieceName = i === 0 ? name : `${name}_Join${i}`;
+      const piecePos = [(box.min[0]+box.max[0])/2, box.min[1], (box.min[2]+box.max[2])/2];
+      const pieceSize = [box.max[0]-box.min[0],box.max[1]-box.min[1],box.max[2]-box.min[2]];
+      addBox(pieceName, 'floor', mat, piecePos, pieceSize, col);
+      sics.registerSlab(pieceName, 1, piecePos, pieceSize);
+      // Upstairs parquet/pavers are floor finishes, not downstairs ceiling
+      // finishes. A thin non-solid plaster lining follows the same cut pieces,
+      // including the actual stairwell opening, with no second collision mesh.
+      addBox(pieceName.replace('F2_Slab_', 'GF_Ceiling_'), 'ceiling', 'pbr_plaster',
+        [piecePos[0], piecePos[1] - .012, piecePos[2]], [pieceSize[0], .012, pieceSize[2]], [0.95,0.94,0.91], {solid:false});
+    });
   };
   addSlab('F2_Slab_West',         'pbr_parquet', [-63.075, y2 - slabT, -3.0],  [5.85, slabT, 14.0], [0.96, 0.92, 0.86]);
   addSlab('F2_Slab_East_Master',  'pbr_parquet', [-55.025, y2 - slabT,  0.0],  [6.05, slabT,  8.0], [0.96, 0.92, 0.86]);
@@ -922,7 +957,7 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   const southDepth = zMax - shaftSouth;
   if (northDepth <= 0 || southDepth <= 0) throw new Error('Stair shaft leaves no landing');
   addSlab('F2_Slab_NorthLanding', 'pbr_parquet', [slabCenterX, y2 - slabT, (northEdge + stairEndZ) / 2], [slabWidth, slabT, northDepth], [0.96, 0.92, 0.86]);
-  addSlab('F2_Slab_SouthHall', 'pbr_parquet', [slabCenterX, y2 - slabT, (shaftSouth + zMax) / 2], [slabWidth, slabT, southDepth], [0.96, 0.92, 0.86]);
+  addSlab('F2_Slab_SouthHall', 'pbr_parquet', [(slabMinX + xMin + 7.95) / 2, y2 - slabT, (shaftSouth + zMax) / 2], [xMin + 7.95 - slabMinX, slabT, southDepth], [0.96, 0.92, 0.86]);
 
   // Architectural glass & metal safety balustrade wrapping the open West & South edges of the stairwell on Floor 2!
   const shaftLength = shaftSouth - stairEndZ;
@@ -1193,8 +1228,31 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     doorEnt.opensIntoRoom = solved.opensIntoRoom;
   }
 
+  // Glass balcony guards meet masonry: trim the guards, not the already
+  // constructed walls. Otherwise the global visual fixer silently shrinks the
+  // walls at both connections. Retain the first guard's identity and material.
+  for (const guard of entities.filter(e => e.name === 'Balcony_Rail_E' || e.name === 'Balcony_Rail_N')) {
+    const base = { min:[guard.pos[0]-guard.size[0]/2,guard.pos[1],guard.pos[2]-guard.size[2]/2], max:[guard.pos[0]+guard.size[0]/2,guard.pos[1]+guard.size[1],guard.pos[2]+guard.size[2]/2] };
+    const walls = entities.filter(e => e.tag === 'wall' && /^(?:(?:GF|F2)_(?:Int|Ext)_|F2_Balcony_Wall_)/.test(e.name));
+    const joined = connectSlabToWalls(base,walls);
+    if (!joined.ok) throw new Error(`${guard.name}: guard junction ${joined.reason}`);
+    joined.solids.forEach((box,i) => {
+      const target = i === 0 ? guard : { ...guard, id:nextId++, entity_id:`${guard.entity_id}_join${i}`, name:`${guard.name}_Join${i}` };
+      target.pos=[(box.min[0]+box.max[0])/2,box.min[1],(box.min[2]+box.max[2])/2];
+      target.size=[box.max[0]-box.min[0],box.max[1]-box.min[1],box.max[2]-box.min[2]];
+      if(i) entities.push(target);
+    });
+  }
+
   sics.constructionTrace = { house_stair: stairConstruction.trace };
   sics.registerGeometryAudit('house_stair', scene => auditStraightStair(stairConstruction, scene));
+  sics.registerGeometryAudit('house_wall_joints', scene => auditWallJunctions(wallConnectorSpecs, scene));
+  sics.registerGeometryAudit('house_slab_joints', scene => auditSlabCoverage({
+    bounds:{minX:xMin+wallT/2,maxX:xMax-wallT/2,minZ:zMin+wallT/2,maxZ:zMax-wallT/2},
+    y:y2-slabT+.01,
+    shaft:{minX:stairX-stairShaftWidth/2,maxX:stairX+stairShaftWidth/2,minZ:stairEndZ,maxZ:shaftSouth},
+    entities:scene,
+  }));
   sics.setSceneEntities(entities);
   const sicsReport = sics.validate({ runNavSim: true });
   const stairGeometryAudit = sicsReport.geometryAudits.house_stair;
@@ -1208,7 +1266,7 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     signs,
     sics,
     sicsReport,
-    construction: { stair: stairConstruction, stairGeometryAudit },
+    construction: { stair: stairConstruction, stairGeometryAudit, slabConnections },
     wfc: {
       seed,
       width: solver.width,

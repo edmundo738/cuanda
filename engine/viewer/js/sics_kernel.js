@@ -958,7 +958,7 @@ export class SicsSpatialEngine {
       const result = audit(this.sceneEntities);
       geometryAudits[id] = result;
       for (const issue of result.issues || []) {
-        addV(issue.code === 'HEADROOM_BLOCKED' || issue.code === 'UPPER_LANDING_MISSING' || issue.code === 'LANDING_BLOCKED' ? 'FUNCTIONAL' : 'HARD', issue.code, issue.step || id, issue.obstacle || '', `Geometry audit ${id}: ${issue.code}`, 'Inspect and repair actual scene geometry.');
+        addV(issue.code === 'HEADROOM_BLOCKED' || issue.code === 'UPPER_LANDING_MISSING' || issue.code === 'LANDING_BLOCKED' ? 'FUNCTIONAL' : 'HARD', issue.code, issue.step || issue.wall || issue.slab || id, issue.obstacle || '', `Geometry audit ${id}: ${issue.code}`, 'Inspect and repair actual scene geometry.');
       }
       if (!result.valid && !(result.issues || []).length) addV('FUNCTIONAL', 'GEOMETRY_AUDIT_FAILED', id, '', `Geometry audit ${id} failed`, 'Inspect geometry.');
     }
