@@ -14,6 +14,28 @@
 
 import { enforceGlobalSceneCoherence } from './cuanda_coherence_engine.js?v=9.0';
 import { seatOnFloorY, flushToWallCoord } from './noir_sics_wfc.js';
+import { DataField2D, ProceduralDAG } from './cics_node_graph.js?v=9.0';
+import { ArchitecturalGraph, buildSemanticSmartHouse, solidSubtractBoxes, verifySolidSet } from './cics_geometry_kernel.js?v=9.0';
+import { solveWfc3D, generateWfc3DStructure, validateTileset, DEFAULT_WFC3D_TILESET } from './cics_wfc3d_solver.js?v=9.0';
+import { createWorldPipelineDAG, generateCausalWorldEcosystem, computeChunkLodGrid, BIOME_ID, BIOME_META } from './cics_terrain_world.js?v=9.0';
+
+export {
+  DataField2D,
+  ProceduralDAG,
+  ArchitecturalGraph,
+  buildSemanticSmartHouse,
+  solidSubtractBoxes,
+  verifySolidSet,
+  solveWfc3D,
+  generateWfc3DStructure,
+  validateTileset,
+  DEFAULT_WFC3D_TILESET,
+  createWorldPipelineDAG,
+  generateCausalWorldEcosystem,
+  computeChunkLodGrid,
+  BIOME_ID,
+  BIOME_META,
+};
 
 export const CICS_STYLES = Object.freeze({
   modern_luanda: {
@@ -200,7 +222,7 @@ export function generateProceduralBuilding(opts = {}) {
   if (lampX < ox + width * 0.5 - 0.4) {
     glbProps.push({
       modelKey: 'noir_wall_lamp',
-      pos: [lampX, oy + 2.35, flushToWallCoord('noir_wall_lamp', 1.25, oz + depth * 0.5, 1)],
+      pos: [lampX, oy + 1.95, flushToWallCoord('noir_wall_lamp', 1.25, zSouth + wallT * 0.5, 1)],
       scale: 1.25,
       rotY: 0,
       tint: [0.88, 0.84, 0.78],
@@ -292,5 +314,21 @@ export function generateProceduralTerrain(opts = {}) {
 export function generateCicsStructure(params) {
   if (params.type === 'room') return generateProceduralRoom(params);
   if (params.type === 'terrain') return generateProceduralTerrain(params);
+  if (params.type === 'smart_house') {
+    const res = buildSemanticSmartHouse(params);
+    return {
+      groupId: res.groupId,
+      params: { ...params, type: 'smart_house' },
+      entities: res.entities,
+      glbProps: [],
+      rooms: res.rooms,
+      splitCount: res.splitCount,
+      solidReports: res.solidReports,
+      report: res.coherence,
+      nextId: res.nextId,
+    };
+  }
+  if (params.type === 'wfc3d') return generateWfc3DStructure(params);
+  if (params.type === 'causal_world') return generateCausalWorldEcosystem(params);
   return generateProceduralBuilding(params);
 }

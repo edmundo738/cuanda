@@ -637,37 +637,121 @@ export function initCuandaEditor(ctx) {
     if (rightTab === 'cics') {
       const styleOpts = Object.entries(CICS_STYLES).map(([k, v]) => `<option value="${k}">${v.label}</option>`).join('');
       body.innerHTML = `
-        <div style="font-weight:800;color:#7dd3fc;margin-bottom:6px;">🏗️ CICS — Construtor Procedural WFC</div>
-        <div style="color:#94a3b8;font-size:10.5px;margin-bottom:8px;line-height:1.35;">
-          Gera arquitetura real com cantos limpos (0 Z-fighting), portas funcionais (kind=2), janelas WFC e validação SICS automática!
+        <div style="font-weight:800;color:#7dd3fc;margin-bottom:4px;">🏗️ CICS v2.0 — Motor Procedural Inteligente</div>
+        <div style="color:#94a3b8;font-size:10px;margin-bottom:8px;line-height:1.35;">
+          Combina DAG + DataField2D (Ymir/TopoTopo), CSG & Mitering (Aedifex/OpenGeometry), WFC 3D 6-Dir (three-collapse/arpentry/evesfect) e Mundo Causal com Erosão, Rios & Estradas A*/Tensor (Symbios/Cartographer/fabio-t/davudk/AuraLite).
         </div>
-        <div class="ce-row"><label>Estrutura</label>
+        <div class="ce-row"><label>Motor / Tipo</label>
           <select class="ce-sel" id="cics-type">
-            <option value="building">🏢 Edifício / Casa Multi-Pisos WFC</option>
+            <option value="causal_world">🌍 Mundo Causal (Erosão + Rios + Estradas + Casas + Floresta)</option>
+            <option value="smart_house">🏛️ Casa Semântica CSG (Mitering + Vãos Reais + Salas)</option>
+            <option value="wfc3d">🧩 Complexo WFC 3D (6-Dir + Sockets + Pesos Espaciais)</option>
+            <option value="building">🏢 Edifício Multi-Pisos Rápido</option>
             <option value="room">🚪 Divisão / Sala c/ Porta Real</option>
-            <option value="terrain">⛰️ Terreno / Colina c/ Rampas</option>
+            <option value="terrain">⛰️ Terraço / Colina c/ Rampas</option>
           </select>
         </div>
         <div class="ce-row"><label>Estilo PBR</label><select class="ce-sel" id="cics-style">${styleOpts}</select></div>
+        <div class="ce-row"><label>Relevo / Alg.</label>
+          <select class="ce-sel" id="cics-algo">
+            <option value="tectonic_fbm">Tectónica + fBm (Cartographer/davudk)</option>
+            <option value="ridged">Cordilheira Ridged (Symbios)</option>
+            <option value="voronoi_terrace">Terraços Voronoi (Symbios)</option>
+          </select>
+        </div>
         <div class="ce-row"><label>Larg / Prof (m)</label>
-          <input class="ce-in ce-num" type="number" id="cics-w" value="8" min="4.5" max="20" step="0.5" />
-          <input class="ce-in ce-num" type="number" id="cics-d" value="7" min="4.5" max="18" step="0.5" />
+          <input class="ce-in ce-num" type="number" id="cics-w" value="10" min="4" max="48" step="1" />
+          <input class="ce-in ce-num" type="number" id="cics-d" value="8" min="4" max="48" step="1" />
         </div>
         <div class="ce-row"><label>Pisos / Seed</label>
-          <input class="ce-in ce-num" type="number" id="cics-f" value="2" min="1" max="4" />
+          <input class="ce-in ce-num" type="number" id="cics-f" value="3" min="1" max="5" />
           <input class="ce-in ce-num" type="number" id="cics-seed" value="2049" />
         </div>
-        <button class="ce-btn act" id="cics-gen-btn" style="width:100%;padding:8px;margin-top:6px;">✨ Gerar na Posição da Câmara (WFC + SICS)</button>
-        <div id="cics-status" style="margin-top:8px;color:#86efac;font-size:11px;"></div>
+        <div class="ce-row"><label>Gotículas / Casas</label>
+          <input class="ce-in ce-num" type="number" id="cics-drops" value="800" min="0" max="5000" step="100" />
+          <input class="ce-in ce-num" type="number" id="cics-houses" value="2" min="1" max="6" />
+        </div>
+        <button class="ce-btn act" id="cics-gen-btn" style="width:100%;padding:8px;margin-top:6px;">✨ Gerar no Mundo Vivo (CICS v2.0 + SICS)</button>
+        <div id="cics-status" style="margin-top:8px;color:#86efac;font-size:10.5px;line-height:1.4;"></div>
+        <div id="cics-field-wrap" style="display:none;margin-top:8px;border-top:1px solid #1e293b;padding-top:6px;">
+          <div style="font-size:10.5px;color:#7dd3fc;font-weight:700;margin-bottom:4px;">🗺️ DataField2D — Camadas (Ymir / Symbios)</div>
+          <div style="display:flex;gap:3px;flex-wrap:wrap;margin-bottom:4px;" id="cics-layer-btns">
+            <button class="ce-btn" data-layer="biome">Bioma</button>
+            <button class="ce-btn" data-layer="height">Altura</button>
+            <button class="ce-btn" data-layer="slope">Declive</button>
+            <button class="ce-btn" data-layer="waterFlow">Rios</button>
+            <button class="ce-btn" data-layer="roadMask">Estradas</button>
+          </div>
+          <canvas id="cics-field-canvas" width="180" height="180" style="width:180px;height:180px;border:1px solid #334155;border-radius:4px;image-rendering:pixelated;"></canvas>
+        </div>
       `;
+
+      let lastWorldField = null;
+      const drawFieldLayer = (layerName) => {
+        if (!lastWorldField) return;
+        const cv = body.querySelector('#cics-field-canvas');
+        if (!cv) return;
+        const g = cv.getContext('2d');
+        const W = lastWorldField.width, H = lastWorldField.height;
+        const arr = lastWorldField.getLayer(layerName);
+        if (!arr) return;
+        let minV = Infinity, maxV = -Infinity;
+        for (let i = 0; i < arr.length; i++) {
+          if (arr[i] < minV) minV = arr[i];
+          if (arr[i] > maxV) maxV = arr[i];
+        }
+        const span = Math.max(1e-5, maxV - minV);
+        const img = g.createImageData(cv.width, cv.height);
+        const biomeCols = [[25,112,178],[220,196,138],[145,176,92],[62,138,68],[136,132,126],[232,238,246]];
+        for (let py = 0; py < cv.height; py++) {
+          const gz = Math.min(H - 1, Math.floor((py / cv.height) * H));
+          for (let px = 0; px < cv.width; px++) {
+            const gx = Math.min(W - 1, Math.floor((px / cv.width) * W));
+            const v = arr[gz * W + gx];
+            const t = (v - minV) / span;
+            let r = 0, gr = 0, b = 0;
+            if (layerName === 'biome') {
+              const c = biomeCols[Math.round(v)] || biomeCols[2];
+              r = c[0]; gr = c[1]; b = c[2];
+            } else if (layerName === 'waterFlow') {
+              const lf = Math.min(1, Math.log1p(v) / Math.log1p(Math.max(2, maxV)));
+              r = Math.round(18 + lf * 40); gr = Math.round(35 + lf * 165); b = Math.round(70 + lf * 185);
+            } else if (layerName === 'roadMask') {
+              r = v > 0.5 ? 250 : 28; gr = v > 0.5 ? 196 : 36; b = v > 0.5 ? 58 : 48;
+            } else if (layerName === 'slope') {
+              r = Math.round(t * 245); gr = Math.round((1 - t) * 180); b = 45;
+            } else {
+              r = Math.round(35 + t * 210); gr = Math.round(55 + t * 185); b = Math.round(45 + t * 150);
+            }
+            const o = (py * cv.width + px) * 4;
+            img.data[o] = r; img.data[o + 1] = gr; img.data[o + 2] = b; img.data[o + 3] = 255;
+          }
+        }
+        g.putImageData(img, 0, 0);
+      };
+
+      body.querySelectorAll('#cics-layer-btns button').forEach((btn) => {
+        btn.onclick = () => drawFieldLayer(btn.dataset.layer);
+      });
+
       body.querySelector('#cics-gen-btn').onclick = () => {
+        const type = body.querySelector('#cics-type').value;
+        const wVal = Number(body.querySelector('#cics-w').value) || 10;
+        const dVal = Number(body.querySelector('#cics-d').value) || 8;
+        const fVal = Number(body.querySelector('#cics-f').value) || 3;
+        const seedVal = Number(body.querySelector('#cics-seed').value) || 2049;
         const params = {
-          type: body.querySelector('#cics-type').value,
+          type,
           style: body.querySelector('#cics-style').value,
-          width: Number(body.querySelector('#cics-w').value) || 8,
-          depth: Number(body.querySelector('#cics-d').value) || 7,
-          floors: Number(body.querySelector('#cics-f').value) || 2,
-          seed: Number(body.querySelector('#cics-seed').value) || 2049,
+          algorithm: body.querySelector('#cics-algo').value,
+          width: type === 'wfc3d' ? Math.max(3, Math.min(6, Math.round(wVal * 0.4))) : wVal,
+          depth: type === 'wfc3d' ? Math.max(3, Math.min(6, Math.round(dVal * 0.4))) : dVal,
+          height: fVal,
+          floors: fVal,
+          worldSize: Math.max(24, Math.min(54, Math.max(wVal, dVal) * 2.8)),
+          droplets: Number(body.querySelector('#cics-drops').value) || 800,
+          maxBuildings: Number(body.querySelector('#cics-houses').value) || 2,
+          seed: seedVal,
           origin: getSpawnOrigin(),
           startId: nextEditorId,
         };
@@ -679,11 +763,11 @@ export function initCuandaEditor(ctx) {
           label: `CICS Generate ${res.groupId}`,
           do: () => {
             for (const e of res.entities) sd.entities.push(e);
-            for (const g of res.glbProps) {
+            for (const g of (res.glbProps || [])) {
               ctx.loadGlbAsset?.(g.modelKey, `/assets/house_pack/models/${g.modelKey}.glb`);
               glbList.push(g);
             }
-            selected = { kind: 'entity', ref: res.entities[0] };
+            selected = res.entities[0] ? { kind: 'entity', ref: res.entities[0] } : null;
           },
           undo: () => {
             sd.entities = sd.entities.filter((e) => e.cicsGroup !== res.groupId);
@@ -696,8 +780,21 @@ export function initCuandaEditor(ctx) {
           },
         });
         const stEl = body.querySelector('#cics-status');
-        if (stEl) stEl.textContent = `✅ ${res.groupId}: ${res.entities.length} peças + ${res.glbProps.length} GLBs · SICS ${res.report.passedCount}/${res.report.totalCount} PASS!`;
-        toast(`🏗️ ${res.groupId} construído com WFC + SICS!`);
+        let extraInfo = '';
+        if (res.rooms) extraInfo += ` · 🏠 ${res.rooms.length} divisões detectadas (mitering + CSG OK)`;
+        if (res.solved) extraInfo += ` · 🧩 WFC 3D (${res.solved.dims.width}×${res.solved.dims.height}×${res.solved.dims.depth}, ${res.solved.attempts}x, ${res.doorCount} portas)`;
+        if (res.dagReport) {
+          const totalMs = res.dagReport.reduce((a, n) => a + n.ms, 0).toFixed(1);
+          extraInfo += ` · 🌍 DAG ${res.dagReport.length} nós (${totalMs}ms) · ${res.buildingsBuilt} casas · ${res.trees?.length || 0} árvores · ${res.roadPaths?.length || 0} estradas`;
+        }
+        if (stEl) stEl.textContent = `✅ ${res.groupId}: ${res.entities.length} peças${extraInfo} · SICS ${res.report.passedCount}/${res.report.totalCount} PASS!`;
+        if (res.field) {
+          lastWorldField = res.field;
+          const wrap = body.querySelector('#cics-field-wrap');
+          if (wrap) wrap.style.display = 'block';
+          drawFieldLayer('biome');
+        }
+        toast(`🏗️ ${res.groupId} construído com CICS v2.0 + SICS!`);
       };
       return;
     }
