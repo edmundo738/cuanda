@@ -157,6 +157,18 @@ export class SicsSpatialEngine {
     this.transitions = [];
     this.relations = [];
     this.txHistory = [];
+    this.geometryAudits = new Map();
+    this.sceneEntities = null;
+  }
+
+  registerGeometryAudit(id, audit) {
+    if (typeof audit !== 'function') throw new Error('Geometry audit must be a function');
+    this.geometryAudits.set(id, audit);
+  }
+
+  setSceneEntities(entities) {
+    if (!Array.isArray(entities)) throw new Error('Scene entities must be an array');
+    this.sceneEntities = entities;
   }
 
   _snapshot() {
@@ -935,6 +947,22 @@ export class SicsSpatialEngine {
       }
     }
 
+    // Construction-specific geometry checks inspect the actual scene, not just
+    // SICS's semantic declarations. They are re-run on every validation.
+    const geometryAudits = {};
+    for (const [id, audit] of this.geometryAudits) {
+      if (!this.sceneEntities) {
+        addV('FUNCTIONAL', 'GEOMETRY_SCENE_MISSING', id, '', 'Scene not available to geometry audit', 'Attach the current scene.');
+        continue;
+      }
+      const result = audit(this.sceneEntities);
+      geometryAudits[id] = result;
+      for (const issue of result.issues || []) {
+        addV(issue.code === 'HEADROOM_BLOCKED' || issue.code === 'UPPER_LANDING_MISSING' || issue.code === 'LANDING_BLOCKED' ? 'FUNCTIONAL' : 'HARD', issue.code, issue.step || id, issue.obstacle || '', `Geometry audit ${id}: ${issue.code}`, 'Inspect and repair actual scene geometry.');
+      }
+      if (!result.valid && !(result.issues || []).length) addV('FUNCTIONAL', 'GEOMETRY_AUDIT_FAILED', id, '', `Geometry audit ${id} failed`, 'Inspect geometry.');
+    }
+
     const hardViolations = violations.filter((v) => v.level === 'HARD').length;
     const functionalViolations = violations.filter((v) => v.level === 'FUNCTIONAL').length;
     const softViolations = violations.filter((v) => v.level === 'SOFT').length;
@@ -954,6 +982,7 @@ export class SicsSpatialEngine {
         relations: this.relations.length,
       },
       navigation,
+      geometryAudits,
       violations,
       relations: this.relations,
     };

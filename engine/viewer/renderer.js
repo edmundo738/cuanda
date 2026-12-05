@@ -3871,6 +3871,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       staticGlbProps = house.staticGlbProps;
       houseWfcInfo = house.wfc;
       houseSics = house.sics;
+      houseSics.setSceneEntities(sceneData.entities);
       houseSicsReport = house.sicsReport;
 
       // 3D Sokoban Puzzle Sanctuary (South Zone: Z = +20..+48, 3 progressive A*-verified levels!)

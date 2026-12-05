@@ -71,6 +71,8 @@ test('raycast and shape cast find first obstacle', () => {
   const hit=raycastScene([0,1,0],[1,0,0],boxes); assert.equal(hit.id,'near'); assert.equal(hit.t,2); assert.deepEqual(hit.normal,[-1,0,0]);
   const cast=shapeCastAABB(makeBox(0,1,0,1,1,1),[1,0,0],10,boxes); assert.equal(cast.hitId,'near'); assert.equal(cast.distance,1.5);
   assert.deepEqual(boxFromEntity({pos:[5,2,8],size:[2,3,4]}),{min:[4,2,6],max:[6,5,10]});
+  const rotated=boxFromEntity({pos:[0,0,0],size:[4,2,1],rotation_y:Math.PI/2});
+  assert.ok(Math.abs(rotated.max[0]-.5)<1e-10 && Math.abs(rotated.max[2]-2)<1e-10);
 });
 test('door sweep conservatively covers angles between samples', () => {
   const obstacle={id:'small',box:makeBox(.92,1,.19,.02,1,.02)};

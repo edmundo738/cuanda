@@ -20,6 +20,7 @@
  */
 
 import { SicsSpatialEngine } from './sics_kernel.js';
+import { solveStraightStair, auditStraightStair } from './cics_stair_construction.js?v=9.0';
 
 // ---------------------------------------------------------------------------
 // Seeded PRNG (Mulberry32) for deterministic WFC generation & reproducible seeds
@@ -868,37 +869,28 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addWallSegment('GF_Int_Bath1_S', 'pbr_plaster', xMin, zMin + 10, xMin + 4, zMin + 10, y1, floorH, intCol, null);
 
   // --- 4. SICS-PLANNED ARCHITECTURAL STRAIGHT STAIRCASE (Floor 0 y=0.20m -> Floor 1 y=3.40m!) ---
-  // Runs cleanly along -Z parallel to GF_Int_Garage_W (x=-59.10, width=1.80m):
-  //   Starts in open Entry Hall at z = -3.60 -> Climbs 16 ergonomic steps (0.20m rise x 0.30m run = 4.80m)
-  //   -> Arrives seamlessly at Upper North Landing (z = -8.40 .. -10.0) with FULL 3.10m headroom!
-  const stairPlan = sics.planStaircase({ yBottom: y1, yTop: y2, availLength: 5.0, availWidth: 1.80, maxRise: 0.20, minRun: 0.30 });
-  const numSteps = stairPlan.stepCount; // 16 ergonomic steps
-  const stepRise = stairPlan.stepRise;  // 0.20m (super smooth, zero jump needed!)
-  const stepRun = stairPlan.stepRun;    // 0.30m
-  const stairX = -59.10;                // X ∈ [-60.00, -58.20] — flush against Garage wall (-58.0), 2.0m corridor free on West!
-  const stairStartZ = -3.60;            // Bottom step opens right into the main Entry Hall!
-  const stairEndZ = stairStartZ - numSteps * stepRun; // -8.40m -> meets North Landing slab seamlessly!
-  const stairW = 1.80;
+  // Straight flight along -Z; dimensions are solved and the emitted geometry
+  // is checked below. This does not certify avatar traversal or code compliance.
+  // One decision drives geometry and the SICS semantic registration below.
+  const stairConstruction = solveStraightStair({ bottom: y1, top: y2, availableRun: 5.0, width: 1.80, x: -59.10, startZ: -3.60, seed });
+  if (!stairConstruction.success) throw new Error(`House staircase cannot be constructed: ${stairConstruction.reason}`);
+  const { steps: numSteps, rise: stepRise, tread: stepRun, x: stairX, startZ: stairStartZ, endZ: stairEndZ, width: stairW } = stairConstruction;
 
   for (let s = 0; s < numSteps; s++) {
     const sz = stairStartZ - (s + 0.5) * stepRun;
     const topY = y1 + (s + 1) * stepRise;
-    // Solid architectural oak step block from floor to topY (zero gaps underneath!)
-    addBox(`House_Stair_Step_${s + 1}`, 'stairs', 'pbr_parquet', [stairX, y1, sz], [stairW, topY - y1, stepRun + 0.03], [0.96, 0.88, 0.76]);
+    // Adjacent blocks meet exactly: no 3 cm interpenetration or z-fighting.
+    addBox(`House_Stair_Step_${s + 1}`, 'stairs', 'pbr_cedar', [stairX, y1, sz], [stairW, topY - y1, stepRun], [0.84, 0.72, 0.60]);
   }
-  // Sleek dark-metal balusters + continuous stepped handrail along the open West side of the staircase (x = -60.05)!
-  for (let p = 0; p <= 8; p++) {
-    const frac = p / 8;
-    const pz = stairStartZ - frac * (numSteps * stepRun);
-    const py = y1 + frac * floorH;
-    if (p % 2 === 0) {
-      addBox(`Stair_Baluster_${p}`, 'decor', 'pbr_metal', [stairX - stairW * 0.5 - 0.04, py, pz], [0.06, 0.96, 0.06], [0.30, 0.34, 0.38], { solid: false });
-    }
-    if (p < 8) {
-      const segZ = stairStartZ - ((p + 0.5) / 8) * (numSteps * stepRun);
-      const segY = y1 + ((p + 0.5) / 8) * floorH + 0.92;
-      addBox(`Stair_Handrail_${p}`, 'decor', 'pbr_doorwood', [stairX - stairW * 0.5 - 0.04, segY, segZ], [0.08, 0.06, (numSteps * stepRun) / 8 + 0.06], [0.72, 0.58, 0.44], { solid: false });
-    }
+  // Connected stepped rail, using only supported axis-aligned geometry.
+  // Posts rest on the tread edge; small vertical links join consecutive rail runs.
+  const railX = stairX - stairW * .5 + .04;
+  for (let s = 0; s < numSteps; s++) {
+    const z = stairStartZ - (s + .5) * stepRun;
+    const treadY = y1 + (s + 1) * stepRise;
+    addBox(`Stair_Handrail_${s}`, 'decor', 'pbr_metal', [railX, treadY + .90, z], [.08, .06, stepRun], [.32,.36,.40], { solid:false });
+    if (s < numSteps-1) addBox(`Stair_Rail_Link_${s}`, 'decor', 'pbr_metal', [railX, treadY + .90, stairStartZ-(s+1)*stepRun], [.08, stepRise+.06, .06], [.32,.36,.40], { solid:false });
+    if (s % 2 === 0 || s === numSteps-1) addBox(`Stair_Baluster_${s}`, 'decor', 'pbr_metal', [railX, treadY, z], [.06,.90,.06], [.32,.36,.40], { solid:false });
   }
   sics.registerStaircase({
     id: 'House_Main_Staircase', fromFloor: 0, toFloor: 1,
@@ -915,14 +907,31 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
   addSlab('F2_Slab_West',         'pbr_parquet', [-63.075, y2 - slabT, -3.0],  [5.85, slabT, 14.0], [0.96, 0.92, 0.86]);
   addSlab('F2_Slab_East_Master',  'pbr_parquet', [-55.025, y2 - slabT,  0.0],  [6.05, slabT,  8.0], [0.96, 0.92, 0.86]);
   addSlab('F2_Slab_Balcony',      'pbr_pavers',  [-55.025, y2 - slabT, -7.0],  [6.05, slabT,  6.0], [0.92, 0.90, 0.86]);
-  addSlab('F2_Slab_NorthLanding', 'pbr_parquet', [-59.10,  y2 - slabT, -9.20], [2.10, slabT,  1.60], [0.96, 0.92, 0.86]);
-  addSlab('F2_Slab_SouthHall',    'pbr_parquet', [-59.10,  y2 - slabT,  0.30], [2.10, slabT,  7.40], [0.96, 0.92, 0.86]);
+  // Landing and cutout are derived from the selected flight, not a second
+  // hard-coded stair definition. Preserve the existing slab identities.
+  const stairShaftWidth = stairW + .30;
+  const shaftSouth = stairStartZ + .20;
+  // The east edge stops at the inner face of the garage partition and the
+  // north edge at the inside of the exterior wall, avoiding solid overlap.
+  const slabMinX = stairX - stairShaftWidth / 2;
+  const slabMaxX = xMin + 8 - wallT / 2;
+  const slabWidth = slabMaxX - slabMinX;
+  const slabCenterX = (slabMinX + slabMaxX) / 2;
+  const northEdge = zMin + wallT / 2;
+  const northDepth = stairEndZ - northEdge;
+  const southDepth = zMax - shaftSouth;
+  if (northDepth <= 0 || southDepth <= 0) throw new Error('Stair shaft leaves no landing');
+  addSlab('F2_Slab_NorthLanding', 'pbr_parquet', [slabCenterX, y2 - slabT, (northEdge + stairEndZ) / 2], [slabWidth, slabT, northDepth], [0.96, 0.92, 0.86]);
+  addSlab('F2_Slab_SouthHall', 'pbr_parquet', [slabCenterX, y2 - slabT, (shaftSouth + zMax) / 2], [slabWidth, slabT, southDepth], [0.96, 0.92, 0.86]);
 
   // Architectural glass & metal safety balustrade wrapping the open West & South edges of the stairwell on Floor 2!
-  addBox('F2_Stair_Guard_W_Glass', 'wall',  'pbr_glass', [-60.12, y2, -5.90], [0.08, 0.92, 5.00], [0.80, 0.92, 1.0]);
-  addBox('F2_Stair_Guard_W_Cap',   'decor', 'pbr_metal', [-60.12, y2 + 0.92, -5.90], [0.12, 0.06, 5.06], [0.32, 0.36, 0.40], { solid: false });
-  addBox('F2_Stair_Guard_S_Glass', 'wall',  'pbr_glass', [-59.10, y2, -3.40], [2.10, 0.92, 0.08], [0.80, 0.92, 1.0]);
-  addBox('F2_Stair_Guard_S_Cap',   'decor', 'pbr_metal', [-59.10, y2 + 0.92, -3.40], [2.16, 0.06, 0.12], [0.32, 0.36, 0.40], { solid: false });
+  const shaftLength = shaftSouth - stairEndZ;
+  const shaftCenterZ = (shaftSouth + stairEndZ) / 2;
+  const westGuardX = stairX - stairShaftWidth / 2 + .03;
+  addBox('F2_Stair_Guard_W_Glass', 'wall',  'pbr_glass', [westGuardX, y2, shaftCenterZ], [0.08, 0.92, shaftLength], [0.80, 0.92, 1.0]);
+  addBox('F2_Stair_Guard_W_Cap',   'decor', 'pbr_metal', [westGuardX, y2 + 0.92, shaftCenterZ], [0.12, 0.06, shaftLength + .06], [0.32, 0.36, 0.40], { solid: false });
+  addBox('F2_Stair_Guard_S_Glass', 'wall',  'pbr_glass', [stairX, y2, shaftSouth], [stairShaftWidth, 0.92, 0.08], [0.80, 0.92, 1.0]);
+  addBox('F2_Stair_Guard_S_Cap',   'decor', 'pbr_metal', [stairX, y2 + 0.92, shaftSouth], [stairShaftWidth + .06, 0.06, 0.12], [0.32, 0.36, 0.40], { solid: false });
 
   // Modern cantilevered architectural stone band separating 1st & 2nd floor (exact look from images-2.jpg!)
   addBox('House_MidBand_E', 'decor', 'pbr_stone', [xMax + 0.14, y2 - 0.24, (zMin + zMax) * 0.5], [0.34, 0.30, 14.5], [0.86, 0.86, 0.84], { solid: false });
@@ -1184,7 +1193,14 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     doorEnt.opensIntoRoom = solved.opensIntoRoom;
   }
 
+  sics.constructionTrace = { house_stair: stairConstruction.trace };
+  sics.registerGeometryAudit('house_stair', scene => auditStraightStair(stairConstruction, scene));
+  sics.setSceneEntities(entities);
   const sicsReport = sics.validate({ runNavSim: true });
+  const stairGeometryAudit = sicsReport.geometryAudits.house_stair;
+  // Keep the existing SICS report distinct: its semantic navigation simulation
+  // is not a substitute for this geometry-based audit.
+  stairConstruction.trace.push({ seq: stairConstruction.trace.length, type: 'GEOMETRY_VALIDATION', result: stairGeometryAudit });
 
   return {
     entities,
@@ -1192,6 +1208,7 @@ export function buildWfcModernHouseAndTerrain(startId = 2600, seed = 2026) {
     signs,
     sics,
     sicsReport,
+    construction: { stair: stairConstruction, stairGeometryAudit },
     wfc: {
       seed,
       width: solver.width,

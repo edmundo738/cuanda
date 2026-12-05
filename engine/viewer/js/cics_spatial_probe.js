@@ -19,6 +19,7 @@
  */
 
 import { boxesIntersect, boxIntersection } from './cics_geometry_kernel.js?v=9.0';
+import { entityAABB } from './math.js';
 
 const EPS = 1e-6;
 
@@ -43,11 +44,9 @@ export function makeBox(cx, cy, cz, sx, sy, sz) {
 }
 
 export function boxFromEntity(e) {
-  // Cúanda uses horizontal centre and vertical base.
-  return {
-    min: [e.pos[0] - e.size[0] / 2, e.pos[1], e.pos[2] - e.size[2] / 2],
-    max: [e.pos[0] + e.size[0] / 2, e.pos[1] + e.size[1], e.pos[2] + e.size[2] / 2],
-  };
+  // Share the runtime's rotated Y-axis bounds; never ignore a rotated obstacle.
+  const b = entityAABB(e);
+  return { min: [b[0], b[1], b[2]], max: [b[3], b[4], b[5]] };
 }
 
 export function pointInBox(p, b, pad = 0) {

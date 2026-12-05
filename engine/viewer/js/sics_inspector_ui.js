@@ -36,6 +36,10 @@ export function initSicsInspectorUI({ getSics, getHouseReport, getSceneEntities,
 
     <div id="sics-summary-box" style="background:rgba(255,255,255,0.04);border:1px solid rgba(122,233,177,0.3);border-radius:7px;padding:8px;margin-bottom:9px;line-height:1.5;"></div>
 
+    <details style="margin-bottom:8px;">
+      <summary style="cursor:pointer;color:#d4b3ff">Rastreio da escada construída</summary>
+      <pre id="sics-construction-trace" style="white-space:pre-wrap;max-height:180px;overflow:auto;font-size:10px;color:#d8e6f2"></pre>
+    </details>
     <div style="margin-bottom:8px;">
       <div style="color:#f3b35c;font-weight:700;margin-bottom:4px;">🎛️ Interação Rápida na Casa</div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;">
@@ -100,6 +104,10 @@ export function initSicsInspectorUI({ getSics, getHouseReport, getSceneEntities,
     `;
   }
 
+  function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  }
+
   function refresh() {
     const sics = getSics();
     const rep = (sics ? sics.validate({ runNavSim: true }) : getHouseReport());
@@ -109,8 +117,13 @@ export function initSicsInspectorUI({ getSics, getHouseReport, getSceneEntities,
     }
     const pass = rep.status === 'PASS';
     const nav = rep.navigation || { status: 'NOT_TESTED', reachableRooms: [], unreachableRooms: [] };
+    const stairAudit = rep.geometryAudits?.house_stair;
+    const trace = sics?.constructionTrace?.house_stair || [];
+    panel.querySelector('#sics-construction-trace').textContent = trace.length ? trace.map(e => `${e.seq} ${e.type} ${JSON.stringify(Object.fromEntries(Object.entries(e).filter(([k]) => k !== 'seq' && k !== 'type')))}`).join('\n') : 'Sem rastreio.';
+    const stairStatus = stairAudit ? (stairAudit.valid ? `PASS (${stairAudit.checkedSteps} degraus; vão e altura livre AABB)` : `FALHA: ${stairAudit.issues.map(i => i.code + (i.obstacle ? ' — ' + i.obstacle : '')).join(', ')}`) : 'NÃO TESTADA';
     summaryBox.innerHTML = `
       <div>Estado Validador: <b style="color:${pass ? '#7ae9b1' : '#ff7b89'}">${rep.status}</b> (Hard: ${rep.hardViolations} · Func: ${rep.functionalViolations})</div>
+      <div>Escada construída: <b>${escapeHtml(stairStatus)}</b> · sem teste de avatar/estrutura</div>
       <div>Estrutura: <b>${rep.counts.walls}</b> paredes · <b>${rep.counts.openings}</b> aberturas · <b>${rep.counts.transitions || 0}</b> transições</div>
       <div>Semântica: <b>${rep.counts.rooms}</b> divisões · <b>${rep.counts.relations}</b> relações espaciais</div>
       <div>Simulação Navegação: <b style="color:${nav.status === 'PASS' ? '#7ae9b1' : '#ff7b89'}">${nav.status}</b> (${nav.reachableRooms.length}/${rep.counts.rooms} divisões · ${nav.visitedCells || 0} cél.)</div>
