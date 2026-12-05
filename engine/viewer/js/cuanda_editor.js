@@ -17,6 +17,8 @@ import {
   cutOpeningInEntity,
   expandExistingCity,
   applyTerrainBrush,
+  placeAndAutoConnect,
+  generateCoherentWfcCityBlock,
 } from './cics_procedural_creator.js?v=9.0';
 import { exportToGLB, exportToOBJ, triggerDownload } from './cics_exporters.js?v=9.0';
 import { POSTFX_PRESETS } from './postfx_pipeline.js?v=9.0';
@@ -105,6 +107,15 @@ export function initCuandaEditor(ctx) {
   let activeWorldState = null;
   let activeBrushMode = 'none';
   let activeFieldLayer = 'biome';
+  let wfcLiveBuilder = {
+    dims: { width: 5, height: 3, depth: 5 },
+    pins: {},
+    intent: 'road',
+    groupId: 'CICS_WFC_LiveGrid',
+    origin: [0, 0, 0],
+    seed: 2026,
+    lastSolved: null,
+  };
   let discoveredModels = [];
 
   // Undo/Redo Command Stack (Command Pattern!)
@@ -687,10 +698,12 @@ export function initCuandaEditor(ctx) {
         </div>
         <div class="ce-row"><label>Motor / Tipo</label>
           <select class="ce-sel" id="cics-type">
+            <option value="coherent_city">🏘️ Cidade Coerente WFC 3D (Estradas + Portas + Salas + Escadas · ZERO Overlap)</option>
+            <option value="wfc_museum">🏛️ Museu de Módulos WFC 3D (Inspecionar Sockets 6-Dir)</option>
             <option value="causal_world">🌍 Mundo Causal (Erosão + Rios + Estradas + Casas + Floresta)</option>
             <option value="smart_house">🏛️ Casa Semântica CSG (Mitering + Vãos Reais + Auto-Salas)</option>
             <option value="sdf_cave">🕳️ Caverna Natural 3D SDF (TopoTopo Implicit Field)</option>
-            <option value="wfc3d">🧩 Complexo WFC 3D (6-Dir + Sockets + Pesos Espaciais)</option>
+            <option value="wfc3d">🧩 Complexo WFC 3D Clássico</option>
             <option value="building">🏢 Edifício Multi-Pisos Rápido</option>
             <option value="room">🚪 Divisão / Sala c/ Porta Real</option>
             <option value="terrain">⛰️ Terraço / Colina c/ Rampas</option>
@@ -730,6 +743,23 @@ export function initCuandaEditor(ctx) {
           <button class="ce-btn edit" id="cics-expand-btn" title="Cartographer grow.ts: expande cidade sem destruir casas existentes">➕ Expandir Cidade</button>
         </div>
         <div id="cics-status" style="margin-top:6px;color:#86efac;font-size:10.5px;line-height:1.4;"></div>
+
+        <div id="cics-wfc-live-wrap" style="margin-top:6px;border-top:1px solid #1e293b;padding-top:6px;">
+          <div style="font-size:10.5px;color:#38bdf8;font-weight:700;margin-bottom:4px;">🧩 Construtor Dinâmico WFC Auto-Connect (Grid 5×5)</div>
+          <div style="color:#94a3b8;font-size:9.5px;margin-bottom:4px;line-height:1.3;">
+            Clique nas células: estradas formam curvas/T/X sozinhas, portas viram para a rua, paredes nunca se sobrepõem!
+          </div>
+          <div style="display:flex;gap:3px;flex-wrap:wrap;margin-bottom:5px;" id="cics-wfc-intent-btns">
+            <button class="ce-btn ${wfcLiveBuilder.intent === 'road' ? 'act' : ''}" data-intent="road">🛣 Estrada</button>
+            <button class="ce-btn ${wfcLiveBuilder.intent === 'entrance' ? 'act' : ''}" data-intent="entrance">🚪 Entrada</button>
+            <button class="ce-btn ${wfcLiveBuilder.intent === 'room' ? 'act' : ''}" data-intent="room">🧱 Sala</button>
+            <button class="ce-btn ${wfcLiveBuilder.intent === 'stair' ? 'act' : ''}" data-intent="stair">🪜 Escada</button>
+            <button class="ce-btn ${wfcLiveBuilder.intent === 'plaza' ? 'act' : ''}" data-intent="plaza">🌿 Praça</button>
+            <button class="ce-btn ${wfcLiveBuilder.intent === 'erase' ? 'act' : ''}" data-intent="erase">🧹 Livre</button>
+          </div>
+          <div id="cics-wfc-grid" style="display:grid;grid-template-columns:repeat(5,1fr);gap:3px;margin-bottom:4px;"></div>
+          <div id="cics-wfc-live-status" style="font-size:9.5px;color:#86efac;line-height:1.3;"></div>
+        </div>
 
         <div id="cics-dag-wrap" style="display:${activeWorldState ? 'block' : 'none'};margin-top:6px;border-top:1px solid #1e293b;padding-top:6px;">
           <div style="font-size:10.5px;color:#c084fc;font-weight:700;margin-bottom:4px;">🔗 Grafo de Nós DAG (TopoTopo / Ymir)</div>
@@ -882,9 +912,9 @@ export function initCuandaEditor(ctx) {
           type,
           style: body.querySelector('#cics-style').value,
           algorithm: body.querySelector('#cics-algo').value,
-          width: type === 'wfc3d' ? Math.max(3, Math.min(6, Math.round(wVal * 0.4))) : wVal,
-          depth: type === 'wfc3d' ? Math.max(3, Math.min(6, Math.round(dVal * 0.4))) : dVal,
-          height: fVal,
+          width: (type === 'wfc3d' || type === 'coherent_city') ? Math.max(3, Math.min(6, Math.round(wVal * 0.5))) : wVal,
+          depth: (type === 'wfc3d' || type === 'coherent_city') ? Math.max(3, Math.min(6, Math.round(dVal * 0.5))) : dVal,
+          height: type === 'coherent_city' ? Math.max(2, Math.min(4, fVal)) : fVal,
           floors: fVal,
           worldSize: Math.max(24, Math.min(54, Math.max(wVal, dVal) * 2.8)),
           droplets: Number(body.querySelector('#cics-drops').value) || 800,
@@ -934,7 +964,14 @@ export function initCuandaEditor(ctx) {
         let extraInfo = '';
         if (res.rooms) extraInfo += ` · 🏠 ${res.rooms.length} divisões (mitering + CSG OK)`;
         if (res.rockVoxels) extraInfo += ` · 🕳️ SDF Caverna (${res.rockVoxels} rochas / ${res.openVoxels} ar)`;
-        if (res.solved) extraInfo += ` · 🧩 WFC 3D (${res.solved.dims.width}×${res.solved.dims.height}×${res.solved.dims.depth}, ${res.doorCount} portas)`;
+        if (res.coexistence) {
+          const cx = res.coexistence;
+          extraInfo += ` · 🏘️ WFC Coerente (${res.solved.dims.width}×${res.solved.dims.height}×${res.solved.dims.depth} · ${res.stats.roads} estradas · ${res.stats.entrances} portas · ${res.stats.stairs} escadas · Overlaps=${cx.overlapPairs} · SocketsErr=${cx.socketMismatches})`;
+        } else if (res.moduleCount) {
+          extraInfo += ` · 🏛️ Museu WFC (${res.moduleCount} módulos c/ marcadores de sockets 6-Dir)`;
+        } else if (res.solved) {
+          extraInfo += ` · 🧩 WFC 3D (${res.solved.dims.width}×${res.solved.dims.height}×${res.solved.dims.depth}, ${res.doorCount} portas)`;
+        }
         if (res.dagReport) {
           const totalMs = res.dagReport.reduce((a, n) => a + n.ms, 0).toFixed(1);
           extraInfo += ` · 🌍 DAG ${res.dagReport.length} nós (${totalMs}ms) · ${res.buildingsBuilt} casas · ${res.trees?.length || 0} árvores`;
@@ -947,8 +984,100 @@ export function initCuandaEditor(ctx) {
           renderDagChips(res.dagReport);
           drawFieldLayer(activeFieldLayer);
         }
-        toast(`🏗️ ${res.groupId} construído com CICS v2.5 + SICS!`);
+        toast(`🏗️ ${res.groupId} construído com Coexistência 0-Overlap!`);
       };
+
+      // Interactive 5x5 WFC Auto-Connect Live Builder Grid (Townscaper / Wawa School of Magic style!)
+      const renderWfcLiveGrid = () => {
+        const gridEl = body.querySelector('#cics-wfc-grid');
+        const stLive = body.querySelector('#cics-wfc-live-status');
+        if (!gridEl) return;
+        const { width, depth } = wfcLiveBuilder.dims;
+        const icons = {
+          road: '🛣', entrance: '🚪', room: '🧱', stair: '🪜', plaza: '🌿',
+        };
+        const catCol = {
+          road: '#1e293b', building: '#7c2d12', outdoor: '#14532d', empty: '#0f172a',
+        };
+        let html = '';
+        for (let z = 0; z < depth; z++) {
+          for (let x = 0; x < width; x++) {
+            const pinKey = `${x},0,${z}`;
+            const proto = wfcLiveBuilder.lastSolved ? wfcLiveBuilder.lastSolved.grid[wfcLiveBuilder.lastSolved.idx(x, 0, z)] : null;
+            const bg = proto ? (catCol[proto.category] || '#1e293b') : '#0f172a';
+            const pinned = Array.isArray(wfcLiveBuilder.pins)
+              ? wfcLiveBuilder.pins.some((p) => p.x === x && p.y === 0 && p.z === z)
+              : Boolean(wfcLiveBuilder.pins[pinKey]);
+            let label = '·';
+            if (proto) {
+              if (proto.baseId.startsWith('road')) label = '🛣';
+              else if (proto.baseId.includes('entrance')) label = '🚪';
+              else if (proto.baseId.includes('stair')) label = '🪜';
+              else if (proto.category === 'building') label = '🧱';
+              else if (proto.baseId === 'grass_plaza') label = '🌿';
+            }
+            html += `<button class="ce-btn" data-wx="${x}" data-wz="${z}" title="(${x},0,${z}) ${proto ? proto.baseId + ' rot' + proto.rot : 'livre'}" style="height:26px;padding:0;background:${bg};border:1px solid ${pinned ? '#38bdf8' : '#334155'};font-size:12px;">${label}</button>`;
+          }
+        }
+        gridEl.innerHTML = html;
+        gridEl.querySelectorAll('button[data-wx]').forEach((btn) => {
+          btn.onclick = () => {
+            const gx = Number(btn.dataset.wx);
+            const gz = Number(btn.dataset.wz);
+            const resAuto = placeAndAutoConnect(
+              wfcLiveBuilder.pins,
+              wfcLiveBuilder.dims,
+              gx, 0, gz,
+              wfcLiveBuilder.intent,
+              wfcLiveBuilder.seed,
+            );
+            if (!resAuto.solved?.success) {
+              if (stLive) stLive.textContent = `⚠️ Conflito WFC em (${gx},${gz}) para "${wfcLiveBuilder.intent}" — vizinhos não suportam esta peça!`;
+              toast('⚠️ Conflito de sockets WFC nesta célula!');
+              return;
+            }
+            wfcLiveBuilder.pins = resAuto.pins;
+            wfcLiveBuilder.lastSolved = resAuto.solved;
+            const built = generateCoherentWfcCityBlock({
+              width: wfcLiveBuilder.dims.width,
+              height: wfcLiveBuilder.dims.height,
+              depth: wfcLiveBuilder.dims.depth,
+              pins: wfcLiveBuilder.pins,
+              seed: wfcLiveBuilder.seed,
+              style: body.querySelector('#cics-style')?.value || 'modern_luanda',
+              origin: wfcLiveBuilder.origin,
+              groupId: wfcLiveBuilder.groupId,
+              startId: nextEditorId,
+              autoPins: false,
+            });
+            nextEditorId = built.nextId + 10;
+            const sd = ctx.getSceneData?.();
+            const prevEnts = sd.entities.filter((e) => e.cicsGroup === wfcLiveBuilder.groupId);
+            executeCmd({
+              label: `WFC Auto-Connect (${gx},${gz})=${wfcLiveBuilder.intent}`,
+              do: () => {
+                sd.entities = sd.entities.filter((e) => e.cicsGroup !== wfcLiveBuilder.groupId);
+                for (const e of built.entities) sd.entities.push(e);
+              },
+              undo: () => {
+                sd.entities = sd.entities.filter((e) => e.cicsGroup !== wfcLiveBuilder.groupId);
+                for (const e of prevEnts) sd.entities.push(e);
+              },
+            });
+            if (stLive) {
+              stLive.textContent = `✅ Auto-Connect (${gx},${gz})=${icons[wfcLiveBuilder.intent] || '🧹'} · Overlaps=${built.coexistence.overlapPairs} · SocketsErr=${built.coexistence.socketMismatches} · PortasOK=${built.coexistence.disconnectedDoors === 0 ? 'SIM' : 'NÃO'}`;
+            }
+            renderWfcLiveGrid();
+          };
+        });
+      };
+      body.querySelectorAll('#cics-wfc-intent-btns [data-intent]').forEach((b) => {
+        b.onclick = () => {
+          wfcLiveBuilder.intent = b.dataset.intent;
+          body.querySelectorAll('#cics-wfc-intent-btns [data-intent]').forEach((o) => o.classList.toggle('act', o === b));
+        };
+      });
+      renderWfcLiveGrid();
 
       // Cartographer Non-Destructive City Expansion button!
       body.querySelector('#cics-expand-btn').onclick = () => {

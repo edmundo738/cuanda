@@ -604,20 +604,35 @@ export function opUrbanRoadsLotsAndForest([inField], params) {
   }
 
   // 2. Symbios Tensor-Field primary street spine + Cartographer/AuraLite A* road network connecting lots!
+  // STRICT COEXISTENCE: Roads connect FRONT DOOR CURBS and NEVER cut through buildingMask!
   const costGrid = new Float32Array(N);
   for (let i = 0; i < N; i++) {
-    if (biome[i] === BIOME_ID.WATER) costGrid[i] = 28.0; // bridge crossing expensive but possible
+    if (buildMask[i] > 0.5) costGrid[i] = 1000.0; // NEVER route asphalt through a building!
+    else if (biome[i] === BIOME_ID.WATER) costGrid[i] = 28.0; // bridge crossing expensive but possible
     else costGrid[i] = 1.0 + slopeDeg[i] * 0.45 + (riverMask && riverMask[i] > 0.5 ? 12.0 : 0);
   }
 
+  const getLotCurbIdx = (lot) => {
+    // Pick the front-door curb cell strictly outside the 3x3 buildingMask footprint (preferring South front door!)
+    const offsets = [[0, 2], [0, -2], [2, 0], [-2, 0], [1, 2], [-1, 2]];
+    for (const [dx, dz] of offsets) {
+      const cx = Math.max(1, Math.min(W - 2, lot.gx + dx));
+      const cz = Math.max(1, Math.min(H - 2, lot.gz + dz));
+      if (buildMask[cz * W + cx] < 0.5) return cz * W + cx;
+    }
+    return lot.gz * W + lot.gx;
+  };
+
   const roadPaths = [];
-  // Connect lots sequentially via slope-aware A* (with existing-road cost discount like Cartographer!)
+  // Connect lot front-door curbs sequentially via slope-aware A* (with existing-road cost discount!)
   for (let li = 1; li < lots.length; li++) {
-    const a = lots[li - 1], b = lots[li];
-    const path = aStarRoad(W, H, costGrid, a.gz * W + a.gx, b.gz * W + b.gx);
+    const startIdx = getLotCurbIdx(lots[li - 1]);
+    const goalIdx = getLotCurbIdx(lots[li]);
+    const path = aStarRoad(W, H, costGrid, startIdx, goalIdx);
     if (path.length > 1) {
-      roadPaths.push(path);
-      for (const idx of path) {
+      const cleanPath = path.filter((idx) => buildMask[idx] < 0.5);
+      if (cleanPath.length > 0) roadPaths.push(cleanPath);
+      for (const idx of cleanPath) {
         roadMask[idx] = 1;
         costGrid[idx] = Math.min(costGrid[idx], 0.35); // existing road discount -> natural trunk + branch!
       }
@@ -632,8 +647,10 @@ export function opUrbanRoadsLotsAndForest([inField], params) {
     const ix = Math.max(1, Math.min(W - 2, Math.round(tx)));
     const iz = Math.max(1, Math.min(H - 2, Math.round(tz)));
     const i = iz * W + ix;
-    tensorPath.push(i);
-    roadMask[i] = 1;
+    if (buildMask[i] < 0.5) {
+      tensorPath.push(i);
+      roadMask[i] = 1;
+    }
     // Tensor eigenvector blends Eastward arterial direction with terrain contour tangent!
     const gxGrad = h[iz * W + Math.min(W - 1, ix + 1)] - h[iz * W + Math.max(0, ix - 1)];
     const gzGrad = h[Math.min(H - 1, iz + 1) * W + ix] - h[Math.max(0, iz - 1) * W + ix];
@@ -650,17 +667,28 @@ export function opUrbanRoadsLotsAndForest([inField], params) {
     }
   }
 
-  // 3. AuraLite / TopoTopo Biome-Coherent Forest Scattering (away from roads, lots, water & steep cliffs)
+  // 3. AuraLite / TopoTopo Biome-Coherent Forest Scattering (STRICT coexistence: ZERO tree clipping houses or roads!)
   const trees = [];
   const maxTrees = Math.max(0, Math.min(40, Number(params.maxTrees ?? 18)));
-  for (let attempt = 0; attempt < 260 && trees.length < maxTrees; attempt++) {
+  for (let attempt = 0; attempt < 320 && trees.length < maxTrees; attempt++) {
     const gx = rng.int(1, W - 2);
     const gz = rng.int(1, H - 2);
     const i = gz * W + gx;
     if (biome[i] !== BIOME_ID.FOREST && biome[i] !== BIOME_ID.SAVANNA) continue;
     if (roadMask[i] > 0.5 || buildMask[i] > 0.5 || slopeDeg[i] > 24) continue;
+    // Keep a 1-cell clearance buffer from all roads & buildings so tree canopies NEVER clip walls or streets!
+    let touchesInfra = false;
+    for (let dz = -1; dz <= 1 && !touchesInfra; dz++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const ni = (gz + dz) * W + (gx + dx);
+        if (roadMask[ni] > 0.5 || buildMask[ni] > 0.5) { touchesInfra = true; break; }
+      }
+    }
+    if (touchesInfra) continue;
     const [wx, wz] = field.gridToWorld(gx, gz);
-    if (trees.some((t) => Math.hypot(t.pos[0] - wx, t.pos[2] - wz) < 3.0)) continue;
+    // Strict Euclidean house footprint clearance!
+    if (lots.some((l) => Math.hypot(l.worldPos[0] - wx, l.worldPos[2] - wz) < Math.max(l.width, l.depth) * 0.5 + 2.6)) continue;
+    if (trees.some((t) => Math.hypot(t.pos[0] - wx, t.pos[2] - wz) < 3.2)) continue;
     trees.push({
       pos: [Number(wx.toFixed(2)), Number(h[i].toFixed(2)), Number(wz.toFixed(2))],
       scale: Number(rng.range(0.85, 1.35).toFixed(2)),

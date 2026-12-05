@@ -29,6 +29,17 @@ import {
 } from './cics_geometry_kernel.js?v=9.0';
 import { solveWfc3D, generateWfc3DStructure, validateTileset, DEFAULT_WFC3D_TILESET } from './cics_wfc3d_solver.js?v=9.0';
 import {
+  COHERENT_WFC_MODULES,
+  socketsCompatible,
+  rotateSocketsY,
+  buildCoherentPrototypeTable,
+  solveCoherentWfc3D,
+  placeAndAutoConnect,
+  verifyCoexistenceAndConnectivity,
+  generateCoherentWfcCityBlock,
+  generateWfcModuleMuseum,
+} from './cics_coherent_wfc.js?v=9.0';
+import {
   createWorldPipelineDAG,
   generateCausalWorldEcosystem,
   expandExistingCity,
@@ -56,6 +67,15 @@ export {
   generateWfc3DStructure,
   validateTileset,
   DEFAULT_WFC3D_TILESET,
+  COHERENT_WFC_MODULES,
+  socketsCompatible,
+  rotateSocketsY,
+  buildCoherentPrototypeTable,
+  solveCoherentWfc3D,
+  placeAndAutoConnect,
+  verifyCoexistenceAndConnectivity,
+  generateCoherentWfcCityBlock,
+  generateWfcModuleMuseum,
   createWorldPipelineDAG,
   generateCausalWorldEcosystem,
   expandExistingCity,
@@ -358,6 +378,8 @@ export function generateCicsStructure(params) {
     };
   }
   if (params.type === 'wfc3d') return generateWfc3DStructure(params);
+  if (params.type === 'coherent_city') return generateCoherentWfcCityBlock(params);
+  if (params.type === 'wfc_museum') return generateWfcModuleMuseum(params);
   if (params.type === 'causal_world') return generateCausalWorldEcosystem(params);
   if (params.type === 'sdf_cave') return generateSdfCaveSystem(params);
   return generateProceduralBuilding(params);
