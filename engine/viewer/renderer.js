@@ -82,8 +82,9 @@ import {
   createNoirAmbientAudio,
   initNoirDreamUI,
   NOIR_OBJECTIVES,
-} from '/js/noir_dream_level.js?v=7.9';
-import { enforceGlobalSceneCoherence } from '/js/cuanda_coherence_engine.js?v=7.9';
+} from '/js/noir_dream_level.js?v=8.0';
+import { enforceGlobalSceneCoherence } from '/js/cuanda_coherence_engine.js?v=8.0';
+import { initLiveTestAuditorUI } from '/js/live_test_auditor_ui.js?v=8.0';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -3084,7 +3085,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
   window.addEventListener('keydown', (e) => {
     const tag = document.activeElement && document.activeElement.tagName;
-    if (tag === 'TEXTAREA' || tag === 'INPUT' || userReportUI.isOpen()) return;
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT' || userReportUI.isOpen()) return;
     const code = e.code;
     if (code === 'Digit0' || code === 'Numpad0') {
       e.preventDefault();
@@ -3096,6 +3097,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     if (code === 'F4') { e.preventDefault(); if (sicsInspector) sicsInspector.toggle(); return; }
     if (code === 'F5') { e.preventDefault(); if (perfProfiler) perfProfiler.toggle(); return; }
     if (code === 'F6') { e.preventDefault(); if (vfxStudio) vfxStudio.toggle(); return; }
+    if (code === 'F8') { e.preventDefault(); if (liveTestAuditor) liveTestAuditor.toggle(); return; }
     if (code === 'Space' && !keys.has('Space')) { queuedJump = true; e.preventDefault(); }
     if (code === 'KeyE' && !keys.has('KeyE')) queuedInteract = true;
     if (code === 'KeyV' && !keys.has('KeyV')) {
@@ -3328,6 +3330,36 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   });
   const btnVfx = document.getElementById('btn-vfx');
   if (btnVfx) btnVfx.addEventListener('click', () => vfxStudio.toggle());
+
+  // Real-Time Live Test Runner & Human Audit Center ([F8])
+  const liveTestAuditor = initLiveTestAuditorUI({
+    getSceneData: () => sceneData,
+    getPlayer: () => player,
+    isNoirActive: () => noirDreamActive,
+    getNoirDream: () => noirDream,
+    getSokoban: () => sokobanSanctuary,
+    getVfxEngine: () => vfxEngine,
+    getFps: () => fpsVal,
+    getAnimState: () => ({
+      activeClip: (player.animState && player.animState.activeClipName) || player.posture || 'idle',
+    }),
+    enterNoir: () => enterNoirDreamLevel(),
+    exitNoir: () => exitNoirDreamLevel(),
+    teleportPlayer: (x, y, z, yaw = 0, camPitch = -0.15) => {
+      player.x = x; player.y = y; player.z = z;
+      player.vx = 0; player.vy = 0; player.vz = 0;
+      player.yaw = yaw; player.camYaw = yaw; player.camPitch = camPitch;
+      player.grounded = true;
+      player.posture = 'standing';
+      player.crouching = false;
+      player.kneeling = false;
+      player.pushing = false;
+      player.pushSurface = null;
+      player.camMode = 'third_person';
+    },
+  });
+  const btnLiveTests = document.getElementById('btn-live-tests');
+  if (btnLiveTests) btnLiveTests.addEventListener('click', () => liveTestAuditor.toggle());
   const btnPuzzle = document.getElementById('btn-puzzle');
   if (btnPuzzle) btnPuzzle.addEventListener('click', () => {
     if (noirDreamActive) exitNoirDreamLevel();

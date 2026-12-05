@@ -1365,6 +1365,45 @@ void EngineServer::handle_client(int client_fd) {
         return;
     }
 
+    if (method == "POST" && path == "/api/test-audit/report") {
+        std::error_code ec;
+        std::filesystem::create_directories("sessions", ec);
+        std::string line = body;
+        for (char& ch : line) {
+            if (ch == '\r' || ch == '\n') ch = ' ';
+        }
+        std::ofstream ofs("sessions/human_test_audits.jsonl", std::ios::app);
+        if (ofs.is_open()) {
+            ofs << line << "\n";
+            ofs.close();
+            send_text(client_fd, 200, "OK", "application/json",
+                      "{\"ok\":true,\"path\":\"sessions/human_test_audits.jsonl\"}", config_.cors_origin);
+        } else {
+            send_text(client_fd, 500, "Internal Server Error", "application/json",
+                      "{\"ok\":false,\"error\":\"Failed to write sessions/human_test_audits.jsonl\"}", config_.cors_origin);
+        }
+        return;
+    }
+
+    if (method == "GET" && path == "/api/test-audit/reports") {
+        std::ifstream ifs("sessions/human_test_audits.jsonl");
+        std::ostringstream oss;
+        oss << "{\"ok\":true,\"reports\":[";
+        bool first = true;
+        if (ifs.is_open()) {
+            std::string ln;
+            while (std::getline(ifs, ln)) {
+                if (ln.empty()) continue;
+                if (!first) oss << ",";
+                oss << ln;
+                first = false;
+            }
+        }
+        oss << "]}";
+        send_text(client_fd, 200, "OK", "application/json", oss.str(), config_.cors_origin);
+        return;
+    }
+
     if (method == "GET" && path == "/api/cors/sessions") {
         send_text(client_fd, 200, "OK", "application/json", obs_store_.list_sessions_json(), config_.cors_origin);
         return;

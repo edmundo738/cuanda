@@ -86,14 +86,55 @@ await test('GLOBAL-02: Noir Dream Level #1 passes 8/8 Global Probes + 11/11 SICS
 await test('GLOBAL-03: Global Coherence Engine is wired natively into renderer.js for BOTH Main Map & Noir Dream + served HTTP 200', async () => {
   const rendJs = fs.readFileSync('engine/viewer/renderer.js', 'utf8');
   const idxHtml = fs.readFileSync('engine/viewer/index.html', 'utf8');
-  assert.ok(idxHtml.includes('/renderer.js?v=7.9'), 'index.html loads /renderer.js?v=7.9');
-  assert.ok(rendJs.includes("from '/js/cuanda_coherence_engine.js?v=7.9'"), 'renderer.js imports cuanda_coherence_engine.js');
+  assert.ok(idxHtml.includes('/renderer.js?v=8.0'), 'index.html loads /renderer.js?v=8.0');
+  assert.ok(idxHtml.includes('id="btn-live-tests"'), 'index.html exposes #btn-live-tests [F8] button');
+  assert.ok(rendJs.includes("from '/js/cuanda_coherence_engine.js?v=8.0'"), 'renderer.js imports cuanda_coherence_engine.js');
+  assert.ok(rendJs.includes("from '/js/live_test_auditor_ui.js?v=8.0'"), 'renderer.js imports live_test_auditor_ui.js');
   assert.ok(rendJs.includes('enforceGlobalSceneCoherence(sceneData'), 'renderer.js enforces Global Coherence on Main Map');
   assert.ok(rendJs.includes('window.__CUANDA_COHERENCE__'), 'renderer.js exposes live global coherence report');
 
-  const r = await httpGet('http://127.0.0.1:8080/js/cuanda_coherence_engine.js?v=7.9');
-  assert.equal(r.status, 200, 'Live server serves /js/cuanda_coherence_engine.js?v=7.9');
+  const r = await httpGet('http://127.0.0.1:8080/js/cuanda_coherence_engine.js?v=8.0');
+  assert.equal(r.status, 200, 'Live server serves /js/cuanda_coherence_engine.js?v=8.0');
   assert.ok(r.body.includes('enforceGlobalSceneCoherence'), 'Served module exports enforceGlobalSceneCoherence');
+
+  const rUi = await httpGet('http://127.0.0.1:8080/js/live_test_auditor_ui.js?v=8.0');
+  assert.equal(rUi.status, 200, 'Live server serves /js/live_test_auditor_ui.js?v=8.0');
+  assert.ok(rUi.body.includes('Relatar Erro / Problema'), 'Live test auditor exposes per-test Report Error button');
+});
+
+await test('GLOBAL-04: Live C++20 server /api/test-audit/report & /api/test-audit/reports persistence roundtrip works', async () => {
+  const probePayload = JSON.stringify({
+    reportId: 'selftest_probe_tmp',
+    testId: 'GPROBE-01',
+    humanVerdict: 'Selftest connectivity check',
+    severity: 'AJUSTE',
+  });
+  const postRes = await new Promise((resolve, reject) => {
+    const req = http.request(
+      'http://127.0.0.1:8080/api/test-audit/report',
+      { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(probePayload) } },
+      (res) => {
+        let body = '';
+        res.on('data', (c) => (body += c));
+        res.on('end', () => resolve({ status: res.statusCode, body }));
+      },
+    );
+    req.on('error', reject);
+    req.write(probePayload);
+    req.end();
+  });
+  assert.equal(postRes.status, 200, 'POST /api/test-audit/report returns HTTP 200');
+  const getRes = await httpGet('http://127.0.0.1:8080/api/test-audit/reports');
+  assert.equal(getRes.status, 200, 'GET /api/test-audit/reports returns HTTP 200');
+  const parsed = JSON.parse(getRes.body);
+  assert.equal(parsed.ok, true);
+  assert.ok(parsed.reports.some((r) => r.reportId === 'selftest_probe_tmp'), 'Saved report readable via GET /api/test-audit/reports');
+  // Clean up synthetic selftest line so sessions/human_test_audits.jsonl stays 100% real human reports only
+  const logPath = 'sessions/human_test_audits.jsonl';
+  if (fs.existsSync(logPath)) {
+    const kept = fs.readFileSync(logPath, 'utf8').split('\n').filter((l) => l && !l.includes('selftest_probe_tmp'));
+    fs.writeFileSync(logPath, kept.length ? kept.join('\n') + '\n' : '');
+  }
 });
 
 console.log(`\nResult: ${passed}/${passed + failed} Global Coherence Engine tests passed.`);
