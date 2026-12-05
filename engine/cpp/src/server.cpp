@@ -1028,6 +1028,28 @@ void EngineServer::handle_client(int client_fd) {
         return;
     }
 
+    if (method == "GET" && path.rfind("/assets/racing_cars/", 0) == 0) {
+        std::string rel = path.substr(20); // e.g. "race.glb" or "ASSET_MANIFEST.json"
+        bool safe = !rel.empty() && rel.find("..") == std::string::npos &&
+                    rel.find('/') == std::string::npos && rel.find('\\') == std::string::npos;
+        if (!safe) {
+            send_text(client_fd, 400, "Bad Request", "application/json",
+                      "{\"ok\":false,\"code\":\"INVALID_ASSET_PATH\"}", config_.cors_origin);
+            return;
+        }
+        std::vector<uint8_t> bytes;
+        if (read_file_bytes(config_.repo_root + "/assets/racing_cars/" + rel, bytes)) {
+            std::string mime = "application/octet-stream";
+            if (rel.size() > 4 && rel.substr(rel.size() - 4) == ".glb") mime = "model/gltf-binary";
+            else if (rel.size() > 5 && rel.substr(rel.size() - 5) == ".json") mime = "application/json";
+            send_http(client_fd, 200, "OK", mime, bytes.data(), bytes.size(), config_.cors_origin, "public, max-age=3600");
+        } else {
+            send_text(client_fd, 404, "Not Found", "application/json",
+                      "{\"ok\":false,\"code\":\"ASSET_NOT_FOUND\"}", config_.cors_origin);
+        }
+        return;
+    }
+
     if (method == "GET" && path.rfind("/api/studio/model/", 0) == 0) {
         std::string fn = path.substr(18);
         if (!is_safe_model_filename(fn)) {
@@ -1413,6 +1435,7 @@ void EngineServer::handle_client(int client_fd) {
             {"assets/house_pack/models", "/assets/house_pack/models/"},
             {"assets/props/nsambo", "/assets/props/nsambo/"},
             {"assets/studio_models", "/assets/studio_models/"},
+            {"assets/racing_cars", "/assets/racing_cars/"},
         };
         std::error_code ec;
         for (const auto& d : dirs) {

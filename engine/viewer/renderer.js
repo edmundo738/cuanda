@@ -90,6 +90,7 @@ import { initCuandaEditor } from '/js/cuanda_editor.js?v=9.0';
 import { createTerrainSplatRenderer } from '/js/terrain_splat_renderer.js?v=9.0';
 import { createGamepadController } from '/js/gamepad_controller.js?v=9.0';
 import { initGamepadUI } from '/js/gamepad_ui.js?v=9.0';
+import { createRingRacersMode } from '/js/ring_racers_mode.js?v=9.0';
 import { createVfxEngine } from '/js/vfx_engine.js?v=7.7';
 import { initVfxStudioUI } from '/js/vfx_studio_ui.js?v=7.7';
 import {
@@ -243,6 +244,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
   // Standalone Noir Dream Level ("O Primeiro Sonho — VIVA!") state & dynamic streetlight buffers
   let noirDreamActive = false;
+  let ringRacersActive = false;
+  let ringRacers = null;
+  let savedMainSceneBeforeRace = null;
+  let queuedRingPower = false;
   let noirDream = null;
   let noirAudio = null;
   let noirUI = null;
@@ -1824,7 +1829,9 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   function renderGlbPropList(list, forceDynamicMat = false) {
     if (!list || list.length === 0) return;
     const culler = activePass === 'shadow' ? shadowFrustum : camFrustum;
-    const maxDist = Math.min(apa.profile.maxDrawDist, activePass === 'shadow' ? 42 : 95);
+    const maxDist = ringRacersActive
+      ? (activePass === 'shadow' ? 85 : 260)
+      : Math.min(apa.profile.maxDrawDist, activePass === 'shadow' ? 42 : 95);
     const maxDistSq = maxDist * maxDist;
     const cx = curEyePos[0], cy = curEyePos[1], cz = curEyePos[2];
 
@@ -1855,6 +1862,8 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       if (!m) {
         m = mat4.translate(px, py, pz);
         if (item.rotY) m = mat4.mul(m, mat4.rotateY(item.rotY));
+        if (item.rotX) m = mat4.mul(m, mat4.rotateX(item.rotX));
+        if (item.rotZ) m = mat4.mul(m, mat4.rotateZ(item.rotZ));
         m = mat4.mul(m, mat4.scale(sc, sc, sc));
         item._cachedMat = m;
       }
@@ -1896,6 +1905,20 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
   }
 
   function renderNoirGlbProps() {
+    if (ringRacersActive && ringRacers) {
+      renderGlbPropList(ringRacers.getDynamicGlbProps(), true);
+      if (activePass !== 'shadow') {
+        for (const de of ringRacers.getDynamicEntities()) {
+          if (de.isGlass) continue;
+          const [px, py, pz] = de.pos;
+          const [sx, sy, sz] = de.size;
+          let m = mat4.translate(px, py + sy * 0.5, pz);
+          if (de.rotation_y) m = mat4.mul(m, mat4.rotateY(de.rotation_y));
+          m = mat4.mul(m, mat4.scale(sx, sy, sz));
+          drawVAO(unitBoxVAO, m, 0, de.color || [1, 1, 1], [1, 1], 0, [sx, sy, sz], de.emissive || 0, false, null, false, de.pbrMat || null);
+        }
+      }
+    }
     if (noirDreamActive && noirDream && noirDream.glbProps && noirDream.glbProps.length > 0) {
       renderGlbPropList(noirDream.glbProps, Boolean(typeof cuandaEditor !== 'undefined' && cuandaEditor && cuandaEditor.isEditMode()));
     }
@@ -3199,7 +3222,10 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       player.vz = dzR * 4.55;
       triggerPlayerAction(player, 'roll', anaAnimPack, { duration: 0.72, eventText: 'Esquiva: Roll!' });
     }
-    if (code === 'KeyF' && !keys.has('KeyF')) performPlayerPunch();
+    if (code === 'KeyF' && !keys.has('KeyF')) {
+      if (ringRacersActive) queuedRingPower = true;
+      else performPlayerPunch();
+    }
     if (code === 'KeyK' && !keys.has('KeyK') && player.posture === 'standing') {
       triggerPlayerAction(player, 'kick', anaAnimPack, { duration: 0.56, eventText: 'Ataque: Kick!' });
     }
@@ -3564,6 +3590,68 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     player.lastEvent = '🧩 Bem-vinda ao Santuário Sokoban 3D! Empurra as caixas para os alvos dourados.';
     if (sokobanHud) { sokobanHud.setVisible(true); sokobanHud.update(); }
   });
+
+  function enterRingRacersMode() {
+    if (ringRacersActive) return;
+    if (noirDreamActive) exitNoirDreamLevel();
+    if (!sceneData) return;
+    savedMainSceneBeforeRace = sceneData;
+    if (!ringRacers) {
+      ringRacers = createRingRacersMode({
+        getGamepad: () => gamepadCtrl,
+        getVfxEngine: () => vfxEngine,
+        onExit: () => exitRingRacersMode(),
+      });
+      window.__CUANDA_RING_RACERS__ = ringRacers;
+    }
+    // Pre-load all 4 CC0 Kenney racing GLB vehicles + safety cone immediately!
+    for (const k of ['race', 'race-future', 'sedan-sports', 'hatchback-sports', 'cone']) {
+      loadEditorGlbAsset(k, `/assets/racing_cars/${k}.glb`);
+    }
+    ringRacersActive = true;
+    ringRacers.setActive(true);
+    sceneData = ringRacers.buildSceneData();
+    rebuildSpatialAndBatches();
+    vfxEngine.clearAll();
+    // Hide standard exploration overlays while Arcade Racing HUD is active
+    for (const id of ['hud-top', 'hud-right', 'npc-box', 'crosshair', 'event-banner']) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = 'none';
+    }
+    if (sokobanHud) sokobanHud.setVisible(false);
+    const btnRR = document.getElementById('btn-ring-racers');
+    if (btnRR) btnRR.textContent = '🏠 Sair Ring Racers';
+  }
+
+  function exitRingRacersMode() {
+    if (!ringRacersActive) return;
+    ringRacersActive = false;
+    if (ringRacers) ringRacers.setActive(false);
+    if (savedMainSceneBeforeRace) {
+      sceneData = savedMainSceneBeforeRace;
+      savedMainSceneBeforeRace = null;
+      rebuildSpatialAndBatches();
+    }
+    for (const id of ['hud-top', 'hud-right', 'npc-box', 'crosshair', 'event-banner']) {
+      const el = document.getElementById(id);
+      if (el) el.style.display = '';
+    }
+    const btnRR = document.getElementById('btn-ring-racers');
+    if (btnRR) btnRR.textContent = '🏁 Ring Racers';
+  }
+
+  const btnRingRacers = document.getElementById('btn-ring-racers');
+  if (btnRingRacers) btnRingRacers.addEventListener('click', () => {
+    if (ringRacersActive) exitRingRacersMode(); else enterRingRacersMode();
+  });
+  const btnRingRacersSplash = document.getElementById('btn-ring-racers-splash');
+  if (btnRingRacersSplash) {
+    btnRingRacersSplash.addEventListener('click', () => {
+      const ov = document.getElementById('click-overlay');
+      if (ov) ov.style.display = 'none';
+      enterRingRacersMode();
+    });
+  }
 
   function enterNoirDreamLevel() {
     if (noirDreamActive) return;
@@ -3973,7 +4061,16 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     const sprint = kbSprint || gp.sprint;
     const anaRigModel = riggedNpcModels[2] || null;
 
-    if (!simPaused) {
+    let rrCam = null;
+    if (ringRacersActive && ringRacers && !simPaused) {
+      simTime += dt;
+      rrCam = ringRacers.step(dt, keys, gp, {
+        usePower: queuedInteract || queuedRingPower,
+        strike: queuedInteract || queuedRingPower,
+      });
+      queuedJump = false; queuedInteract = false; queuedGrab = false; queuedCrouch = false; queuedRingPower = false;
+      ticksThisFrame = 1;
+    } else if (!simPaused) {
       simTime += dt;
       if (keys.has('KeyW') || keys.has('ArrowUp')) fIn += 1;
       if (keys.has('KeyS') || keys.has('ArrowDown')) fIn -= 1;
@@ -4112,9 +4209,9 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     // Advance World Clock (Game Time & Simulation Time STOP when paused; Real Session Time ALWAYS advances!)
     worldClock.step(dt, ticksThisFrame);
 
-    // Use Cinematic Crane-Up Camera during Noir Dream "VIVA!" Finale; otherwise normal orbital/1P/free camera
+    // Use Dedicated Racing/Arena Camera in Ring Racers, Crane-Up in Noir Finale, otherwise normal camera
     const noirCam = (noirDreamActive && noirDream) ? noirDream.getCinematicCamera(player) : null;
-    const cam = noirCam || updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
+    const cam = rrCam || noirCam || updatePlayerCamera(player, sceneData, simPaused ? 0 : dt);
     curEyePos = cam.eye;
 
     // Step CuandaVFX Pro (Volumetric 3D Fire/Steam/Explosions + GPU Particles + Fractal Lightning)
@@ -4192,7 +4289,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
     let shadowSkipped = false;
 
     // Camera projection + Frustum planes (extracted ONCE per frame, zero GC!)
-    const proj = mat4.perspective(66 * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, 220);
+    const proj = mat4.perspective((ringRacersActive ? 72 : 66) * Math.PI / 180, canvas.width / Math.max(1, canvas.height), 0.08, ringRacersActive ? 420 : 220);
     const view = mat4.lookAt(cam.eye, cam.target, [0, 1, 0]);
     curVP = mat4.mul(proj, view);
     const invVP = mat4.invert(curVP);
@@ -4206,8 +4303,11 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
 
     // Basic Day/Night Cycle sky & sun offset from WorldClock
     const dayNight = worldClock.getDayNightState();
-    const shX = player.camMode === 'free_cam' ? cam.eye[0] : player.x;
-    const shZ = player.camMode === 'free_cam' ? cam.eye[2] : player.z;
+    const rrAnchor = (ringRacersActive && ringRacers)
+      ? (ringRacers.getStage() === 'arena' ? ringRacers.track.arenaCenter : [ringRacers.getRaceState().racers[0].x, 0, ringRacers.getRaceState().racers[0].z])
+      : null;
+    const shX = rrAnchor ? rrAnchor[0] : (player.camMode === 'free_cam' ? cam.eye[0] : player.x);
+    const shZ = rrAnchor ? rrAnchor[2] : (player.camMode === 'free_cam' ? cam.eye[2] : player.z);
     const lightView = mat4.lookAt(
       [shX + dayNight.sunOffset[0], dayNight.sunOffset[1], shZ + dayNight.sunOffset[2]],
       [shX, 0, shZ], [0, 1, 0]
@@ -4374,7 +4474,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       for (let i = 0; i < nonInst.length; i++) renderEntity(nonInst[i]);
       for (let i = 0; i < focusedFallback.length; i++) renderEntity(focusedFallback[i]);
       renderNoirGlbProps();
-      if (!noirDreamActive) {
+      if (!ringRacersActive && !noirDreamActive) {
         renderStaticGlbProps();
         renderDynamicProps();
         for (const n of npcs) {
@@ -4384,7 +4484,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       }
 
       // 2d. ALL GPU-skinned characters in ONE batched skinMainProg pass!
-      if (beginSkinnedPass()) {
+      if (!ringRacersActive && beginSkinnedPass()) {
         if (!noirDreamActive) {
           for (const n of npcs) {
             if (riggedNpcModels[n.id] && n.rigSkinFlat) {

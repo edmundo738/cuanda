@@ -1,0 +1,24 @@
+{
+  "collection": "Cuanda Ring Racers — CC0 Racing Vehicle Library",
+  "source_repository": "https://github.com/Hidencod/tge-assets (Kenney Car Kit)",
+  "original_author": "Kenney (kenney.nl)",
+  "license": "CC0 1.0 Universal (Public Domain — Commercial Use Permitted)",
+  "attribution_required": false,
+  "coordinate_convention": {
+    "forward_axis": "+Z",
+    "ground_contact_y": 0.0,
+    "recommended_scale": 1.38
+  },
+  "assets": [
+    { "key": "race", "file": "race.glb", "name": "Apex Formula GT", "triangles": 1952, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "race-future", "file": "race-future.glb", "name": "Kwanza Hyper-X", "triangles": 2068, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "sedan-sports", "file": "sedan-sports.glb", "name": "Luanda Turbo GT", "triangles": 2088, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "hatchback-sports", "file": "hatchback-sports.glb", "name": "Namibe Rally RS", "triangles": 2088, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "kart-oobi", "file": "kart-oobi.glb", "name": "Oobi Arcade Kart", "triangles": 2884, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "kart-oodi", "file": "kart-oodi.glb", "name": "Oodi Arcade Kart", "triangles": 2726, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "police", "file": "police.glb", "name": "Interceptor V8", "triangles": 2304, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "taxi", "file": "taxi.glb", "name": "Express Taxi GT", "triangles": 2072, "format": "GLB", "has_separate_wheels": true, "license": "CC0", "status": "integrated" },
+    { "key": "cone", "file": "cone.glb", "name": "Track Safety Cone", "triangles": 172, "format": "GLB", "has_separate_wheels": false, "license": "CC0", "status": "integrated" },
+    { "key": "wheel-racing", "file": "wheel-racing.glb", "name": "Racing Slick Wheel", "triangles": 332, "format": "GLB", "has_separate_wheels": false, "license": "CC0", "status": "integrated" }
+  ]
+}
