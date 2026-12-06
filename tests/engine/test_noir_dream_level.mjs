@@ -268,7 +268,8 @@ await test('NOIR-09: Standalone UI integration & Live HTTP 200 verification', as
   const rendJs = fs.readFileSync(path.join(REPO, 'engine/viewer/renderer.js'), 'utf8');
   assert.ok(idxHtml.includes('id="btn-noir"'), 'index.html includes #btn-noir switcher');
   assert.ok(idxHtml.includes('id="btn-noir-splash"'), 'index.html includes #btn-noir-splash direct dream launcher');
-  assert.ok(idxHtml.includes('/renderer.js?v=9.0'), 'index.html loads /renderer.js?v=9.0');
+  assert.ok(idxHtml.includes('/js/viewer_boot.js'), 'index.html loads viewer boot');
+  assert.ok(fs.readFileSync('engine/viewer/js/viewer_boot.js','utf8').includes('/renderer.js?v=9.1'), 'boot defaults to WebGL renderer');
   assert.ok(rendJs.includes('function enterNoirDreamLevel()'), 'renderer.js defines enterNoirDreamLevel()');
   assert.ok(rendJs.includes('function exitNoirDreamLevel()'), 'renderer.js defines exitNoirDreamLevel()');
   assert.ok(rendJs.includes("from '/js/noir_dream_level.js?v=9.0'"), 'renderer.js imports noir_dream_level.js?v=9.0');

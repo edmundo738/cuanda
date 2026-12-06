@@ -72,9 +72,23 @@ export function createRampGeometry(dir = 0) {
   return geometry;
 }
 
-// Visual of the door leaf. Interaction and collision are not ported.
+// Door visuals; local interaction and collision are handled separately.
 export function createDoorVisual(e, makeMaterial = boxMaterial) {
   const [sx, sy, sz] = e.size;
+  if (e.garageDoor) {
+    const root = new THREE.Group(); root.name=e.entity_id || e.name || '';
+    root.position.set(e.pos[0], (e.closedY ?? e.pos[1]) + ((e.animAngle || 0) / 1.54) * Math.max(2.1, sy - .15), e.pos[2]);
+    const geo=new THREE.BoxGeometry(1,1,1), mat=makeMaterial(e);
+    const glass=makeMaterial({kind:11,isGlass:true,alpha:.28,color:[.82,.94,1],pbrMat:'pbr_glass'});
+    const metal=makeMaterial({kind:0,color:[.46,.50,.56],pbrMat:'pbr_metal'});
+    const part=(x,y,z,w,h,d,m) => { if(w<=0||h<=0||d<=0)return;
+      const mesh=new THREE.Mesh(geo,m); mesh.position.set(x,y+h/2,z);mesh.scale.set(w,h,d);root.add(mesh); };
+    part(0,0,0,sx,sy*.72,sz,mat); part(0,sy*.90,0,sx,sy*.10,sz,mat);
+    part(0,sy*.72,-sz*.46,sx,sy*.18,sz*.08,mat); part(0,sy*.72,sz*.46,sx,sy*.18,sz*.08,mat);
+    part(0,sy*.72,0,sx,sy*.18,Math.min(.08,sz),glass);
+    for(const r of [.22,.45,.68])part(0,sy*r,0,sx+.02,.025,Math.max(.01,sz-.08),metal);
+    return root;
+  }
   const zAligned = sz > sx;
   const length = zAligned ? sz : sx;
   const hingeSign = e.hingeSide === 1 ? 1 : -1;
@@ -168,9 +182,10 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial, aut
     originals.set(e.id, originals.has(e.id) ? null : e.entity_id);
   }
   const mirrorEntries = new Map();
+  const doorEntries = [];
   function register(e, entry) {
     if (originals.get(e.id) !== e.entity_id || mirrorEntries.has(e.id)) return;
-    mirrorEntries.set(e.id, {entityId:e.entity_id, tag:e.tag, ...entry});
+    mirrorEntries.set(e.id, Object.assign(entry, {entityId:e.entity_id, tag:e.tag}));
   }
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xabc9e2);
@@ -186,7 +201,7 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial, aut
     if ([5,6,7,'table','chair','bed'].includes(e.kind) && validBox(e) && !(e.mesh_index >= 0)) {
       const visual = createFurnitureVisual(e, materialFactory); root.add(visual);
       register(e, {type:'furniture', visual, move(pos, yaw) {
-        visual.position.set(...pos);
+        visual.position.set(...pos); e.pos = [...pos]; e.rotation_y = yaw;
         const chair=e.kind===6 || e.kind==='chair', bed=e.kind===7 || e.kind==='bed';
         visual.rotation.y = chair ? -yaw : (bed && e.houseZone ? -yaw : yaw);
       }});
@@ -196,8 +211,9 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial, aut
       const visual = createDoorVisual(e, materialFactory); root.add(visual);
       const angle = Number.isFinite(e.animAngle) ? e.animAngle : 0;
       const swing = e.swingSign === -1 ? -1 : 1;
-      register(e, {type:'door', visual, swing, angle, targetAngle:e.state_open ? 1.54 : 0,
-        move() { /* Doors are anchored; server moves are not mirrored. */ }});
+      const doorEntry = {type:'door', visual, swing, angle, targetAngle:e.state_open ? 1.54 : 0, entity:e, serverOpen:!!e.state_open,
+        move() { /* Doors are anchored; server moves are not mirrored. */ }};
+      doorEntries.push(doorEntry); register(e, doorEntry);
       report.doors++; continue;
     }
     if ((e.kind === 4 || e.kind === 'ramp') && validBox(e)) {
@@ -218,7 +234,7 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial, aut
       mesh.position.set(...e.pos); mesh.rotation.y = e.rotation_y || 0;
       mesh.scale.setScalar(Number.isFinite(e.glb_scale) ? e.glb_scale : 1);
       root.add(mesh);
-      register(e, {type:'mesh', visual:mesh, move(pos, yaw) { mesh.position.set(...pos); mesh.rotation.y=yaw; }});
+      register(e, {type:'mesh', visual:mesh, move(pos, yaw) { mesh.position.set(...pos); mesh.rotation.y=yaw; e.pos = [...pos]; e.rotation_y = yaw; }});
       report.meshes++; continue;
     }
     if (e.signSpec || (e.kind !== 0 && e.kind !== 'box' && e.kind !== 11) || e.mesh_index >= 0 || !validBox(e)) {
@@ -238,6 +254,7 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial, aut
       dummy.rotation.set(0, e.rotation_y || 0, 0); dummy.scale.set(...e.size); dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
       register(e, {type:'box', visual:mesh, move(pos, yaw) {
+        e.pos = [...pos]; e.rotation_y = yaw;
         dummy.position.set(pos[0], pos[1] + e.size[1] / 2, pos[2]);
         dummy.rotation.set(0, yaw, 0); dummy.scale.set(...e.size); dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix); mesh.instanceMatrix.needsUpdate = true;
@@ -250,5 +267,5 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial, aut
     root.add(mesh);
   }
   report.batches = groups.size;
-  return {scene, root, report, mirrorEntries};
+  return {scene, root, report, mirrorEntries, doorEntries};
 }

@@ -188,7 +188,10 @@ await test('SOKO-06: Live HTTP server serves Continuous AAA Sokoban (?v=6.6)', a
 
   const r3 = await httpGet('http://127.0.0.1:8080/');
   assert.equal(r3.status, 200);
-  assert.ok(r3.body.includes('/renderer.js?v=9.0'));
+  assert.ok(r3.body.includes('/js/viewer_boot.js'));
+  const boot = await httpGet('http://127.0.0.1:8080/js/viewer_boot.js');
+  assert.equal(boot.status, 200);
+  assert.ok(boot.body.includes('/renderer.js?v=9.1'));
 });
 
 await test('SOKO-07: Regression guard — all active crates stay grounded at y=0.02 with finite XYZ & zero targetPos conflict', () => {

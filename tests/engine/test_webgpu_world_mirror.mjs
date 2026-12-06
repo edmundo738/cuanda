@@ -12,6 +12,7 @@ const entities = [
 ];
 const meshes=[{positions:[0,0,0,1,0,0,0,1,0],indices:[0,1,2]}];
 const input=structuredClone(entities);
+const original=JSON.stringify(input);
 const built=createThreeScene({entities:[...entities,{id:6,entity_id:'generated',kind:2,pos:[0,0,2],size:[1,2,.1]}],meshes}, {authoritativeEntities:input});
 const mirror=createWorldMirror(7,built.mirrorEntries);
 assert.equal(mirror.entries.has(6),false);
@@ -41,5 +42,7 @@ stepWorldMirror(mirror,1);assert.equal(mirror.entries.get(1).visual.rotation.y,1
 assert.deepEqual(mirror.entries.get(2).visual.position.toArray(),[4,1,2]);
 assert.equal(applyWorldSnapshot(mirror,{...state,scene_epoch:8,tick:1}),'scene_changed');
 assert.equal(applyWorldSnapshot(mirror,{...state,tick:12}),'stale');
-assert.deepEqual(input,entities,'original scene is not mutated');
+assert.equal(JSON.stringify(input),original,'original scene is not mutated');
+assert.deepEqual(entities[1].pos,[4,1,2], 'local collision scene follows the visual');
+assert.equal(entities[0].state_open,true);
 console.log('PASS read-only server object transforms, door easing, identity, epochs and stale/invalid snapshots');

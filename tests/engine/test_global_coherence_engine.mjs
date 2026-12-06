@@ -86,7 +86,8 @@ await test('GLOBAL-02: Noir Dream Level #1 passes 8/8 Global Probes + 11/11 SICS
 await test('GLOBAL-03: Global Coherence Engine is wired natively into renderer.js for BOTH Main Map & Noir Dream + served HTTP 200', async () => {
   const rendJs = fs.readFileSync('engine/viewer/renderer.js', 'utf8');
   const idxHtml = fs.readFileSync('engine/viewer/index.html', 'utf8');
-  assert.ok(idxHtml.includes('/renderer.js?v=9.0'), 'index.html loads /renderer.js?v=9.0');
+  assert.ok(idxHtml.includes('/js/viewer_boot.js'), 'index.html loads viewer boot');
+  assert.ok(fs.readFileSync('engine/viewer/js/viewer_boot.js','utf8').includes('/renderer.js?v=9.1'), 'boot defaults to WebGL renderer');
   assert.ok(idxHtml.includes('id="btn-live-tests"'), 'index.html exposes #btn-live-tests [F8] button');
   assert.ok(rendJs.includes("from '/js/cuanda_coherence_engine.js?v=9.0'"), 'renderer.js imports cuanda_coherence_engine.js');
   assert.ok(rendJs.includes("from '/js/live_test_auditor_ui.js?v=9.0'"), 'renderer.js imports live_test_auditor_ui.js');

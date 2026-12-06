@@ -1,89 +1,107 @@
 # Migração WebGPU: prévia experimental
 
-A aplicação principal continua em WebGL2. O botão **WebGPU experimental** ou
-`/?renderer=webgpu` abre uma prévia isolada de Three.js r187 (`0.187.0`), sem
-alterar o jogo, física, API ou dados do servidor. O renderer inicializa WebGPU
-quando disponível; o próprio Three.js usa WebGL2 se não conseguir inicializá-lo.
-O painel identifica o backend selecionado. Para testar o fallback explicitamente:
-`/?renderer=webgpu&forceWebGL=1`. Um contexto seguro (HTTPS ou localhost) é
-necessário para WebGPU. Se o dispositivo for perdido depois da inicialização, a
-prévia informa o erro e oferece navegação para o fallback ou o jogo atual.
+O jogo principal permanece em WebGL2. `/?renderer=webgpu` abre a prévia
+Three.js r187 com WebGPU quando disponível e fallback WebGL2 caso contrário.
+`/?renderer=webgpu&forceWebGL=1` força o fallback. A prévia requer contexto
+seguro para WebGPU (HTTPS ou localhost) e informa se o dispositivo for perdido.
 
-## O que foi implementado
+## Implementado
 
-- Composição independente da cena base recebida do servidor, casa WFC, instalação
-  e geometria do Sokoban, reutilizando os geradores e a passagem de coerência;
-  os dados recebidos não são alterados nem gravados no servidor.
-- Three.js: lotes de caixas instanciadas, rampas nas quatro direções, vidros,
-  folhas de portas e móveis compostos, malhas base da API e câmara livre.
-  Porta de garagem e algumas variantes de mobiliário são simplificadas. Não há
-  interações na prévia.
-- A prévia carrega os modelos GLB estáticos da casa com GLTFLoader e reutiliza
-  texturas procedurais e imagens albedo/normais do projeto. O mapeamento de UV,
-  iluminação e materiais ainda não corresponde exatamente ao shader WebGL2. O
-  painel conta itens não portados e falhas de carregamento.
-- Ana é apresentada como espelho de leitura do NPC do servidor: o GLB tem um
-  rig Cúanda próprio, convertido para `SkinnedMesh`, e usa as matrizes e clips
-  do runtime existente. A posição é obtida de `/api/state`, sem enviar comandos
-  de jogador; não há IK, posse de objetos ou interação. Estados antigos são
-  rejeitados por tick e uma nova época reinicia o estado de animação.
-- Espelho de leitura de `world_objects` para os objetos da cena base que já
-  possuem visual Three.js: posições/rotações de mobiliário e objetos portáteis,
-  incluindo GLBs, e interpolação visual de portas base para o estado aberto ou
-  fechado do servidor. Objetos adicionados pelos geradores locais não são
-  sincronizados por esta API; sem interação nem colisão. Não há attachment à
-  mão do NPC: o visual usa apenas a posição reportada pelo servidor. Identidade
-  numérica e textual são verificadas, ticks antigos são ignorados e uma mudança
-  de época suspende a sincronização até recarregar a cena; nada é enviado.
-- Seleção de backend baseada no backend efetivamente inicializado, não na mera
-  presença de `navigator.gpu`. O código atual é um protótipo de visualização,
-  não uma implementação equivalente do jogo.
+- Reutilização da composição da cena base, geradores da casa, instalação e
+  Sokoban e passagem de coerência; caixas instanciadas, rampas, vidros, móveis,
+  folhas de portas, portão de garagem vertical, malhas base e GLBs estáticos.
+- Texturas do projeto e materiais Three.js preliminares; o painel conta recursos
+  ainda omitidos. Iluminação e mapeamento de UV não são equivalentes ao WebGL2.
+- NPC Ana em leitura usa o GLB/rig Cúanda de 19 ossos e animações reais.
+  Os objetos base com visual Three.js seguem snapshots do servidor, com checagem
+  de identidade, tick e época; mudança de época suspende o espelho.
+- **Jogar localmente** ativa uma personagem separada do NPC: WASD/setas para
+  mover, Shift para correr, Espaço para saltar/escalar, C para largar uma borda,
+  E para portas próximas, V para alternar primeira/terceira pessoa, roda para
+  zoom e arrastar para orientar a câmara. A personagem usa o GLB, clips, IK e câmara do jogo.
+  O núcleo local de movimento e colisão foi extraído de `renderer.js` e é
+  compartilhado pelos dois visualizadores: não é a física autoritativa C++.
+  Inclui gravidade, escadas baixas, rampas, paredes, salto e a máquina de
+  parkour existente; não inclui todas as
+  regras do jogo. Fechar uma porta é recusado se obstruir o jogador.
+- O jogo local não envia inputs nem interações ao servidor. As alterações de
+  portas existem apenas na cópia local, não são sobrescritas pelos snapshots e
+  são descartadas ao voltar à câmara livre. A posição de objetos base recebida
+  do servidor atualiza também a geometria usada para colisão local.
 
 ## Ainda não migrado
 
-Não há paridade com o jogo WebGL2. Faltam as demais entidades compostas e as
-variantes e interações de portas e móveis; materiais, sombras e céu equivalentes;
-efeitos e pós-processamento; terreno GPU; restantes personagens e animações;
-física/input do jogador; interações e IK da Ana; NPCs restantes, áudio, modos de
-jogo, editor, auditorias visuais, sincronização completa e UI. A câmara da prévia não tem colisão e não altera o estado da simulação. Na
-cena servida pelo ambiente de teste em fallback WebGL2, a prévia contou 657
-caixas, 18 rampas, 11 portas, 19 móveis estáticos, 5 malhas da API, 22 entidades
-não portadas, 54 props GLB carregados e 8 props dinâmicos ausentes. Não
-interprete a prévia como prova visual, física ou funcional da casa completa.
+Não há paridade com o jogo WebGL2. A física local é parcial: falta física de
+terreno splat, colisão com NPCs e outras regras; a simulação C++ não inclui toda a
+casa gerada no cliente e o jogador local não é autoritativo nem sincronizado.
+Faltam interações de mobília, objetos, NPCs e modos de jogo, áudio, editor,
+restantes personagens, sombras, efeitos, terreno GPU, materiais equivalentes e
+UI completa. A câmara livre não tem colisão. A porta é considerada aberta ou
+fechada para colisão sem varrer fisicamente a folha durante a animação.
+A cópia local não comprova travessia integral ou segurança da casa.
 
-## Verificação realizada
+## Testes
 
-- `node tests/engine/test_webgpu_scene.mjs` e `test_webgpu_assets.mjs`:
-  composição sem mutar a origem, contabilização, matrizes, rampas, portas,
-  móveis, vidro, malha base, materiais, clonagem e falhas de GLB.
-- `node tests/engine/test_webgpu_world_mirror.mjs`: atualização de posição,
-  porta, identidade, ticks, época, limites de culling e entrada inválida.
-- `node tests/engine/test_webgpu_ana.mjs`: GLB real, atributos e skinning do rig,
-  clips reais, orientação, matrizes, snapshots e rejeição de tick antigo.
-- `node tests/engine/test_webgl_render_regressions.mjs` e
-  `node tests/engine/test_render_optimizer_and_apa.mjs`: regressões do renderer
-  existente.
-- Chromium headless com SwiftShader: a prévia em **WebGL2 forçado** foi aberta,
-  a casa foi renderizada; o fallback automático com `navigator.gpu` ausente e
-  o jogo WebGL2 padrão também inicializaram sem erros JS observados. A prévia
-  mostra os elementos omitidos. Uma execução adicional confirmou a Ana animada
-  e atualização dos ticks da API, sem erros JS observados; apenas WebGL2 foi
-  testado nessa execução. Novo smoke em WebGL2 forçado verificou espelhos de
-  objetos e Ana com ticks reais; uma alteração sintética aplicada apenas em
-  memória confirmou a rotação da porta, sem POST ao servidor e sem erros JS.
-- A tentativa de WebGPU com SwiftShader neste ambiente inicializou o backend,
-  mas o dispositivo foi perdido na primeira renderização (`A valid external
-  Instance reference no longer exists`). Não é um teste WebGPU bem-sucedido;
-  Um teste independente com um triângulo WebGPU nativo falhou de igual forma,
-  inclusive repetido sem `--in-process-gpu`,
-  portanto a causa não foi comprovada como específica do renderer da casa.
-  Falta executar com WebGPU real num navegador/dispositivo compatível e
-  investigar este cenário de software. Também não foi medida paridade visual
-  nem desempenho.
+- `node tests/engine/test_webgpu_play.mjs`: colisão com porta, abertura e
+  passagem, recusa de fecho sobre jogador, reposição, salto, rampa, movimento
+  de portão, vault de parkour e rig/animação real com IK.
+- `test_webgpu_world_mirror.mjs`, `test_webgpu_scene.mjs`,
+  `test_webgpu_assets.mjs` e `test_webgpu_ana.mjs`: snapshots, identidade,
+  composição, materiais, GLBs, rig e animação.
+- `test_animation_integration.mjs`, `test_webgl_render_regressions.mjs`,
+  `test_render_optimizer_and_apa.mjs`: animação/IK e regressões WebGL2.
+- Chromium headless: teste de fallback WebGL2 com movimento e salto; inicialização
+  do jogo WebGL2 original com movimento e salto, sem erros JS observados;
+  os POST dessa execução do navegador foram intercetados em teste.
+- Chromium headless **WebGPU sobre SwiftShader/Vulkan**: a prévia Three.js
+  apresentou a cena, GLBs e Ana; movimento e salto local funcionaram, sem POST
+  nem erros JS. O smoke verifica backend WebGPU, pixels não vazios e input.
+  Isto valida WebGPU em rasterização de software neste ambiente; **não** valida
+  hardware real, desempenho ou paridade funcional/visual.
+
+### Reproduzir o smoke WebGPU de software em Linux
+
+Este é um setup de teste, não flags que os jogadores tenham de usar. A máquina
+precisa das bibliotecas do Chromium e de SwiftShader/Vulkan. Para reproduzir o
+ambiente headless usado aqui, instalar ferramentas temporárias fora do repo:
+
+```sh
+npm install --prefix /tmp/cuanda-gpu-test @sparticuz/chromium@158.0.0 playwright-core
+node --input-type=module -e "const c=(await import('/tmp/cuanda-gpu-test/node_modules/@sparticuz/chromium/build/index.js')).default; console.log(await c.executablePath())"
+node -e "const fs=require('fs'),z=require('zlib');fs.writeFileSync('/tmp/cuanda-gpu-test/al2023.tar',z.brotliDecompressSync(fs.readFileSync('/tmp/cuanda-gpu-test/node_modules/@sparticuz/chromium/bin/al2023.tar.br')))"
+mkdir -p /tmp/cuanda-gpu-test/al2023 && tar -xf /tmp/cuanda-gpu-test/al2023.tar -C /tmp/cuanda-gpu-test/al2023
+./build/cuanda_engine --serve --host 0.0.0.0 --port 8085 --root .
+# Noutro terminal, com o servidor ativo:
+LD_LIBRARY_PATH=/tmp/cuanda-gpu-test/al2023/lib:/tmp \
+VK_ICD_FILENAMES=/tmp/vk_swiftshader_icd.json CHROMIUM_PATH=/tmp/chromium \
+PLAYWRIGHT_MODULE=/tmp/cuanda-gpu-test/node_modules/playwright-core CUANDA_SWIFTSHADER=1 \
+node tests/engine/test_webgpu_browser_smoke.mjs
+```
+
+`CUANDA_URL` pode apontar para outro servidor e `CUANDA_SCREENSHOT` guardar a
+captura. Para executar com um Chromium/WebGPU de hardware, não definir
+`CUANDA_SWIFTSHADER` nem forçar o ICD; usar `CHROMIUM_PATH` apropriado.
+
+A falha anterior de SwiftShader foi isolada: o dispositivo conseguia executar
+um triângulo WebGPU para uma textura fora do ecrã, mas o canvas falhava ao
+criar `SharedImageBackingFactory`. Usar Vulkan para o compositor/ANGLE e o ICD
+SwiftShader explícito permitiu ao Chromium apresentar o canvas. Isto descreve
+este ambiente headless e não garante que resolva todos os dispositivos.
 
 ## Dependência
 
-Os ficheiros `engine/viewer/js/three-{core,tsl,webgpu,gltfloader,buffergeometryutils,skeletonutils}.js`
-foram obtidos do pacote npm `three@0.187.0`. Os caminhos das importações foram alterados para obedecer à rota `/js/` do servidor C++,
-e alguns espaços de indentação foram normalizados. Licença MIT:
-`docs/third_party/three-js-LICENSE.txt`. Não é necessário CDN em tempo de execução.
+`engine/viewer/js/three-{core,tsl,webgpu,gltfloader,buffergeometryutils,skeletonutils}.js`
+são do pacote npm `three@0.187.0`, com importações ajustadas para `/js/` e
+alguns espaços de indentação normalizados. Licença MIT em
+`docs/third_party/three-js-LICENSE.txt`; não depende de CDN em execução.
+
+### Atenção às suites legadas
+
+Algumas suites de integração existentes usam diretamente `127.0.0.1:8080` e
+fazem POSTs que alteram o estado do servidor (incluindo jogador, necessidades e
+objetos); outras escrevem relatórios ou cenas de teste. Devem ser executadas
+apenas contra uma instância de teste descartável, não uma sessão em uso. O
+smoke WebGPU acima não faz POST. Nesta execução das suites legadas, a instância
+que já escutava em 8080 foi alterada: os testes fizeram reset/sync do jogador e
+movimentaram rádio e mesa (tentando repô-los), além de criarem e limparem
+artefactos de teste. Não foi guardado um snapshot para restituir o estado exato.

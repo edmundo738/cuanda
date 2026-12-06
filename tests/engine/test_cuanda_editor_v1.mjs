@@ -197,14 +197,15 @@ console.log('\n=== CÚANDA EDITOR v1.0 + POST FX + CICS PROCEDURAL CREATOR TEST 
     '__CUANDA_EDITOR__',
     '__CUANDA_POSTFX__',
   ];
-  const htmlTokens = ['id="btn-editor"', 'id="btn-editor-splash"', '/renderer.js?v=9.0'];
+  const htmlTokens = ['id="btn-editor"', 'id="btn-editor-splash"', '/js/viewer_boot.js'];
   const missR = rendTokens.filter((t) => !rendSrc.includes(t));
+  if (!fs.readFileSync('engine/viewer/js/viewer_boot.js', 'utf8').includes('/renderer.js?v=9.1')) missR.push('viewer_boot default renderer');
   const missH = htmlTokens.filter((t) => !htmlSrc.includes(t));
   check(
     'EDITOR-05',
     missR.length === 0 && missH.length === 0,
     missR.length === 0 && missH.length === 0
-      ? 'renderer.js + index.html fully wired for Cúanda Editor [F1], PostFX FBO pass, Editor GLB rendering & ?v=9.0'
+      ? 'renderer.js + index.html fully wired for Cúanda Editor [F1], PostFX FBO pass, Editor GLB rendering & viewer boot'
       : `Missing renderer=[${missR.join(',')}] html=[${missH.join(',')}]`
   );
 }

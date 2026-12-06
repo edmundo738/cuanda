@@ -13,7 +13,13 @@ export function applyWorldSnapshot(mirror, state) {
   for (const item of state.world_objects) {
     const entry = mirror.entries.get(item.id);
     if (!entry || item.entity_id !== entry.entityId) continue;
-    if (entry.type === 'door' && typeof item.state_open === 'boolean') entry.targetAngle = item.state_open ? 1.54 : 0;
+    if (entry.type === 'door' && typeof item.state_open === 'boolean') {
+      entry.serverOpen = item.state_open;
+      if (!entry.localOverride) {
+        entry.targetAngle = item.state_open ? 1.54 : 0;
+        if (entry.entity) entry.entity.state_open = item.state_open;
+      }
+    }
     // Match the old client's portable-object policy. Other objects can have
     // visual-only adjustments in composition, so don't snap them to server pos.
     if (!['nsambo_prop', 'domestic', 'furniture'].includes(entry.tag) && !item.carrier_actor_id) continue;
@@ -23,11 +29,17 @@ export function applyWorldSnapshot(mirror, state) {
   return 'applied';
 }
 
-export function stepWorldMirror(mirror, dt) {
-  if (!Number.isFinite(dt) || dt <= 0 || mirror.staleScene) return;
-  for (const entry of mirror.entries.values()) {
+export function stepDoorVisuals(entries, dt) {
+  if (!Number.isFinite(dt) || dt <= 0) return;
+  for (const entry of entries) {
     if (entry.type !== 'door') continue;
     entry.angle += (entry.targetAngle - entry.angle) * Math.min(1, dt * 8.5);
-    entry.visual.rotation.y = entry.swing * entry.angle;
+    if (entry.entity?.garageDoor) {
+      entry.visual.position.y = (entry.entity.closedY ?? entry.entity.pos[1]) + (entry.angle / 1.54) * Math.max(2.1,entry.entity.size[1]-.15);
+    } else entry.visual.rotation.y = entry.swing * entry.angle;
   }
+}
+
+export function stepWorldMirror(mirror, dt) {
+  if (!mirror.staleScene) stepDoorVisuals(mirror.entries.values(), dt);
 }
