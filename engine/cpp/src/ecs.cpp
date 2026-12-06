@@ -1,31 +1,53 @@
 #include "cuanda/ecs.hpp"
-#include "cuanda/scene_io.hpp"
 
-#include <iostream>
+#include <cctype>
 
 namespace cuanda {
 
-WorldScene WorldScene::build_phase0_test_grounds(const std::string& repo_root) {
-    WorldScene scene;
-    std::string err;
-    std::string json_path = repo_root + "/world/test_world/Test_Grounds.cuanda.json";
-    if (SceneIO::load_from_file(json_path, repo_root, scene, err)) {
-        return scene;
+Entity* WorldScene::find_by_id(uint32_t id) {
+    for (auto& e : entities) {
+        if (e.id == id) return &e;
     }
+    return nullptr;
+}
 
-    std::cerr << "[CUANDA][WARN] Falha ao carregar cena declarativa (" << err
-              << "); a usar cena mínima de emergência.\n";
-    scene.name = "Cuanda Emergency Fallback";
-    Entity ground;
-    ground.id = 1;
-    ground.name = "Ground_Slab";
-    ground.tag = "ground";
-    ground.material = "concrete";
-    ground.position = {0.0f, -0.5f, 0.0f};
-    ground.size = {40.0f, 0.5f, 40.0f};
-    ground.color = {0.9f, 0.9f, 0.9f};
-    scene.entities.push_back(ground);
-    return scene;
+const Entity* WorldScene::find_by_id(uint32_t id) const {
+    for (const auto& e : entities) {
+        if (e.id == id) return &e;
+    }
+    return nullptr;
+}
+
+Entity* WorldScene::find_by_entity_id(const std::string& eid) {
+    for (auto& e : entities) {
+        if (e.entity_id == eid) return &e;
+    }
+    return nullptr;
+}
+
+const Entity* WorldScene::find_by_entity_id(const std::string& eid) const {
+    for (const auto& e : entities) {
+        if (e.entity_id == eid) return &e;
+    }
+    return nullptr;
+}
+
+std::string WorldScene::slugify_id(const std::string& name) {
+    std::string out;
+    out.reserve(name.size());
+    bool last_us = false;
+    for (char c : name) {
+        unsigned char uc = static_cast<unsigned char>(c);
+        if (std::isalnum(uc)) {
+            out.push_back(static_cast<char>(std::tolower(uc)));
+            last_us = false;
+        } else if (!last_us && !out.empty()) {
+            out.push_back('_');
+            last_us = true;
+        }
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out.empty() ? "entity" : out;
 }
 
 } // namespace cuanda

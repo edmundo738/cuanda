@@ -147,6 +147,8 @@ bool SceneIO::load_from_file(
         Entity e;
         e.id = next_id++;
         e.name = ev.get("name") ? ev.get("name")->as_str("Entity_" + std::to_string(e.id)) : ("Entity_" + std::to_string(e.id));
+        e.entity_id = ev.get("entity_id") ? ev.get("entity_id")->as_str("") : WorldScene::slugify_id(e.name);
+        if (e.entity_id.empty()) e.entity_id = WorldScene::slugify_id(e.name);
         e.tag = ev.get("tag") ? ev.get("tag")->as_str("prop") : "prop";
         e.material = ev.get("material") ? ev.get("material")->as_str("concrete") : "concrete";
         e.position = ev.get("pos") ? ev.get("pos")->as_vec3({0, 0, 0}) : Vec3{0, 0, 0};
@@ -197,10 +199,34 @@ bool SceneIO::load_from_file(
                 }
             }
         }
+        e.home_position = e.position;
         out_scene.entities.push_back(std::move(e));
     }
 
     return true;
+}
+
+// Defined here (NOT in ecs.cpp) to eliminate the circular dependency ecs -> scene_io -> ecs (BUG-007)
+WorldScene WorldScene::build_phase0_test_grounds(const std::string& repo_root) {
+    WorldScene scene;
+    std::string err;
+    std::string json_path = repo_root + "/world/test_world/Test_Grounds.cuanda.json";
+    if (SceneIO::load_from_file(json_path, repo_root, scene, err)) {
+        return scene;
+    }
+
+    // Minimal fallback scene if JSON is missing
+    scene.name = "Cuanda Test Grounds (Fallback)";
+    Entity ground;
+    ground.id = 1;
+    ground.entity_id = "ground_slab";
+    ground.name = "Ground_Slab";
+    ground.tag = "ground";
+    ground.material = "concrete";
+    ground.position = {0.0f, -0.5f, 0.0f};
+    ground.size = {40.0f, 0.5f, 40.0f};
+    scene.entities.push_back(ground);
+    return scene;
 }
 
 } // namespace cuanda

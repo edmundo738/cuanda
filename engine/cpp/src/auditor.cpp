@@ -59,8 +59,8 @@ AuditReport SceneAuditor::audit(const WorldScene& scene) {
             rep.total_triangles += (e.kind == EntityKind::Ramp) ? 8 : 12;
         }
 
-        // Grounding check (allow resting on ground OR cleanly on top of any solid like a Table!)
-        if (e.tag != "ground" && e.position.y > 0.02f) {
+        // Grounding check (allow resting on ground, on top of any solid, or actively carried by an actor!)
+        if (e.tag != "ground" && e.carrier_actor_id.empty() && e.position.y > 0.02f) {
             AABB eb = e.world_aabb();
             bool supported = false;
             for (size_t j = 0; j < scene.entities.size(); ++j) {

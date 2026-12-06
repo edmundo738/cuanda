@@ -2,6 +2,20 @@
 
 Todas as alterações relevantes do projeto são documentadas neste ficheiro.
 
+## [M1.1 — Documentação Arquitetural Permanente & Contrato de Autoridade] - 2026-11-28
+
+### Adicionado
+- Criados os 6 documentos técnicos permanentes na raiz, estritamente alinhados ao estado real do código:
+  - `ARCHITECTURE.md`: arquitetura implementada vs arquitetura-alvo, mapa real de ficheiros, **Contrato Oficial de Autoridade da Simulação C++20 ↔ Browser** (6 pontos obrigatórios) e política de segurança HTTP.
+  - `ENGINE_RULES.md`: constituição técnica (10 princípios invioláveis, direção de dependências, anti-autoengano e checklist por commit).
+  - `DATA_CONTRACTS.md`: registo exato dos contratos atuais (`cuanda_ffi.h`, `Test_Grounds.cuanda.json`, HTTP) e especificação dos 6 JSON Schemas versionados para M1.2.
+  - `ROADMAP.md`: estado real dos marcos Fase 0, v0.1–v0.3, M0 e portões condicionados M1.1–M1.4 / M2–M6.
+  - `KNOWN_ISSUES.md`: inventário transparente de bugs confirmados (`BUG-001..009`), limitações do sandbox e problemas resolvidos (`RES-001..003`).
+  - `AGENT_CONTEXT.md`: guia operacional de comandos, ferramentas de diagnóstico e regras anti-autoengano para qualquer agente de IA.
+
+### Alterado
+- `README.md`, `AGENT_INSTRUCTIONS.md` e `docs/decisions/DECISIONS.md` (`DEC-006`, `DEC-007`, `DEC-008`): eliminada a contradição Godot vs Cúanda Engine e atualizadas referências de v0.1 para v0.3 / M1.1.
+
 ## [Engine v0.3 — Estabilidade Física, PSX Modernizado Coerente, Zona Doméstica, NPCs A* & Props Nsambo] - 2026-11-28
 
 ### Corrigido (Física & Colisões)

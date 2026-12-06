@@ -4,12 +4,13 @@
 
 **Projeto:** Cúanda  
 **Tipo:** Jogo 3D sandbox de mundo aberto  
-**Motor:** Godot 4  
-**Modelação 3D:** Blender  
+**Motor Principal:** Cúanda Engine — núcleo nativo C++20 (autoridade da simulação) + módulo de gameplay Rust via C ABI (`cuanda_ffi.h`) + viewport WebGL2/JS (apresentação, input e predição visual controlada) — ver `ARCHITECTURE.md` e `DEC-006`  
+**Ferramentas Auxiliares:** Godot 4 (prototipagem auxiliar, não motor concorrente) e Blender (modelação 3D e exportação `.glb`)  
 **Dimensão conceptual do mundo:** 60 km²  
-**Estilo visual:** PSX/PS1 modernizado, com técnicas modernas de iluminação e apresentação  
-**Método de construção:** Mundo artesanal, desenhado e editado manualmente. Sem geração procedural do mapa.  
-**Repositório externo oficial de assets do criador:** `https://github.com/edmundo738/Nsambo/tree/arena/caa2461b-nsambo/game-assets`
+**Estilo visual:** PSX/PS1 modernizado (camada de apresentação configurável, separada do backend gráfico e da lógica de jogo)  
+**Método de construção:** Mundo concebido e aprovado por pessoas, com edição manual e ferramentas de composição por restrições (incluindo WFC) quando apropriado. Geração deve ser verificável, editável e reversível; não substituir decisões humanas nem tratar um mapa aleatório como validado.
+**Repositório externo oficial de assets do criador:** `https://github.com/edmundo738/Nsambo/tree/arena/caa2461b-nsambo/game-assets`  
+**Constituição técnica e estado atual da engine:** consultar sempre `AGENT_CONTEXT.md`, `ARCHITECTURE.md`, `ENGINE_RULES.md`, `DATA_CONTRACTS.md`, `ROADMAP.md` e `KNOWN_ISSUES.md`.
 
 ---
 
@@ -106,11 +107,11 @@ Não assumes que o computador suporta funcionalidades gráficas avançadas apena
 
 Se o equipamento for limitado, escolhe configurações compatíveis e realiza testes de desempenho.
 
-## 3.2. Instalação do Godot
+## 3.2. Godot 4 (Ferramenta Auxiliar — `DEC-006`)
 
-A primeira ferramenta principal a instalar é o Godot 4.
+> **Nota arquitetural oficial (`DEC-006`):** a **Cúanda Engine** (`engine/cpp/` + `engine/rust/` + `engine/viewer/`) é o motor principal do projeto. O esqueleto Godot 4 (`project.godot`, `tests/phase0_smoke/`, `scripts/tools/install_godot.*`) é mantido apenas como **ferramenta auxiliar de prototipagem**, não como segundo motor concorrente.
 
-Procedimento:
+Procedimento quando utilizar Godot 4 como ferramenta auxiliar:
 
 1. Consultar a distribuição oficial do Godot.
 2. Identificar a versão estável adequada.
@@ -267,11 +268,11 @@ Nomes conceptuais definidos (não alterar sem autorização):
 - **Altos de Néria:** zona de edifícios altos e instituições.
 - **Marginal de Cúanda:** grande frente marítima.
 
-## 5.5. Construção manual obrigatória
+## 5.5. Construção editável e orientada por restrições
 
-É **expressamente proibido** utilizar geração procedural/aleatória para construir o mapa geográfico definitivo (bairros, estradas, ruas, edifícios, terrenos, linhas costeiras, montanhas ou distribuição urbana).
+A direção atual permite composição procedural/WFC e edição manual cooperarem. O WFC resolve possibilidades e restrições; geometria, sondas e validadores constroem e verificam o resultado. A geração não substitui aprovação humana nem prova por si só correção física ou funcional.
 
-Cada elemento importante deve ser colocado e ajustado deliberadamente. São permitidas ferramentas de edição, scripts determinísticos de apoio e divisão manual em setores para desempenho.
+Os elementos importantes devem permanecer identificáveis, editáveis e reversíveis; respeitar regiões aprovadas e preferir reparação local. Nunca publicar geração não validada como se estivesse concluída. Começar com laboratórios pequenos e verificáveis antes de expandir para o mundo definitivo.
 
 ## 5.6. Laboratório de testes (`Cuanda Test Grounds`)
 

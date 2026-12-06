@@ -51,13 +51,15 @@
     .bar-fill { height: 100%; transition: width 0.12s ease; }
 
     #npc-box {
-      position: fixed; right: 12px; bottom: 56px;
-      background: rgba(15, 20, 27, 0.82);
+      position: fixed; right: 12px; top: 194px;
+      background: rgba(15, 20, 27, 0.80);
       border: 1px solid rgba(130, 198, 224, 0.35);
       border-radius: 8px; padding: 8px 12px;
-      font-size: 11px; line-height: 1.48; min-width: 255px; max-width: 340px;
+      font-size: 10.5px; line-height: 1.42; min-width: 245px; max-width: 310px;
+      max-height: calc(100vh - 295px); overflow-y: auto;
       backdrop-filter: blur(6px);
-      pointer-events: none;
+      pointer-events: auto;
+      z-index: 8;
     }
     #npc-box .npc-hdr { color: #8ad6f0; font-weight: 700; margin-bottom: 4px; }
     .npc-row { color: #dce7ef; margin-bottom: 2px; }
@@ -82,37 +84,38 @@
       padding: 6px 14px; border-radius: 6px;
       font-size: 13px; font-weight: 600; display: none;
       pointer-events: none;
+      z-index: 12;
     }
 
     #event-banner {
-      position: fixed; bottom: 72px; left: 50%; transform: translateX(-50%);
-      background: rgba(18, 24, 32, 0.90);
+      position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%);
+      background: rgba(18, 24, 32, 0.92);
       border: 1px solid rgba(118, 212, 166, 0.55);
-      color: #c5f7df; padding: 6px 14px; border-radius: 6px;
-      font-size: 12px; pointer-events: none; max-width: 680px; text-align: center;
-      z-index: 10;
+      color: #c5f7df; padding: 5px 14px; border-radius: 6px;
+      font-size: 11.5px; pointer-events: none; max-width: 640px; text-align: center;
+      z-index: 12;
     }
 
     #controls-bar {
-      position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%);
+      position: fixed; bottom: 8px; left: 50%; transform: translateX(-50%);
       background: rgba(14, 19, 25, 0.88);
       border: 1px solid rgba(255,255,255,0.16);
-      border-radius: 8px; padding: 6px 12px;
-      font-size: 11px; color: #d5dde6;
-      display: flex; gap: 9px; align-items: center; flex-wrap: nowrap;
-      white-space: nowrap; max-width: 96vw; overflow-x: auto;
+      border-radius: 8px; padding: 5px 10px;
+      font-size: 10.5px; color: #d5dde6;
+      display: flex; gap: 6px; row-gap: 4px; align-items: center; flex-wrap: wrap;
+      justify-content: center; max-width: 96vw;
       z-index: 10;
     }
     kbd {
       background: #273240; border: 1px solid #485b72;
       border-radius: 4px; padding: 1px 5px; color: #fff; font-size: 11px;
     }
-    button.btn {
+    button.btn, a.btn {
       background: #2b3c4f; color: #f6e7cf; border: 1px solid #597490;
       border-radius: 5px; padding: 3px 9px; font-family: inherit;
       font-size: 11px; cursor: pointer;
     }
-    button.btn:hover { background: #385069; }
+    button.btn:hover, a.btn:hover { background: #385069; }
 
     #click-overlay {
       position: fixed; inset: 0;
@@ -132,6 +135,7 @@
       display: inline-block; background: #e89b3c; color: #161b22;
       font-weight: 700; padding: 8px 18px; border-radius: 6px; font-size: 13px;
     }
+    body.webgpu-preview > :not(#glcanvas):not(script):not(#webgpu-ui) { display: none !important; }
   </style>
 </head>
 <body>
@@ -141,10 +145,10 @@
   <div id="event-banner">Cúanda Engine v0.3 — Física corrigida, Zona Doméstica, NPCs inteligentes e props Nsambo prontos.</div>
 
   <div id="hud-top">
-    <div class="title">CÚANDA ENGINE v0.3 — TEST GROUNDS <span class="badge" id="audit-badge">AUDIT OK</span></div>
-    <div class="sub" id="engine-info">A carregar núcleo C++20 + texturas + NPCs...</div>
-    <div id="telemetry">Pos: (0.00, 0.00, 0.00) | Estado: Em pé</div>
-    <div id="perf-line">FPS: -- | Física 120Hz | PSX Modernizado: ON | Rádio: OFF</div>
+    <div class="title">CÚANDA — ANIMATION &amp; PHYSICS RESEARCH FACILITY <span class="badge" id="audit-badge">AUDITORIA PENDENTE</span></div>
+    <div class="sub" id="engine-info">A carregar núcleo C++20 + Ana Player + 38 Clips CC0 + Facility...</div>
+    <div id="telemetry">Pos: (0.00, 0.00, 0.00) | Estado: Em pé | Câmara: Third Person</div>
+    <div id="perf-line">FPS: -- | Física 120Hz | Clip: idle | PSX: ON</div>
   </div>
 
   <div id="hud-right">
@@ -165,29 +169,56 @@
   </div>
 
   <div id="controls-bar">
-    <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> Mover</span>
+    <span><kbd>WASD</kbd> Mover</span>
     <span><kbd>Shift</kbd> Correr</span>
-    <span><kbd>Espaço</kbd> Saltar / Escalar</span>
-    <span><kbd>E</kbd> Interagir / Sentar / Falar</span>
-    <span><kbd>P</kbd> PSX Modernizado</span>
-    <span><kbd>R</kbd> Repor</span>
-    <button class="btn" id="btn-psx">PSX: ON</button>
+    <span><kbd>C</kbd> Agachar</span>
+    <span><kbd>Espaço</kbd> Saltar</span>
+    <span><kbd>Z</kbd> Rolar</span>
+    <span><kbd>E</kbd> Interagir/Pegar/Largar</span>
+    <span><kbd>Q</kbd> Atirar</span>
+    <span><kbd>F</kbd> Socar</span>
+    <span><kbd>B</kbd> Bloquear</span>
+    <span><kbd>G</kbd> Acenar</span>
+    <span><kbd>V</kbd> Câmara (3P/1P/Free)</span>
+    <button class="btn" id="btn-editor" style="background:linear-gradient(135deg,#0f3d5e,#1a5a8a);border-color:#38bdf8;color:#f0f9ff;font-weight:800;box-shadow:0 0 10px rgba(56,189,248,0.3);">🛠️ Editor [F1]</button>
+    <button class="btn" id="btn-dev" style="background:#1c4260;border-color:#5ec4ff;color:#dff3ff;font-weight:700;">🛠 Dev Menu [F2]</button>
+    <button class="btn" id="btn-shader" style="background:#3b1d5a;border-color:#c084fc;color:#f3e8ff;font-weight:700;">🎨 Shader [F3]</button>
+    <button class="btn" id="btn-sics" style="background:#154231;border-color:#5ed698;color:#d6ffea;font-weight:700;">🏗️ SICS [F4]</button>
+    <button class="btn" id="btn-apa" style="background:#123c42;border-color:#64e8c6;color:#d8fff5;font-weight:700;">⚡ APA [F5]</button>
+    <button class="btn" id="btn-vfx" style="background:#3a190a;border-color:#fb923c;color:#ffedd5;font-weight:700;">🔥 VFX [F6]</button>
+    <button class="btn" id="btn-gamepad" style="background:#15314b;border-color:#38bdf8;color:#e0f2fe;font-weight:700;">🎮 Controles [F7]</button>
+    <button class="btn" id="btn-live-tests" style="background:#0c3547;border-color:#38bdf8;color:#e0f2fe;font-weight:700;">🧪 Testes [F8]</button>
+    <button class="btn" id="btn-puzzle" style="background:#4a3310;border-color:#f3b35c;color:#fff0d4;font-weight:700;">🧩 Puzzle</button>
+    <button class="btn" id="btn-ring-racers" style="background:linear-gradient(135deg,#9a3412,#b45309);border-color:#fbbf24;color:#fef3c7;font-weight:800;box-shadow:0 0 10px rgba(251,191,36,0.35);">🏁 Ring Racers</button>
+    <button class="btn" id="btn-noir" style="background:#1c1614;border-color:#f09242;color:#ffdfc2;font-weight:700;">🌙 Sonho Noir</button>
+    <button class="btn" id="btn-cam">Câmara: 3P</button>
+    <button class="btn" id="btn-report" style="border-color:#f3b35c;color:#ffe4b5;">📝 Report [0]</button>
+    <button class="btn" id="btn-psx">PSX: OFF</button>
     <button class="btn" id="btn-reload">Hot-Reload</button>
     <button class="btn" id="btn-reset">Repor</button>
+    <a class="btn" href="/?renderer=webgpu" style="text-decoration:none;background:#17504e;color:#ddfffc;">WebGPU experimental</a>
+    <a class="btn" href="/studio.html" style="text-decoration:none;background:#1e3a5f;border-color:#38bdf8;color:#e0f2fe;font-weight:700;">🎨 3D Studio</a>
   </div>
 
   <div id="click-overlay">
     <div id="click-card">
-      <h1>Cúanda Engine v0.3</h1>
+      <h1>Cúanda — Animation &amp; Physics Facility</h1>
       <p>
-        Motor próprio em <strong>C++20 + Rust ABI + WebGL2 Modernizado-PSX</strong>.<br />
-        Física corrigida (sem prender em paredes/cantos, rampa contínua),<br />
-        <strong>Zona Doméstica interativa</strong> (cadeiras, mesa, baú, rádio com áudio, cama, props PSX do <em>Nsambo</em>) e <strong>3 NPCs com pathfinding A*</strong>.
+        <strong>Ana (19 ossos GPU-Skinned)</strong> agora é o jogador principal em <strong>Terceira Pessoa, Primeira Pessoa e Câmara Livre</strong>.<br />
+        Atravesse a <strong>Ponte Este (+X)</strong> ou abra o <strong>Dev Menu [F2]</strong> para explorar:<br />
+        <strong>Zona A:</strong> Galeria com 38 bonecas · <strong>Zona B:</strong> 3 Pistas Paralelas · <strong>Zona C:</strong> Arena A* · <strong>Zona D:</strong> Lab IK · <strong>Zona E:</strong> Física &amp; Combate.
       </p>
-      <div class="pill">CLICAR PARA ENTRAR NO TEST GROUNDS</div>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+        <div class="pill">CLICAR PARA JOGAR COMO ANA</div>
+        <button id="btn-ring-racers-splash" onclick="event.stopPropagation();" style="background:linear-gradient(135deg,#b45309,#d97706);color:#fffbeb;border:1px solid #fde047;font-weight:900;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🏁 RING RACERS (CORRIDA + RINGUE)</button>
+        <button id="btn-editor-splash" onclick="event.stopPropagation();" style="background:linear-gradient(135deg,#0f3d5e,#1a5a8a);color:#f0f9ff;border:1px solid #38bdf8;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🛠️ CÚANDA EDITOR 3D</button>
+        <button id="btn-noir-splash" onclick="event.stopPropagation();" style="background:#1c1410;color:#ffdfc2;border:1px solid #f09242;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🌙 SONHO #01 · BECO NOIR</button>
+        <a href="/?renderer=webgpu" onclick="event.stopPropagation();" style="display:inline-block;background:#16726c;color:white;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🧪 WEBGPU EXPERIMENTAL</a>
+        <a href="/studio.html" onclick="event.stopPropagation();" style="display:inline-block;background:#0ea5e9;color:#08131d;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🎨 3D STUDIO</a>
+      </div>
     </div>
   </div>
 
-  <script src="/renderer.js?v=3.1"></script>
+  <script type="module" src="/js/viewer_boot.js?v=1.0"></script>
 </body>
 </html>

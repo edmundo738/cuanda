@@ -27,6 +27,7 @@ public:
     int width() const { return width_; }
     int height() const { return height_; }
     const std::vector<uint8_t>& rgb_buffer() const { return color_buf_; }
+    std::vector<uint8_t>& rgb_buffer_mut() { return color_buf_; }
     int triangles_drawn() const { return triangles_drawn_; }
 
 private:

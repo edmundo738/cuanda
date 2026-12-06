@@ -157,17 +157,44 @@ void SoftwareRasterizer::draw_box(const Entity& e, const Mat4& view_proj, const 
     AABB b = e.world_aabb();
     Vec3 col = material_preview_color(e);
     if (e.kind == EntityKind::Ramp) {
-        // Sloped triangular prism ascending toward -Z
-        Vec3 fl{b.min.x, b.min.y, b.max.z}, fr{b.max.x, b.min.y, b.max.z};
-        Vec3 bl{b.min.x, b.min.y, b.min.z}, br{b.max.x, b.min.y, b.min.z};
-        Vec3 tl{b.min.x, b.max.y, b.min.z}, tr{b.max.x, b.max.y, b.min.z};
-        Vec3 sn = cross(fr - fl, tl - fl).normalized();
-        draw_triangle(fl, fr, tr, sn, col, view_proj, cam_pos);
-        draw_triangle(fl, tr, tl, sn, col, view_proj, cam_pos);
-        draw_triangle(bl, tl, tr, {0, 0, -1}, col, view_proj, cam_pos);
-        draw_triangle(bl, tr, br, {0, 0, -1}, col, view_proj, cam_pos);
-        draw_triangle(fl, tl, bl, {-1, 0, 0}, col, view_proj, cam_pos);
-        draw_triangle(fr, br, tr, {1, 0, 0}, col, view_proj, cam_pos);
+        // Sloped triangular prism supporting ALL 4 ramp_dir orientations (resolves BUG-002!)
+        Vec3 p00{b.min.x, b.min.y, b.min.z}, p10{b.max.x, b.min.y, b.min.z};
+        Vec3 p01{b.min.x, b.min.y, b.max.z}, p11{b.max.x, b.min.y, b.max.z};
+        Vec3 t00{b.min.x, b.max.y, b.min.z}, t10{b.max.x, b.max.y, b.min.z};
+        Vec3 t01{b.min.x, b.max.y, b.max.z}, t11{b.max.x, b.max.y, b.max.z};
+        if (e.ramp_dir == 0) { // ascends toward -Z
+            Vec3 sn = cross(p11 - p01, t00 - p01).normalized();
+            draw_triangle(p01, p11, t10, sn, col, view_proj, cam_pos);
+            draw_triangle(p01, t10, t00, sn, col, view_proj, cam_pos);
+            draw_triangle(p00, t00, t10, {0, 0, -1}, col, view_proj, cam_pos);
+            draw_triangle(p00, t10, p10, {0, 0, -1}, col, view_proj, cam_pos);
+            draw_triangle(p01, t00, p00, {-1, 0, 0}, col, view_proj, cam_pos);
+            draw_triangle(p11, p10, t10, {1, 0, 0}, col, view_proj, cam_pos);
+        } else if (e.ramp_dir == 1) { // ascends toward +Z
+            Vec3 sn = cross(p00 - p10, t11 - p10).normalized();
+            draw_triangle(p10, p00, t01, sn, col, view_proj, cam_pos);
+            draw_triangle(p10, t01, t11, sn, col, view_proj, cam_pos);
+            draw_triangle(p01, p11, t11, {0, 0, 1}, col, view_proj, cam_pos);
+            draw_triangle(p01, t11, t01, {0, 0, 1}, col, view_proj, cam_pos);
+            draw_triangle(p00, p01, t01, {-1, 0, 0}, col, view_proj, cam_pos);
+            draw_triangle(p10, t11, p11, {1, 0, 0}, col, view_proj, cam_pos);
+        } else if (e.ramp_dir == 2) { // ascends toward +X
+            Vec3 sn = cross(p00 - p01, t11 - p01).normalized();
+            draw_triangle(p01, p00, t10, sn, col, view_proj, cam_pos);
+            draw_triangle(p01, t10, t11, sn, col, view_proj, cam_pos);
+            draw_triangle(p11, p10, t10, {1, 0, 0}, col, view_proj, cam_pos);
+            draw_triangle(p11, t10, t11, {1, 0, 0}, col, view_proj, cam_pos);
+            draw_triangle(p01, t11, p11, {0, 0, 1}, col, view_proj, cam_pos);
+            draw_triangle(p00, p10, t10, {0, 0, -1}, col, view_proj, cam_pos);
+        } else { // ascends toward -X
+            Vec3 sn = cross(p11 - p10, t00 - p10).normalized();
+            draw_triangle(p10, p11, t01, sn, col, view_proj, cam_pos);
+            draw_triangle(p10, t01, t00, sn, col, view_proj, cam_pos);
+            draw_triangle(p00, p01, t01, {-1, 0, 0}, col, view_proj, cam_pos);
+            draw_triangle(p00, t01, t00, {-1, 0, 0}, col, view_proj, cam_pos);
+            draw_triangle(p11, p01, t01, {0, 0, 1}, col, view_proj, cam_pos);
+            draw_triangle(p10, t00, p00, {0, 0, -1}, col, view_proj, cam_pos);
+        }
         return;
     }
     Vec3 v[8] = {

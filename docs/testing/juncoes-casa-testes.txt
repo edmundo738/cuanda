@@ -1,0 +1,202 @@
+
+===== tests/engine/test_house_connectors.mjs =====
+  PASS connector carves real solids at a T junction without moving the host
+  PASS coverage detects small missing connector and deliberate shaft is excluded
+  PASS actual house slab and wall connections survive runtime coherence processing
+  PASS downstairs ceilings follow joined slabs with a separate plaster finish
+  PASS actual scene tampering is detected by the validator
+  PASS coherent WFC rejects impossible and malformed mandatory pins
+
+6 connector and pin tests passed
+
+===== tests/engine/test_house_stair_construction.mjs =====
+  PASS finite domains, propagation and constraints govern the built dimensions
+  PASS rejects impossible dimensions instead of silently placing invalid steps
+  PASS existing house consumes the chosen flight and geometrically checks real entities across seeds
+  PASS global coherence cannot silently break the real stair landing
+  PASS scene edits are reaudited by the same SICS validator
+  PASS geometric audit detects previous 3 cm overlapping treads
+
+6 stair construction tests passed
+
+===== tests/engine/test_construction_constraints.mjs =====
+  PASS Shannon and invalid weights
+  PASS AC propagation chain and trace
+  PASS contradictory pins cannot be accepted, including complete assignment
+  PASS backtracking restores domains and finds alternative
+  PASS unsatisfiable cycle and soft cannot override hard
+  PASS rules raising errors do not silently become incompatibilities
+  PASS seeded weighted decisions are reproducible and biased
+  PASS solver agrees with exhaustive search on random finite binary CSPs
+  PASS CSG cuts three real openings and conserves wall volume
+  PASS raycast and shape cast find first obstacle
+  PASS door sweep conservatively covers angles between samples
+  PASS circulation and chair pull-out detect obstacles in both directions
+
+12 construction constraint/probe tests passed
+
+===== tests/engine/test_coherent_wfc_construction.mjs =====
+
+=== CÚANDA COHERENT 3D WFC & ZERO-OVERLAP CONSTRUCTION SUITE ===
+  [PASS] CWFC-01 — 6-Dir Socket Grammar (-1, *s, *a<->*af, *_vR) & Y-Rotation Invariants (0.9ms) :: all socket & rotation invariants verified
+  [PASS] CWFC-02 — Prototype Expansion & Strict Bidirectional 6-Dir Adjacency Table (6.3ms) :: 17 modules -> 48 prototypes, 3308 symmetric 6-dir edges
+  [PASS] CWFC-03 — Multi-Seed 3D WFC Solver (Shannon Entropy + AC-3 + Backtracking) (25.8ms) :: 5/5 seeds solved cleanly (total backtracks=0)
+  [PASS] CWFC-04 — ZERO Solid-vs-Solid Overlaps (Exhaustive AABB Check on Full City Block) (26.9ms) :: 681 solids, overlapPairs=0, SICS 8/8
+  [PASS] CWFC-05 — 100% Entrance Doors Facing Street/Sidewalk & 100% Continuous Roads (23.7ms) :: roads=7, entrances=13, rooms=27, disconnectedDoors=0, brokenRoadEnds=0
+  [PASS] CWFC-06 — Vertical Rotational Socket Alignment (Stair Base <-> Upper Stair Landing) (14.9ms) :: stair=stair_v3 == landing=stair_v3, overlapPairs=0
+  [PASS] CWFC-07 — Dynamic Interactive Auto-Connect Builder (placeAndAutoConnect) (62.7ms) :: 6 interactive placements auto-connected: corner=road_tee(rot2), overlapPairs=0
+  [PASS] CWFC-08 — WFC Module Museum ("Zoo") with 6-Dir Socket Markers & Zero Overlap (2.5ms) :: 16 modules, 64 socket markers, SICS 8/8
+  [PASS] CWFC-09 — Causal Terrain World Strict Coexistence (Zero Trees Inside Houses or Roads) (36.8ms) :: 3 houses, 18 trees, 0 tree/house/road collisions
+  [PASS] CWFC-10 — CICS Dispatcher Integration & Live C++20 Server HTTP 200 (40.1ms) :: dispatcher OK + 4/4 live JS routes HTTP 200
+
+SUMMARY: 10/10 PASS (0 FAIL)
+
+
+===== tests/engine/test_wfc_house_and_pbr.mjs =====
+=== Cúanda WFC Modern 2-Story House, Voxel Terrain & PBR Suite ===
+  [PASS] WFC-01: Solver WFC 3D (7x7x2) colapsa 100% com entropia de Shannon & propagação AC-3 (blueprint + livre) — Blueprint=98 cells ok | Free 5x5x2 WFC collapsed in 45 steps (134 propagations)
+  [PASS] WFC-02: BFS Flood-Fill comprova acessibilidade total de TODOS os cômodos (1º andar -> escada -> 2º andar) — All 14/14 room types reachable from main entrance across both floors
+  [PASS] WFC-03: Coerência arquitetônica completa da Casa de 2 Andares (portas, garagem, escada caminhável, móveis) — 472 entities | 10 doors (incl. garage) | 13 walkable stairs | 3 beds | 11 seats | 3 paintings
+  [PASS] WFC-04: Ponte Oeste + Terreno Voxel + 45+ GLBs reais (Blessed & Nsambo) servidos HTTP 200 — West Bridge + Voxel Hills + 54 instances across 13 verified HTTP 200 GLBs
+  [PASS] PBR-01: Mapas PBR procedurais (Sobel Normal + Roughness + AO) e mapas HD Nsambo servidos HTTP 200 — 8 procedural PBR Sobel normal/roughness/AO sets + 13 HD Nsambo PBR textures HTTP 200
+  [PASS] WFC-06: Isolamento de portas & garagem (ZERO sentar em portas; todas abrem/fecham) — 10 doors + garage door strictly isolated from seating
+  [PASS] WFC-07: Sistema de assento consciente da superfície & bancos multi-partes (ZERO afundamento) — 11 surface-aware seats verified (bench/sofa/chair multi-part, 0 sinking)
+  [PASS] WFC-08: Ponte Oeste & muros 100% conectados ao terreno e sem corrimão flutuante — Bridge rails flush on deck, 6 piers grounded at y=-1.2m, wing-walls flush with Arena & Garden walls
+  [PASS] WFC-09: Física sólida em todas as pedras, troncos de árvores e arbustos GLB — Solid physics colliders active for 8 rocks, 10 trees, 9 bushes
+  [PASS] SICS-01: SICS JS + API C++20 (/api/sics/report & plan_staircase) validam casa, escada e quadros 100% PASS — JS SICS PASS (61 relations) + C++20 /api/sics/report PASS + 16-step ergonomic stair
+  [PASS] SICS-02: Validador Independente JS detecta quadro flutuando, quadro invertido e porta bloqueada — Independent JS validator caught all 3 deliberate defects (DOOR_SWING_BLOCKED, WALL_MOUNT_FLOATING, PAINTING_UPSIDE_DOWN, OBJECT_WALL_PENETRATION)
+  [PASS] SHADER-01: Shaders Anime-Realista Tunable + Sky Dome + Estúdio [F3] + flipY em pinturas servidos HTTP 200 — Official calibrated Anime-Realistic shader default + Sky Dome + [F3] Studio (5 presets) verified HTTP 200
+  [PASS] SICS-03: SICS v2.0 Escadas Reta/L/U + Navegação 11/11 + Transições + Ferramentas IA C++20 & Undo — NavSim PASS (11/11 rooms, 2143 cells) + Straight/L/U stairs + C++20 AI Tools & Undo verified
+  [PASS] GLASS-01: Vidros Transparentes Azulados Reflexivos (Fresnel) + Portas c/ Maçaneta & Lado Certo + Janelas & Aparelhos Interativos — 9 SICS-swung handled doors + 13 interactive Fresnel glass windows + 9 interactive appliances verified
+
+Resumo WFC House & PBR Suite: 14 PASS | 0 FAIL
+
+===== tests/engine/test_cics_v2_world_engine.mjs =====
+
+=== CICS v2.0 INTELLIGENT WORLD & BUILDING ENGINE TEST SUITE (13/13 REPOS) ===
+  [PASS] CICS2-01: DAG pull-cache (2nd cook 5/5 cached, partial recook 3 upstream cached / 2 downstream recooked), cycle guard OK, Ymir DataField2D hash=219614e1 deterministic
+  [PASS] CICS2-02: CSG Wall - Door - Window -> 6 non-overlapping solids, exact volume=3.2544 m³ (err=8.9e-16), area=36.288 m²
+  [PASS] CICS2-03: Aedifex SmartHouse: 2 T-junction splits, 2 auto-detected rooms (33.6m² + 46.4m²), 2 hinged doors, 4 CSG windows, terrain foundation adapted, SICS 8/8 PASS
+  [PASS] CICS2-04: WFC 3D: tileset valid (25 rotated 6-dir prototypes), deterministic 4×3×4 collapse (1 attempt), 183 entities, 4 hinged door(s), SICS 8/8 PASS
+  [PASS] CICS2-05: Causal World: 13 DataField2D layers, 9 LOD chunks, 2 smart houses, 2 road(s), 12 trees, 379 ents, SICS 8/8 PASS
+  [PASS] CICS2-06: All 6 CICS dispatcher modes PASS SICS 8/8, Editor DataField2D UI wired, live HTTP 200 (5/5 modules)
+
+=== CICS v2.0 SUITE SUMMARY: 6 PASS, 0 FAIL ===
+
+
+===== tests/engine/test_cics_complete_13repos.mjs =====
+
+=== CÚANDA COMPLETE 13/13 REPOSITORIES ZERO-LEFTOVERS TEST SUITE ===
+  [PASS] FULL-01: CSG Union (vol=36m³, 0 overlap), Intersect (vol=12m³), Shell (6 solids, err=0.00000), Catmull-Rom Sweep (15 segs, SICS 8/8)
+  [PASS] FULL-02: Direct Wall CSG Cut -> Door (4 ents, kind=2 leaf, volErr=0) & Window (5 ents, pbr_glass, volErr=0)
+  [PASS] FULL-03: SDF Natural Cave: 162 rock voxels, 288 carved interior air voxels, 162 ents, SICS 8/8 PASS
+  [PASS] FULL-04: All 3 davudk geologies (archipelago, crater, glacial_fjord) produce distinct terrains (3 unique hashes) & pass SICS 8/8
+  [PASS] FULL-05: Non-destructive city expansion (4 cultures): preserved 2 existing lots, added +2 lots & +2 A* roads, SICS 8/8 PASS
+  [PASS] FULL-06: Terrain Brush (+0.88m raise, roadMask=1.00) + Smooth Mesh (256 verts, 450 tris, unit normals) + WebGL2 GPU Triplanar Splatting wired in renderer.js
+  [PASS] FULL-07: Real Exporters: valid binary glTF 2.0 .GLB (20.6 KB, magic=glTF v2, 4 accessors) + Wavefront .OBJ (288 verts, 314 tris)
+  [PASS] FULL-08: Editor UI exposes all 14 13-repo tools + live HTTP 200 for terrain_splat_renderer.js & cics_exporters.js
+
+=== COMPLETE 13/13 SUITE SUMMARY: 8 PASS, 0 FAIL ===
+
+
+===== tests/engine/test_global_coherence_engine.mjs =====
+=== Cúanda Engine — Global Coherence Engine Verification Suite ===
+  PASS  GLOBAL-01: Main Mechanics & Training Map (Test_Grounds + WFC House + Facility + Sokoban) passes 8/8 Global Probes
+  PASS  GLOBAL-02: Noir Dream Level #1 passes 8/8 Global Probes + 11/11 SICS Probes + 0 Z-fighting + facade windows
+  PASS  GLOBAL-03: Global Coherence Engine is wired natively into renderer.js for BOTH Main Map & Noir Dream + served HTTP 200
+  PASS  GLOBAL-04: Live C++20 server /api/test-audit/report & /api/test-audit/reports persistence roundtrip works
+
+Result: 4/4 Global Coherence Engine tests passed.
+
+===== tests/engine/test_cuanda_editor_v1.mjs =====
+
+=== CÚANDA EDITOR v1.0 + POST FX + CICS PROCEDURAL CREATOR TEST SUITE ===
+  [PASS] EDITOR-01: CICS 2-floor building: 23 ents, 1 hinged door(s), all PBR valid, SICS 8/8 PASS
+  [PASS] EDITOR-02: CICS Room (4 styles: 32 ents) + Terrain (4 ents, 2 ramps, SICS 8/8 PASS) + dispatcher OK
+  [PASS] EDITOR-03: Post FX Pipeline: 6 presets (clean_studio, cinematic_daylight, blade_runner_noir, golden_hour, cyberpunk_neon, horror_cold) + full WebGL2 shader (Bloom, Glare, DoF, CA, Sharpen, Vignette, Grain, ACES)
+  [PASS] EDITOR-04: cuanda_editor.js contains all 14 core editor capabilities (Gizmo 3D, Ray-pick, Undo/Redo, CICS, PostFX, GLB Import, Save/Load)
+  [PASS] EDITOR-05: renderer.js + index.html fully wired for Cúanda Editor [F1], PostFX FBO pass, Editor GLB rendering & ?v=9.0
+  [PASS] EDITOR-06: GET /api/editor/assets -> HTTP 200, 37 real .glb models discovered
+  [PASS] EDITOR-07: Scene Save/List/Load roundtrip OK (__test_cuanda_editor_v1_roundtrip.cuanda.json, 8 ents, 1 GLB prop, PostFX preserved, cleaned up)
+  [PASS] EDITOR-08: Live server serves all Editor/PostFX/CICS modules with HTTP 200 (/:200, /renderer.js?v=9.0:200, /js/cuanda_editor.js?v=9.0:200, /js/postfx_pipeline.js?v=9.0:200, /js/cics_procedural_creator.js?v=9.0:200)
+
+=== EDITOR SUITE SUMMARY: 8 PASS, 0 FAIL ===
+
+
+===== C++ build/cuanda_tests (binário existente) =====
+=== Cúanda Engine v0.3 — Suite de Testes Automatizados ===
+  [PASS] Vec3::length() exato
+  [PASS] Ray-AABB interseção exata (t=4.0m)
+  [PASS] GlbLoader carrega reference_cube_1m.glb
+  [PASS] Cubo GLB possui 12 triângulos
+  [PASS] GlbLoader carrega prop Nsambo FlashLight_Set_5_1.glb
+  [PASS] FlashLight_Set_5_1.glb possui 390 triângulos PSX
+  [PASS] SceneAuditor aprova Test_Grounds v0.3 com 0 erros
+  [PASS] Scene carregou >= 5 malhas GLB (cubo 1m + 4 props Nsambo)
+  [PASS] TextureBaker gera todas as 10 texturas 128x128 BMP válidas
+  [PASS] Stress A: Salto colado à parede sobe suavemente (>1.05m) sem prender nem teleportar
+  [PASS] Stress B: Salto em diagonal contra canto de bloco sem snag nem teleporte
+  [PASS] Stress C: Colisão diagonal contra parede desliza lateralmente sem penetrar
+  [PASS] Stress D: Subida da rampa inclinada contínua até 1.25m com 0 empurrões para baixo
+  [PASS] Stress E: Subida completa da escada de 5 degraus até Elevated_Deck sem quedas
+  [PASS] Stress F: Contato simultâneo entre mesa e cadeira resolvido sem ficar preso
+  [PASS] Doméstico: Jogador senta-se em Chair_01 com [E]
+  [PASS] Doméstico: Jogador levanta-se da cadeira sem clip
+  [PASS] Doméstico: Jogador deita-se em Bed_01 com [E]
+  [PASS] Doméstico: Jogador levanta-se da cama
+  [PASS] Doméstico: Baú Chest_01 abre com [E]
+  [PASS] Doméstico: Rádio Radio_01 liga/desliga com [E]
+  [PASS] NpcSystem inicializa 3 NPCs autónomos (Mateus, Ana, Kito)
+  [PASS] NavGrid2D A* com path-smoothing encontra rota limpa à volta de Table_01
+  [PASS] NPCs caminham autonomamente e respeitam limites do mapa
+  [PASS] NPC deteta presença do jogador e reage virando-se e cumprimentando
+  [PASS] BUG-004: GlbLoader extrai textura PNG baseColor embutida de FlashLight_Set_5_1.glb
+  [PASS] BUG-004: GlbLoader extrai emissiveTexture e doubleSided de FlashLight_Set_5_1.glb
+  [PASS] BUG-004: GlbLoader extrai alphaMode MASK + textura de psx_torn_note_page.glb
+  [PASS] BUG-004: GlbLoader extrai textura PNG embutida de reference_cube_1m.glb
+  [PASS] BUG-003: Entity::world_aabb() transforma dimensões corretamente com rotation_y=90°
+  [PASS] BUG-002: Rampa suporta todas as 4 direções (ramp_dir 0..3)
+  [PASS] BUG-005: SmartObjectRegistry impede reserva dupla simultânea da mesma cadeira
+  [PASS] BUG-005: Expiração de reserva e bloqueio SLOT_OCCUPIED funcionam atomicamente
+  [PASS] BUG-006: NPC deteta bloqueio, executa recuperação e emite NPC_STUCK_RECOVERED no EventBus
+  [PASS] BUG-006: NPC acompanha elevação de rampa inclinada (y > 0.55m, sem ficar preso em y=0)
+  [PASS] BUG-007: WorldScene localiza entidades por entity_id estável ('chair_01')
+  [PASS] RHI SoftwareCPU renderiza cena + NPCs articulados com VisualStylePreset::PsxRetro
+  [PASS] RHI Frustum Culling descarta entidades fora do campo de visão da câmara
+  [PASS] RHI Vulkan reporta honestamente ausência do Vulkan SDK neste ambiente headless
+  [PASS] RHI DirectX12 reporta honestamente requisito Windows MSVC neste ambiente Linux
+  [PASS] SpatialHash2D broadphase: 100% paridade com força bruta em 2.000 entidades (O(1) candidatos)
+  [PASS] NPC-to-NPC separation impede sobreposição/clipping entre moradores
+  [PASS] WorldPersistence serializa e restaura estado persistente (jogador, Kwanzas, objetos, necessidades NPC)
+  [PASS] Cena de teste possui degraus de escada (tag='stairs')
+  [PASS] NpcSystem resolve elevação sobre escadas ('stairs') sem afundar nos degraus
+  [PASS] NPCs recolhem e carregam objetos Nsambo reais na mão pelo mundo 3D
+  [PASS] NPCs interligam objetos do mundo (ex.: Cassete -> Rádio ON ou Chave -> Baú/Porta)
+  [PASS] NPCs devolvem objetos ao local original (home_position) após concluir a tarefa
+  [PASS] World sensing: NPCs próximos ao Rádio ligado sentem a música (+conforto, humor 'Animado')
+  [PASS] SoftwareRasterizer renderiza cena v0.3 (>30 tris)
+  [PASS] Gameplay ABI inicializa 25 000 Kz
+  [PASS] Sector streaming mapeia coordenadas 10x6 km
+  [PASS] NPC publica max_catchup_speed autoritativo consistente com walk_speed
+  [PASS] NPC atribui route_id e route_total_length em comprimento de arco
+  [PASS] Política de interrupção classifica NPC sentado como GracefulExit
+  [PASS] Interrupção sentado inicia transição StandingUp sem teletransporte
+  [PASS] NPC sentado levanta-se primeiro sem snap (<0.04m/tick) e liberta slot da cadeira
+  [PASS] Política de interrupção classifica NPC deitado como GracefulExit
+  [PASS] Interrupção deitado inicia transição GettingUp sem teletransporte
+  [PASS] NPC deitado sai gradualmente da cama (<0.04m/tick) e liberta bed_01
+  [PASS] Política de interrupção classifica interação ativa como FinishCriticalAction
+  [PASS] Política de interrupção classifica objeto na mão como PreserveHeldItem
+  [PASS] Interrupção moderada com objeto na mão preserva posse coerente na mão
+  [PASS] Cancelamento com objeto na mão encaminha ReturnItem navegável sem teletransportar prop
+  [PASS] SICS: Casa Moderna de 2 Andares passa 100% na validação geométrica, topológica e funcional
+  [PASS] SICS: Grafo semântico & topológico regista todas as divisões, escada e relações
+  [PASS] SICS: Planejador paramétrico de escadas calcula 16 degraus ergonômicos (0.20m x 0.30m)
+  [PASS] SICS: Validador Independente detecta quadro flutuando, quadro invertido e bancada bloqueando porta
+  [PASS] SICS v2.0: Adapta automaticamente para escada em L quando escada reta não cabe
+  [PASS] SICS v2.0: Adapta automaticamente para escada em U em vão compacto
+  [PASS] SICS v2.0: Ferramentas espaciais C++20 inspect_space & find_available_space retornam espaços livres válidos
+  [PASS] SICS v2.0: Deteta quadro sobrepondo janela e undo_last_object restaura estado PASS limpo
+  [PASS] SICS v2.0: Auditoria de transições deteta desnível não natural (>0.24m)
+
+Resumo: 73 PASSOU | 0 FALHOU

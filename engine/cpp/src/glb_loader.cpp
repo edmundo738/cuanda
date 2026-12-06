@@ -1,20 +1,19 @@
 #include "cuanda/glb_loader.hpp"
 
+#include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <limits>
 #include <map>
-#include <memory>
-#include <sstream>
 
 namespace cuanda {
 namespace {
 
-// Minimal self-contained JSON value & parser for glTF 2.0 metadata
 struct JsonVal {
     enum class Type { Null, Bool, Number, String, Array, Object } type = Type::Null;
-    double number = 0.0;
+    double num = 0.0;
     std::string str;
     std::vector<JsonVal> arr;
     std::map<std::string, JsonVal> obj;
@@ -24,13 +23,14 @@ struct JsonVal {
         auto it = obj.find(key);
         return (it != obj.end()) ? &it->second : nullptr;
     }
-
-    int as_int(int def = -1) const {
-        return (type == Type::Number) ? static_cast<int>(number) : def;
+    int as_int(int def = 0) const {
+        return type == Type::Number ? static_cast<int>(num) : def;
     }
-
     float as_float(float def = 0.0f) const {
-        return (type == Type::Number) ? static_cast<float>(number) : def;
+        return type == Type::Number ? static_cast<float>(num) : def;
+    }
+    bool as_bool(bool def = false) const {
+        return type == Type::Bool ? (num != 0.0) : def;
     }
 };
 
@@ -40,7 +40,7 @@ public:
 
     bool parse(JsonVal& out) {
         skip_ws();
-        return parse_value(out);
+        return parse_val(out);
     }
 
 private:
@@ -48,45 +48,24 @@ private:
     size_t pos_ = 0;
 
     void skip_ws() {
-        while (pos_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[pos_]))) {
-            ++pos_;
-        }
+        while (pos_ < s_.size() && std::isspace(static_cast<unsigned char>(s_[pos_]))) ++pos_;
     }
 
-    bool parse_value(JsonVal& out) {
+    bool parse_val(JsonVal& out) {
         skip_ws();
         if (pos_ >= s_.size()) return false;
         char c = s_[pos_];
-        if (c == '{') return parse_object(out);
-        if (c == '[') return parse_array(out);
-        if (c == '"') {
-            out.type = JsonVal::Type::String;
-            return parse_string(out.str);
-        }
-        if (c == 't' && s_.compare(pos_, 4, "true") == 0) {
-            pos_ += 4;
-            out.type = JsonVal::Type::Bool;
-            out.number = 1.0;
-            return true;
-        }
-        if (c == 'f' && s_.compare(pos_, 5, "false") == 0) {
-            pos_ += 5;
-            out.type = JsonVal::Type::Bool;
-            out.number = 0.0;
-            return true;
-        }
-        if (c == 'n' && s_.compare(pos_, 4, "null") == 0) {
-            pos_ += 4;
-            out.type = JsonVal::Type::Null;
-            return true;
-        }
-        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) {
-            return parse_number(out);
-        }
+        if (c == '{') return parse_obj(out);
+        if (c == '[') return parse_arr(out);
+        if (c == '"') { out.type = JsonVal::Type::String; return parse_str(out.str); }
+        if (s_.compare(pos_, 4, "true") == 0) { pos_ += 4; out.type = JsonVal::Type::Bool; out.num = 1.0; return true; }
+        if (s_.compare(pos_, 5, "false") == 0) { pos_ += 5; out.type = JsonVal::Type::Bool; out.num = 0.0; return true; }
+        if (s_.compare(pos_, 4, "null") == 0) { pos_ += 4; out.type = JsonVal::Type::Null; return true; }
+        if (c == '-' || std::isdigit(static_cast<unsigned char>(c))) return parse_num(out);
         return false;
     }
 
-    bool parse_string(std::string& out) {
+    bool parse_str(std::string& out) {
         if (pos_ >= s_.size() || s_[pos_] != '"') return false;
         ++pos_;
         out.clear();
@@ -94,13 +73,12 @@ private:
             char c = s_[pos_++];
             if (c == '"') return true;
             if (c == '\\' && pos_ < s_.size()) {
-                char e = s_[pos_++];
-                switch (e) {
-                    case '"': case '\\': case '/': out.push_back(e); break;
+                char esc = s_[pos_++];
+                switch (esc) {
                     case 'n': out.push_back('\n'); break;
                     case 'r': out.push_back('\r'); break;
                     case 't': out.push_back('\t'); break;
-                    default: out.push_back(e); break;
+                    default: out.push_back(esc); break;
                 }
             } else {
                 out.push_back(c);
@@ -109,7 +87,7 @@ private:
         return false;
     }
 
-    bool parse_number(JsonVal& out) {
+    bool parse_num(JsonVal& out) {
         size_t start = pos_;
         if (s_[pos_] == '-') ++pos_;
         while (pos_ < s_.size() && (std::isdigit(static_cast<unsigned char>(s_[pos_])) ||
@@ -119,23 +97,22 @@ private:
         }
         try {
             out.type = JsonVal::Type::Number;
-            out.number = std::stod(s_.substr(start, pos_ - start));
+            out.num = std::stod(s_.substr(start, pos_ - start));
             return true;
         } catch (...) {
             return false;
         }
     }
 
-    bool parse_array(JsonVal& out) {
-        ++pos_; // '['
+    bool parse_arr(JsonVal& out) {
+        ++pos_;
         out.type = JsonVal::Type::Array;
-        out.arr.clear();
         skip_ws();
         if (pos_ < s_.size() && s_[pos_] == ']') { ++pos_; return true; }
         while (pos_ < s_.size()) {
-            JsonVal elem;
-            if (!parse_value(elem)) return false;
-            out.arr.push_back(std::move(elem));
+            JsonVal v;
+            if (!parse_val(v)) return false;
+            out.arr.push_back(std::move(v));
             skip_ws();
             if (pos_ < s_.size() && s_[pos_] == ',') { ++pos_; continue; }
             if (pos_ < s_.size() && s_[pos_] == ']') { ++pos_; return true; }
@@ -144,21 +121,20 @@ private:
         return false;
     }
 
-    bool parse_object(JsonVal& out) {
-        ++pos_; // '{'
+    bool parse_obj(JsonVal& out) {
+        ++pos_;
         out.type = JsonVal::Type::Object;
-        out.obj.clear();
         skip_ws();
         if (pos_ < s_.size() && s_[pos_] == '}') { ++pos_; return true; }
         while (pos_ < s_.size()) {
             skip_ws();
             std::string key;
-            if (!parse_string(key)) return false;
+            if (!parse_str(key)) return false;
             skip_ws();
             if (pos_ >= s_.size() || s_[pos_] != ':') return false;
             ++pos_;
             JsonVal val;
-            if (!parse_value(val)) return false;
+            if (!parse_val(val)) return false;
             out.obj[std::move(key)] = std::move(val);
             skip_ws();
             if (pos_ < s_.size() && s_[pos_] == ',') { ++pos_; continue; }
@@ -185,93 +161,130 @@ struct AccessorSlice {
 
 bool resolve_accessor(
     const JsonVal& root,
-    int accessor_idx,
+    int acc_idx,
     const std::vector<uint8_t>& bin,
-    size_t default_elem_bytes,
+    size_t elem_size,
     AccessorSlice& out
 ) {
     const JsonVal* accessors = root.get("accessors");
     const JsonVal* views = root.get("bufferViews");
-    if (!accessors || !views || accessor_idx < 0 ||
-        static_cast<size_t>(accessor_idx) >= accessors->arr.size()) {
+    if (!accessors || !views || acc_idx < 0 || static_cast<size_t>(acc_idx) >= accessors->arr.size()) {
         return false;
     }
-    const JsonVal& acc = accessors->arr[static_cast<size_t>(accessor_idx)];
-    const JsonVal* bv_idx_v = acc.get("bufferView");
-    const JsonVal* count_v = acc.get("count");
-    const JsonVal* ctype_v = acc.get("componentType");
-    if (!bv_idx_v || !count_v || !ctype_v) return false;
-
-    int bv_idx = bv_idx_v->as_int(-1);
+    const JsonVal& acc = accessors->arr[static_cast<size_t>(acc_idx)];
+    int bv_idx = acc.get("bufferView") ? acc.get("bufferView")->as_int(-1) : -1;
     if (bv_idx < 0 || static_cast<size_t>(bv_idx) >= views->arr.size()) return false;
     const JsonVal& bv = views->arr[static_cast<size_t>(bv_idx)];
 
-    size_t bv_offset = static_cast<size_t>(bv.get("byteOffset") ? bv.get("byteOffset")->as_int(0) : 0);
-    size_t acc_offset = static_cast<size_t>(acc.get("byteOffset") ? acc.get("byteOffset")->as_int(0) : 0);
+    size_t bv_off = static_cast<size_t>(bv.get("byteOffset") ? bv.get("byteOffset")->as_int(0) : 0);
+    size_t acc_off = static_cast<size_t>(acc.get("byteOffset") ? acc.get("byteOffset")->as_int(0) : 0);
+    size_t count = static_cast<size_t>(acc.get("count") ? acc.get("count")->as_int(0) : 0);
     size_t stride = static_cast<size_t>(bv.get("byteStride") ? bv.get("byteStride")->as_int(0) : 0);
-    if (stride == 0) stride = default_elem_bytes;
+    if (stride == 0) stride = elem_size;
+    if (count == 0) return false;
 
-    size_t count = static_cast<size_t>(count_v->as_int(0));
-    size_t start = bv_offset + acc_offset;
-    if (count == 0 || start >= bin.size() || start + (count - 1) * stride + default_elem_bytes > bin.size()) {
-        return false;
-    }
+    size_t start = bv_off + acc_off;
+    size_t end = start + (count - 1) * stride + elem_size;
+    if (end > bin.size()) return false;
 
     out.data = bin.data() + start;
     out.count = count;
     out.stride = stride;
-    out.component_type = ctype_v->as_int(0);
+    out.component_type = acc.get("componentType") ? acc.get("componentType")->as_int(0) : 0;
     return true;
+}
+
+bool extract_texture_bytes(
+    const JsonVal& root,
+    int tex_idx,
+    const std::vector<uint8_t>& bin,
+    const std::string& glb_path,
+    std::vector<uint8_t>& out_bytes,
+    std::string& out_mime
+) {
+    const JsonVal* textures = root.get("textures");
+    const JsonVal* images = root.get("images");
+    const JsonVal* views = root.get("bufferViews");
+    if (!textures || !images || tex_idx < 0 || static_cast<size_t>(tex_idx) >= textures->arr.size()) {
+        return false;
+    }
+    const JsonVal& tex = textures->arr[static_cast<size_t>(tex_idx)];
+    int img_idx = tex.get("source") ? tex.get("source")->as_int(-1) : -1;
+    if (img_idx < 0 || static_cast<size_t>(img_idx) >= images->arr.size()) return false;
+    const JsonVal& img = images->arr[static_cast<size_t>(img_idx)];
+
+    out_mime = img.get("mimeType") ? img.get("mimeType")->str : "image/png";
+
+    // Case 1: Embedded binary image inside GLB bufferView
+    if (const JsonVal* bv_v = img.get("bufferView"); bv_v && views) {
+        int bv_idx = bv_v->as_int(-1);
+        if (bv_idx < 0 || static_cast<size_t>(bv_idx) >= views->arr.size()) return false;
+        const JsonVal& bv = views->arr[static_cast<size_t>(bv_idx)];
+        size_t off = static_cast<size_t>(bv.get("byteOffset") ? bv.get("byteOffset")->as_int(0) : 0);
+        size_t len = static_cast<size_t>(bv.get("byteLength") ? bv.get("byteLength")->as_int(0) : 0);
+        if (len == 0 || off + len > bin.size()) return false;
+        out_bytes.assign(bin.begin() + static_cast<std::ptrdiff_t>(off),
+                         bin.begin() + static_cast<std::ptrdiff_t>(off + len));
+        return true;
+    }
+
+    // Case 2: External relative image URI
+    if (const JsonVal* uri_v = img.get("uri"); uri_v && !uri_v->str.empty()) {
+        if (uri_v->str.rfind("data:", 0) == 0) return false;
+        std::string dir;
+        size_t slash = glb_path.find_last_of("/\\");
+        if (slash != std::string::npos) dir = glb_path.substr(0, slash + 1);
+        std::ifstream tf(dir + uri_v->str, std::ios::binary | std::ios::ate);
+        if (!tf) return false;
+        std::streamsize sz = tf.tellg();
+        if (sz <= 0) return false;
+        tf.seekg(0, std::ios::beg);
+        out_bytes.resize(static_cast<size_t>(sz));
+        tf.read(reinterpret_cast<char*>(out_bytes.data()), sz);
+        if (uri_v->str.size() >= 4 && uri_v->str.substr(uri_v->str.size() - 4) == ".jpg") {
+            out_mime = "image/jpeg";
+        }
+        return true;
+    }
+    return false;
 }
 
 } // namespace
 
 bool GlbLoader::load(const std::string& path, MeshData& out_mesh, std::string& out_error) {
     out_mesh = MeshData{};
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) {
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    if (!file) {
         out_error = "Não foi possível abrir o ficheiro GLB: " + path;
         return false;
     }
-    std::streamsize file_size = f.tellg();
+    std::streamsize file_size = file.tellg();
     if (file_size < 20) {
-        out_error = "Ficheiro GLB demasiado pequeno (< 20 bytes).";
+        out_error = "Ficheiro GLB demasiado pequeno.";
         return false;
     }
-    f.seekg(0, std::ios::beg);
+    file.seekg(0, std::ios::beg);
     std::vector<uint8_t> raw(static_cast<size_t>(file_size));
-    if (!f.read(reinterpret_cast<char*>(raw.data()), file_size)) {
+    if (!file.read(reinterpret_cast<char*>(raw.data()), file_size)) {
         out_error = "Erro de leitura do ficheiro GLB.";
         return false;
     }
 
     uint32_t magic = read_u32_le(raw.data());
     uint32_t version = read_u32_le(raw.data() + 4);
-    uint32_t declared_len = read_u32_le(raw.data() + 8);
-    if (magic != 0x46546C67u) {
-        out_error = "Assinatura GLB inválida (esperado 'glTF').";
-        return false;
-    }
-    if (version != 2u) {
-        out_error = "Versão glTF não suportada (esperado 2).";
-        return false;
-    }
-    if (declared_len > raw.size()) {
-        out_error = "Tamanho declarado no cabeçalho GLB excede o tamanho do ficheiro.";
+    if (magic != 0x46546C67u || version != 2u) {
+        out_error = "Cabeçalho GLB inválido (esperado glTF 2.0).";
         return false;
     }
 
     std::string json_str;
     std::vector<uint8_t> bin_chunk;
     size_t offset = 12;
-    while (offset + 8 <= declared_len) {
+    while (offset + 8 <= raw.size()) {
         uint32_t chunk_len = read_u32_le(raw.data() + offset);
         uint32_t chunk_type = read_u32_le(raw.data() + offset + 4);
         offset += 8;
-        if (offset + chunk_len > declared_len) {
-            out_error = "Chunk GLB truncado.";
-            return false;
-        }
+        if (offset + chunk_len > raw.size()) break;
         if (chunk_type == 0x4E4F534Au) { // JSON
             json_str.assign(reinterpret_cast<const char*>(raw.data() + offset), chunk_len);
         } else if (chunk_type == 0x004E4942u) { // BIN
@@ -282,7 +295,7 @@ bool GlbLoader::load(const std::string& path, MeshData& out_mesh, std::string& o
     }
 
     if (json_str.empty() || bin_chunk.empty()) {
-        out_error = "GLB sem chunk JSON ou BIN.";
+        out_error = "Chunks JSON ou BIN ausentes no GLB.";
         return false;
     }
 
@@ -387,7 +400,6 @@ bool GlbLoader::load(const std::string& path, MeshData& out_mesh, std::string& o
         }
     }
 
-    // Compute smooth/face normals if absent in GLB
     if (!has_normals) {
         for (size_t i = 0; i + 2 < out_mesh.indices.size(); i += 3) {
             auto& v0 = out_mesh.vertices[out_mesh.indices[i]];
@@ -398,12 +410,33 @@ bool GlbLoader::load(const std::string& path, MeshData& out_mesh, std::string& o
         }
     }
 
-    // Optional PBR baseColorFactor
-    if (const JsonVal* mats = root.get("materials"); mats && !mats->arr.empty()) {
-        if (const JsonVal* pbr = mats->arr[0].get("pbrMetallicRoughness")) {
+    // Full PBR Material & Embedded/External Texture Parsing (resolves BUG-004!)
+    const JsonVal* mats = root.get("materials");
+    int mat_idx = prim0.get("material") ? prim0.get("material")->as_int(0) : 0;
+    if (mats && !mats->arr.empty() && mat_idx >= 0 && static_cast<size_t>(mat_idx) < mats->arr.size()) {
+        const JsonVal& mat = mats->arr[static_cast<size_t>(mat_idx)];
+        auto& pm = out_mesh.material;
+        if (const JsonVal* mn = mat.get("name")) pm.name = mn->str;
+        pm.double_sided = mat.get("doubleSided") ? mat.get("doubleSided")->as_bool(false) : false;
+        if (const JsonVal* am = mat.get("alphaMode"); am && am->str == "MASK") {
+            pm.alpha_mask = true;
+            pm.alpha_cutoff = mat.get("alphaCutoff") ? mat.get("alphaCutoff")->as_float(0.5f) : 0.5f;
+        }
+        if (const JsonVal* pbr = mat.get("pbrMetallicRoughness")) {
             if (const JsonVal* bcf = pbr->get("baseColorFactor"); bcf && bcf->arr.size() >= 3) {
-                out_mesh.base_color = {bcf->arr[0].as_float(0.8f), bcf->arr[1].as_float(0.45f), bcf->arr[2].as_float(0.25f)};
+                pm.base_color = {bcf->arr[0].as_float(1.0f), bcf->arr[1].as_float(1.0f), bcf->arr[2].as_float(1.0f)};
+                out_mesh.base_color = pm.base_color;
             }
+            if (const JsonVal* mf = pbr->get("metallicFactor")) pm.metallic = mf->as_float(0.0f);
+            if (const JsonVal* rf = pbr->get("roughnessFactor")) pm.roughness = rf->as_float(0.85f);
+            if (const JsonVal* bct = pbr->get("baseColorTexture"); bct && bct->get("index")) {
+                extract_texture_bytes(root, bct->get("index")->as_int(-1), bin_chunk, path,
+                                      pm.base_color_tex, pm.base_color_mime);
+            }
+        }
+        if (const JsonVal* et = mat.get("emissiveTexture"); et && et->get("index")) {
+            extract_texture_bytes(root, et->get("index")->as_int(-1), bin_chunk, path,
+                                  pm.emissive_tex, pm.emissive_mime);
         }
     }
 
