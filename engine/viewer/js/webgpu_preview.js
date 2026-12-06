@@ -2,12 +2,13 @@ import * as THREE from './three-webgpu.js';
 import { composePreviewScene, createThreeScene } from './webgpu_scene.js';
 import { createThreeMaterials, loadHouseProps } from './webgpu_assets.js';
 import { loadAnaVisual, applyAnaSnapshot, stepAnaVisual } from './webgpu_ana.js';
+import { createWorldMirror, applyWorldSnapshot, stepWorldMirror } from './webgpu_world_mirror.js';
 
 const canvas = document.getElementById('glcanvas');
 const ui = document.createElement('div'); ui.id = 'webgpu-ui';
 ui.style.cssText = 'position:fixed;top:12px;left:12px;z-index:100;background:rgba(10,22,32,.93);color:#e9f7ff;border:1px solid #67b7bc;border-radius:9px;padding:14px;max-width:min(540px,calc(100vw - 24px));font:13px/1.5 system-ui;box-shadow:0 6px 25px #0007';
 ui.innerHTML = `<strong style="color:#87f4db;font-size:16px">Cúanda · WebGPU experimental</strong><br>
-<span id="gpu-status">A iniciar…</span><br><span id="gpu-count"></span><br><span id="gpu-ana">Ana: a carregar…</span><br>
+<span id="gpu-status">A iniciar…</span><br><span id="gpu-count"></span><br><span id="gpu-world">Objetos: a sincronizar…</span><br><span id="gpu-ana">Ana: a carregar…</span><br>
 <span style="color:#ffd792">Prévia de migração, não é o jogo completo: sem física, interações, editor, restante NPCs, efeitos e paridade visual; texturas são preliminares. A cena não é gravada.</span><br>
 <span>Câmara livre: WASD/Setas · Q/E altura · Shift acelera · arraste para olhar · H casa · T zona central.</span><br>
 <a href="/" style="color:#8de3ff">← Voltar ao jogo WebGL2 completo</a> · <a href="/?renderer=webgpu&amp;forceWebGL=1" style="color:#8de3ff">Testar prévia em WebGL2</a>`;
@@ -15,13 +16,16 @@ document.body.appendChild(ui);
 const status = ui.querySelector('#gpu-status');
 const counts = ui.querySelector('#gpu-count');
 const anaStatus = ui.querySelector('#gpu-ana');
+const worldStatus = ui.querySelector('#gpu-world');
 let renderer;
 try {
   const response = await fetch('/api/scene');
   if (!response.ok) throw new Error(`API de cena respondeu HTTP ${response.status}`);
-  const {scene: world, staticGlbProps, missingDynamicProps} = composePreviewScene(await response.json());
+  const base = await response.json();
+  const {scene: world, staticGlbProps, missingDynamicProps} = composePreviewScene(base);
   const materials = createThreeMaterials();
-  const built = createThreeScene(world, {materialFactory: materials.factory});
+  const built = createThreeScene(world, {materialFactory: materials.factory, authoritativeEntities:base.entities});
+  const mirror = createWorldMirror(base.scene_epoch, built.mirrorEntries);
   let props = {placed: 0, omitted: staticGlbProps.length};
   const forceWebGL = new URLSearchParams(location.search).get('forceWebGL') === '1';
   renderer = new THREE.WebGPURenderer({canvas, antialias:true, forceWebGL});
@@ -29,7 +33,7 @@ try {
   const backend = renderer.backend.isWebGPUBackend ? 'WebGPU inicializado (renderização por verificar)' : renderer.backend.isWebGLBackend ? 'WebGL2 fallback — WebGPU indisponível ou forçado' : 'Backend desconhecido';
   status.textContent = `${backend} · Three.js r${THREE.REVISION}`;
   function showCounts() {
-    counts.textContent = `${built.report.boxes} caixas / ${built.report.batches} lotes · ${built.report.ramps} rampas · ${built.report.doors} portas e ${built.report.furniture} móveis estáticos · ${built.report.meshes} malhas base · ${built.report.omitted} entidades não portadas · ${props.placed} GLBs carregados / ${props.omitted} pendentes ou em falta · ${missingDynamicProps} props dinâmicos ausentes · texturas: ${materials.progress.loaded} carregadas / ${materials.progress.failed} falhas`;
+    counts.textContent = `${built.report.boxes} caixas / ${built.report.batches} lotes · ${built.report.ramps} rampas · ${built.report.doors} portas e ${built.report.furniture} móveis · ${built.report.meshes} malhas base · ${built.report.omitted} entidades não portadas · ${props.placed} GLBs carregados / ${props.omitted} pendentes ou em falta · ${missingDynamicProps} props dinâmicos ausentes · texturas: ${materials.progress.loaded} carregadas / ${materials.progress.failed} falhas`;
   }
   showCounts();
   const textureStatusTimer = window.setInterval(() => {
@@ -40,23 +44,33 @@ try {
     props = result; showCounts();
     if (result.errors.length) console.warn('[CUANDA][GLB]', result.errors);
   }).catch(err => console.error('[CUANDA][GLB]', err));
-  let ana = null, anaPack = null, mirrorStopped = false;
+  let ana = null, anaPack = null, mirrorStopped = false, lastState = null;
   window.addEventListener('pagehide', () => { mirrorStopped = true; }, { once:true });
   loadAnaVisual().then(({visual, pack}) => {
     if (mirrorStopped) return;
     ana = visual; anaPack = pack; built.root.add(visual.mesh);
-    const poll = async () => {
-      if (mirrorStopped) return;
-      try {
-        const res = await fetch('/api/state', {cache:'no-store'});
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const state = await res.json();
-        if (applyAnaSnapshot(ana, state)) anaStatus.textContent = `Ana: pose animada, posição do servidor (tick ${state.tick}); sem IK/interações`;
-      } catch (err) { anaStatus.textContent = 'Ana: sincronização indisponível; última posição mantida'; }
-      if (!mirrorStopped) window.setTimeout(poll, 500);
-    };
-    poll();
+    if (lastState && !mirror.staleScene) applyAnaSnapshot(ana, lastState);
   }).catch(err => { anaStatus.textContent = 'Ana não carregada: ' + String(err.message || err); console.warn('[CUANDA][ANA]', err); });
+  const poll = async () => {
+    if (mirrorStopped) return;
+    try {
+      const res = await fetch('/api/state', {cache:'no-store'});
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const state = await res.json();
+      const result = applyWorldSnapshot(mirror, state);
+      if (result === 'scene_changed' || mirror.staleScene) {
+        worldStatus.textContent = 'A cena mudou no servidor: recarregue a prévia para evitar IDs antigos.';
+        anaStatus.textContent = 'Ana: sincronização suspensa até recarregar a cena.';
+        mirrorStopped = true;
+      } else if (result === 'applied') {
+        lastState = state;
+        worldStatus.textContent = `Objetos base: espelho de leitura (tick ${state.tick}); portas interpoladas, sem interações`;
+        if (ana && applyAnaSnapshot(ana, state)) anaStatus.textContent = `Ana: pose animada, posição do servidor (tick ${state.tick}); sem IK/interações`;
+      } else if (result === 'invalid') worldStatus.textContent = 'Estado do servidor inválido; última posição mantida.';
+    } catch (err) { worldStatus.textContent = 'Sincronização indisponível; última posição mantida.'; }
+    if (!mirrorStopped) window.setTimeout(poll, 500);
+  };
+  poll();
 
   let deviceLost = false;
   if (renderer.backend.isWebGPUBackend && renderer.backend.device?.lost) {
@@ -97,7 +111,8 @@ try {
   await renderer.setAnimationLoop(now => {
     if (deviceLost) return;
     const dt = Math.min((now-last)/1000, 0.05); last=now;
-    if (ana && anaPack && ana.snapshot) stepAnaVisual(ana, anaPack, dt);
+    stepWorldMirror(mirror, dt);
+    if (ana && anaPack && ana.snapshot && !mirror.staleScene) stepAnaVisual(ana, anaPack, dt);
     camera.rotation.set(pitch, yaw, 0, 'YXZ');
     const speed = (pressed.has('ShiftLeft') || pressed.has('ShiftRight') ? 18 : 7) * dt;
     const forward = Number(pressed.has('KeyW') || pressed.has('ArrowUp')) - Number(pressed.has('KeyS') || pressed.has('ArrowDown'));

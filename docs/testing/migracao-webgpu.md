@@ -15,9 +15,9 @@ prévia informa o erro e oferece navegação para o fallback ou o jogo atual.
   e geometria do Sokoban, reutilizando os geradores e a passagem de coerência;
   os dados recebidos não são alterados nem gravados no servidor.
 - Three.js: lotes de caixas instanciadas, rampas nas quatro direções, vidros,
-  folhas de portas e móveis estáticos compostos, malhas base da API e câmara livre.
+  folhas de portas e móveis compostos, malhas base da API e câmara livre.
   Porta de garagem e algumas variantes de mobiliário são simplificadas. Não há
-  interações nem animação das portas ou dos móveis.
+  interações na prévia.
 - A prévia carrega os modelos GLB estáticos da casa com GLTFLoader e reutiliza
   texturas procedurais e imagens albedo/normais do projeto. O mapeamento de UV,
   iluminação e materiais ainda não corresponde exatamente ao shader WebGL2. O
@@ -27,6 +27,14 @@ prévia informa o erro e oferece navegação para o fallback ou o jogo atual.
   do runtime existente. A posição é obtida de `/api/state`, sem enviar comandos
   de jogador; não há IK, posse de objetos ou interação. Estados antigos são
   rejeitados por tick e uma nova época reinicia o estado de animação.
+- Espelho de leitura de `world_objects` para os objetos da cena base que já
+  possuem visual Three.js: posições/rotações de mobiliário e objetos portáteis,
+  incluindo GLBs, e interpolação visual de portas base para o estado aberto ou
+  fechado do servidor. Objetos adicionados pelos geradores locais não são
+  sincronizados por esta API; sem interação nem colisão. Não há attachment à
+  mão do NPC: o visual usa apenas a posição reportada pelo servidor. Identidade
+  numérica e textual são verificadas, ticks antigos são ignorados e uma mudança
+  de época suspende a sincronização até recarregar a cena; nada é enviado.
 - Seleção de backend baseada no backend efetivamente inicializado, não na mera
   presença de `navigator.gpu`. O código atual é um protótipo de visualização,
   não uma implementação equivalente do jogo.
@@ -34,7 +42,7 @@ prévia informa o erro e oferece navegação para o fallback ou o jogo atual.
 ## Ainda não migrado
 
 Não há paridade com o jogo WebGL2. Faltam as demais entidades compostas e as
-animações/interações de portas e móveis; materiais, sombras e céu equivalentes;
+variantes e interações de portas e móveis; materiais, sombras e céu equivalentes;
 efeitos e pós-processamento; terreno GPU; restantes personagens e animações;
 física/input do jogador; interações e IK da Ana; NPCs restantes, áudio, modos de
 jogo, editor, auditorias visuais, sincronização completa e UI. A câmara da prévia não tem colisão e não altera o estado da simulação. Na
@@ -48,6 +56,8 @@ interprete a prévia como prova visual, física ou funcional da casa completa.
 - `node tests/engine/test_webgpu_scene.mjs` e `test_webgpu_assets.mjs`:
   composição sem mutar a origem, contabilização, matrizes, rampas, portas,
   móveis, vidro, malha base, materiais, clonagem e falhas de GLB.
+- `node tests/engine/test_webgpu_world_mirror.mjs`: atualização de posição,
+  porta, identidade, ticks, época, limites de culling e entrada inválida.
 - `node tests/engine/test_webgpu_ana.mjs`: GLB real, atributos e skinning do rig,
   clips reais, orientação, matrizes, snapshots e rejeição de tick antigo.
 - `node tests/engine/test_webgl_render_regressions.mjs` e
@@ -58,11 +68,14 @@ interprete a prévia como prova visual, física ou funcional da casa completa.
   o jogo WebGL2 padrão também inicializaram sem erros JS observados. A prévia
   mostra os elementos omitidos. Uma execução adicional confirmou a Ana animada
   e atualização dos ticks da API, sem erros JS observados; apenas WebGL2 foi
-  testado nessa execução.
+  testado nessa execução. Novo smoke em WebGL2 forçado verificou espelhos de
+  objetos e Ana com ticks reais; uma alteração sintética aplicada apenas em
+  memória confirmou a rotação da porta, sem POST ao servidor e sem erros JS.
 - A tentativa de WebGPU com SwiftShader neste ambiente inicializou o backend,
   mas o dispositivo foi perdido na primeira renderização (`A valid external
   Instance reference no longer exists`). Não é um teste WebGPU bem-sucedido;
   Um teste independente com um triângulo WebGPU nativo falhou de igual forma,
+  inclusive repetido sem `--in-process-gpu`,
   portanto a causa não foi comprovada como específica do renderer da casa.
   Falta executar com WebGPU real num navegador/dispositivo compatível e
   investigar este cenário de software. Também não foi medida paridade visual

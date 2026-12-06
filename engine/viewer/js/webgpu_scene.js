@@ -72,8 +72,7 @@ export function createRampGeometry(dir = 0) {
   return geometry;
 }
 
-// Static visual of the door leaf. Its interaction and collision sweep are not
-// yet ported: this group does not alter or claim to simulate door state.
+// Visual of the door leaf. Interaction and collision are not ported.
 export function createDoorVisual(e, makeMaterial = boxMaterial) {
   const [sx, sy, sz] = e.size;
   const zAligned = sz > sx;
@@ -161,7 +160,18 @@ export function createFurnitureVisual(e, makeMaterial = boxMaterial) {
 
 // Convert supported geometry without altering the authoritative world. All
 // remaining types are counted rather than replaced with arbitrary shapes.
-export function createThreeScene(sceneData, { materialFactory = boxMaterial } = {}) {
+export function createThreeScene(sceneData, { materialFactory = boxMaterial, authoritativeEntities = [] } = {}) {
+  // Only base-server entities can receive snapshots; generated scene IDs may collide.
+  const originals = new Map();
+  for (const e of authoritativeEntities) {
+    if (!Number.isSafeInteger(e.id) || typeof e.entity_id !== 'string' || !e.entity_id) continue;
+    originals.set(e.id, originals.has(e.id) ? null : e.entity_id);
+  }
+  const mirrorEntries = new Map();
+  function register(e, entry) {
+    if (originals.get(e.id) !== e.entity_id || mirrorEntries.has(e.id)) return;
+    mirrorEntries.set(e.id, {entityId:e.entity_id, tag:e.tag, ...entry});
+  }
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xabc9e2);
   const root = new THREE.Group(); scene.add(root);
@@ -174,10 +184,21 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial } = 
   for (const e of sceneData.entities || []) {
     if (e.disabled || e.invisibleCollider) { report.invisible++; continue; }
     if ([5,6,7,'table','chair','bed'].includes(e.kind) && validBox(e) && !(e.mesh_index >= 0)) {
-      root.add(createFurnitureVisual(e, materialFactory)); report.furniture++; continue;
+      const visual = createFurnitureVisual(e, materialFactory); root.add(visual);
+      register(e, {type:'furniture', visual, move(pos, yaw) {
+        visual.position.set(...pos);
+        const chair=e.kind===6 || e.kind==='chair', bed=e.kind===7 || e.kind==='bed';
+        visual.rotation.y = chair ? -yaw : (bed && e.houseZone ? -yaw : yaw);
+      }});
+      report.furniture++; continue;
     }
     if ((e.kind === 2 || e.kind === 'door') && validBox(e) && !(e.mesh_index >= 0)) {
-      root.add(createDoorVisual(e, materialFactory)); report.doors++; continue;
+      const visual = createDoorVisual(e, materialFactory); root.add(visual);
+      const angle = Number.isFinite(e.animAngle) ? e.animAngle : 0;
+      const swing = e.swingSign === -1 ? -1 : 1;
+      register(e, {type:'door', visual, swing, angle, targetAngle:e.state_open ? 1.54 : 0,
+        move() { /* Doors are anchored; server moves are not mirrored. */ }});
+      report.doors++; continue;
     }
     if ((e.kind === 4 || e.kind === 'ramp') && validBox(e)) {
       const dir = Math.max(0, Math.min(3, Number.isInteger(e.ramp_dir) ? e.ramp_dir : 0));
@@ -196,7 +217,9 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial } = 
       const mesh = new THREE.Mesh(g, materialFactory(e, meshData)); mesh.name = e.entity_id || e.name || '';
       mesh.position.set(...e.pos); mesh.rotation.y = e.rotation_y || 0;
       mesh.scale.setScalar(Number.isFinite(e.glb_scale) ? e.glb_scale : 1);
-      root.add(mesh); report.meshes++; continue;
+      root.add(mesh);
+      register(e, {type:'mesh', visual:mesh, move(pos, yaw) { mesh.position.set(...pos); mesh.rotation.y=yaw; }});
+      report.meshes++; continue;
     }
     if (e.signSpec || (e.kind !== 0 && e.kind !== 'box' && e.kind !== 11) || e.mesh_index >= 0 || !validBox(e)) {
       report.omitted++; const kind = String(e.kind ?? 'desconhecido'); report.omittedKinds[kind] = (report.omittedKinds[kind] || 0) + 1; continue;
@@ -214,11 +237,18 @@ export function createThreeScene(sceneData, { materialFactory = boxMaterial } = 
       dummy.position.set(e.pos[0], e.pos[1] + e.size[1] / 2, e.pos[2]);
       dummy.rotation.set(0, e.rotation_y || 0, 0); dummy.scale.set(...e.size); dummy.updateMatrix();
       mesh.setMatrixAt(i, dummy.matrix);
+      register(e, {type:'box', visual:mesh, move(pos, yaw) {
+        dummy.position.set(pos[0], pos[1] + e.size[1] / 2, pos[2]);
+        dummy.rotation.set(0, yaw, 0); dummy.scale.set(...e.size); dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix); mesh.instanceMatrix.needsUpdate = true;
+        // The batch can move outside its old culling bounds.
+        mesh.computeBoundingSphere();
+      }});
     });
     mesh.instanceMatrix.needsUpdate = true;
     mesh.computeBoundingSphere();
     root.add(mesh);
   }
   report.batches = groups.size;
-  return {scene, root, report};
+  return {scene, root, report, mirrorEntries};
 }
