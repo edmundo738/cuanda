@@ -661,7 +661,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.1';
   const localPhysics = createLocalPlayerPhysics({getScene: () => sceneData, player, phys: PHYS,
     keys: {has: key => keys.has(key)}, getDynamicProps: () => dynamicProps,
     sampleTerrain: (x, z) => terrainSplat ? terrainSplat.sampleHeightAt(x, z) : null});
-  const {collidesAt, depenetrateHorizontal} = localPhysics;
+  const {depenetrateHorizontal} = localPhysics;
 
   const thrownEntities = [];
   let carrySyncAccum = 0;
@@ -909,30 +909,8 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.1';
 
     localPhysics.stepMovement(dt, wx, wz, wl, sprint, jumpPressed);
 
-    // Hard physical non-overlap between Player and all standing NPCs (prevents walking through NPC bodies!)
-    const minCharSep = 0.68;
-    const separateFromList = (list) => {
-      if (!list) return;
-      for (const n of list) {
-        if (!n || n.lying) continue;
-        if (Math.abs((n.y || 0) - player.y) > 1.35) continue;
-        const dx = player.x - n.x, dz = player.z - n.z;
-        const d = Math.hypot(dx, dz);
-        if (d < minCharSep) {
-          const nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
-          const push = Math.min(minCharSep - d + 0.002, 0.08);
-          const candX = player.x + nx * push;
-          const candZ = player.z + nz * push;
-          if (!collidesAt(candX, player.y, candZ)) {
-            player.x = candX;
-            player.z = candZ;
-          }
-        }
-      }
-    };
-    separateFromList(npcs);
-    separateFromList(facilityNpcs);
-    depenetrateHorizontal();
+    // Shared, geometry-checked separation against standing NPC bodies.
+    localPhysics.separateFromNpcs(npcs, facilityNpcs);
 
     // Interaction proximity + raycast (held prop/entity Use/Drop, dynamic Props PickUp, World Entity Carry, Gallery, Furniture, NPCs!)
     player.focusId = 0; player.focusNpcId = 0; player.focusDollIdx = -1; player.focusPropId = 0; player.focusLabel = '';

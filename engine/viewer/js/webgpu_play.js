@@ -4,13 +4,13 @@ import {createPlayerControllerState, updatePlayerCamera, updatePlayerAnaAnimatio
 import {createLocalPlayerPhysics} from './local_player_physics.js';
 import {stepPlayerParkour} from './parkour_system.js';
 
-export function createPreviewPlayer(world, keys = new Set()) {
+export function createPreviewPlayer(world, keys = new Set(), getNpcs = () => []) {
   const spawn = world.spawn || [0, 0, 8.8];
   const p = Object.assign(createPlayerControllerState(spawn, world.spawn_yaw || 0), {
     coyote: 0, jbuf: 0, stepSmooth: 0,
   });
   const physics = createLocalPlayerPhysics({getScene: () => world, player:p, keys});
-  return {p, physics, world, keys};
+  return {p, physics, world, keys, getNpcs};
 }
 
 export function stepPreviewPlayer(play, dt, {forward=0, right=0, sprint=false, jump=false, jumpHeld=false, crouch=false} = {}) {
@@ -29,6 +29,7 @@ export function stepPreviewPlayer(play, dt, {forward=0, right=0, sprint=false, j
     return;
   }
   physics.stepMovement(dt, wx, wz, wl, sprint, jump);
+  physics.separateFromNpcs(play.getNpcs());
 }
 
 // Closing is refused when the

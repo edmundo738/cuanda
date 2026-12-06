@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as THREE from '../../engine/viewer/js/three-webgpu.js';
+import {computeBoneSkinMatrices} from '../../engine/viewer/js/character_mesh.js';
+import {createSimpleNpcVisual,applySimpleNpcSnapshot,stepSimpleNpcVisual} from '../../engine/viewer/js/webgpu_npcs.js';
+const pack=JSON.parse(fs.readFileSync('assets/animation_library/integrated/simple_rig_animations.json','utf8'));
+const npc=(id,actor_id)=>({id,actor_id,pos:[id,0,3],yaw:.5,vel:[1,0,0],shirt:[.84,.45,.22],pants:[.16,.2,.28],skin:[.42,.26,.16],seated:false,lying:false});
+const a=npc(1,'npc_mateus'), b=npc(3,'npc_kito');
+const state={scene_epoch:5,tick:42,npcs:[a,b]};
+const original=JSON.stringify(state);
+for(const n of [a,b]) {
+  const visual=createSimpleNpcVisual(n);
+  assert.equal(visual.rig.style,n.id===1?'male_short':'male_cap');
+  assert.equal(visual.mesh.geometry.attributes.position.count,visual.rig.triCount*3);
+  assert.equal(visual.mesh.geometry.attributes.skinIndex.count,visual.rig.triCount*3);
+  assert.equal(visual.skeleton.bones.length,12);
+  assert.equal(applySimpleNpcSnapshot(visual,state),true);
+  for(let i=0;i<40;i++) assert.equal(stepSimpleNpcVisual(visual,pack,1/60),true);
+  assert.ok(visual.mesh.visible);
+  const pos=new THREE.Vector3().setFromMatrixPosition(visual.mesh.matrix);
+  assert.deepEqual(pos.toArray(),n.pos);
+  assert.ok(Math.abs(new THREE.Euler().setFromRotationMatrix(visual.mesh.matrix).y + .5)<1e-6);
+  const expected=computeBoneSkinMatrices(visual.rig,visual.pose);
+  for(let i=0;i<12;i++)for(let k=0;k<16;k++)assert.ok(Math.abs(visual.skeleton.boneMatrices[i*16+k]-expected[i][k])<1e-6);
+  assert.equal(applySimpleNpcSnapshot(visual,{...state,tick:41}),false);
+  assert.equal(applySimpleNpcSnapshot(visual,{...state,tick:43,npcs:[{...n,pos:[NaN,0,0]}]}),false);
+  assert.equal(applySimpleNpcSnapshot(visual,{...state,scene_epoch:6,tick:1,npcs:[{...n,lying:true}]}),true);
+  assert.equal(stepSimpleNpcVisual(visual,pack,1/60),true);
+  assert.ok(Math.abs(visual.mesh.matrix.elements[13]-.59)<1e-6 && Math.abs(visual.mesh.matrix.elements[5])<1e-6, 'lying posture includes rotation and translation');
+}
+assert.equal(JSON.stringify(state),original);
+assert.throws(()=>createSimpleNpcVisual({...a,actor_id:'npc_kito'}));
+console.log('PASS real Mateus/Kito geometry, colors, 12-bone animations and matrix parity, lying, snapshot ordering');

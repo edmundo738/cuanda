@@ -6,20 +6,22 @@ import { createWorldMirror, applyWorldSnapshot, stepDoorVisuals } from './webgpu
 import { createPreviewPlayer, stepPreviewPlayer, interactPreviewDoor, resetPreviewDoors, updatePreviewPlayerVisual, updatePreviewCamera } from './webgpu_play.js';
 import { SpatialHashGrid2D } from './render_optimizer.js';
 import { setCameraMode } from './player_controller.js';
+import { createSimpleNpcVisual, applySimpleNpcSnapshot, stepSimpleNpcVisual, loadSimpleNpcPack } from './webgpu_npcs.js';
 
 const canvas = document.getElementById('glcanvas');
 const ui = document.createElement('div'); ui.id = 'webgpu-ui';
 ui.style.cssText = 'position:fixed;top:12px;left:12px;z-index:100;background:rgba(10,22,32,.93);color:#e9f7ff;border:1px solid #67b7bc;border-radius:9px;padding:14px;max-width:min(540px,calc(100vw - 24px));font:13px/1.5 system-ui;box-shadow:0 6px 25px #0007';
 ui.innerHTML = `<strong style="color:#87f4db;font-size:16px">Cúanda · WebGPU experimental</strong><br>
-<span id="gpu-status">A iniciar…</span><br><span id="gpu-count"></span><br><span id="gpu-world">Objetos: a sincronizar…</span><br><span id="gpu-ana">Ana: a carregar…</span><br>
+<span id="gpu-status">A iniciar…</span><br><span id="gpu-count"></span><br><span id="gpu-world">Objetos: a sincronizar…</span><br><span id="gpu-ana">Ana: a carregar…</span><br><span id="gpu-npcs">Mateus e Kito: a carregar…</span><br>
 <span style="color:#ffd792">Prévia parcial: física local experimental e portas; sem paridade de gameplay, editor, NPCs, efeitos ou sincronização do jogador. A cena não é gravada.</span><br>
 <button id="gpu-play" type="button">Jogar localmente</button> <span id="gpu-play-status">Câmara livre</span><br><span id="gpu-player-position"></span><br>
-<span>Jogar: WASD/Setas · Shift · Espaço salta · E porta · arraste para olhar. Câmara livre: Q/E altura · H casa · T centro.</span><br>
-<a href="/" style="color:#8de3ff">← Voltar ao jogo WebGL2 completo</a> · <a href="/?renderer=webgpu&amp;forceWebGL=1" style="color:#8de3ff">Testar prévia em WebGL2</a>`;
+<span>Jogar: WASD/Setas · Shift · Espaço salta/escalada · C largar · E porta · V câmara · arraste para olhar. Câmara livre: Q/E altura · H casa · T centro.</span><br>
+<a href="/" style="color:#8de3ff">← Jogo WebGL2</a> · <a href="/?renderer=webgpu&amp;requireWebGPU=1" style="color:#8de3ff">Exigir WebGPU (sem fallback)</a> · <a href="/?renderer=webgpu&amp;forceWebGL=1" style="color:#8de3ff">Testar prévia WebGL2</a>`;
 document.body.appendChild(ui);
 const status = ui.querySelector('#gpu-status');
 const counts = ui.querySelector('#gpu-count');
 const anaStatus = ui.querySelector('#gpu-ana');
+const npcStatus = ui.querySelector('#gpu-npcs');
 const worldStatus = ui.querySelector('#gpu-world');
 const playButton = ui.querySelector('#gpu-play');
 const playStatus = ui.querySelector('#gpu-play-status');
@@ -36,9 +38,12 @@ try {
   const spatialGrid = new SpatialHashGrid2D(4);
   spatialGrid.rebuild(world.entities); world._spatialGrid = spatialGrid;
   let props = {placed: 0, omitted: staticGlbProps.length};
-  const forceWebGL = new URLSearchParams(location.search).get('forceWebGL') === '1';
+  const options = new URLSearchParams(location.search);
+  const forceWebGL = options.get('forceWebGL') === '1';
+  const requireWebGPU = options.get('requireWebGPU') === '1';
   renderer = new THREE.WebGPURenderer({canvas, antialias:true, forceWebGL});
   await renderer.init();
+  if (requireWebGPU && !renderer.backend.isWebGPUBackend) throw new Error('WebGPU não disponível neste navegador/dispositivo; o modo estrito não usa fallback WebGL2.');
   const backend = renderer.backend.isWebGPUBackend ? 'WebGPU inicializado (renderização por verificar)' : renderer.backend.isWebGLBackend ? 'WebGL2 fallback — WebGPU indisponível ou forçado' : 'Backend desconhecido';
   status.textContent = `${backend} · Three.js r${THREE.REVISION}`;
   function showCounts() {
@@ -54,6 +59,21 @@ try {
     if (result.errors.length) console.warn('[CUANDA][GLB]', result.errors);
   }).catch(err => console.error('[CUANDA][GLB]', err));
   let ana = null, anaPack = null, mirrorStopped = false, lastState = null;
+  let npcPack=null, npcBodies=[]; const npcVisuals=new Map();
+  function applyNpcState(state) {
+    if (!npcPack || !Array.isArray(state?.npcs) || mirror.staleScene) return;
+    let shown=0;
+    for (const [id, actor] of [[1,'npc_mateus'],[3,'npc_kito']]) {
+      const n=state.npcs.find(item=>item && item.id===id && item.actor_id===actor);
+      if (!n) { const old=npcVisuals.get(id); if(old) old.mesh.visible=false; continue; }
+      let visual=npcVisuals.get(id);
+      if (!visual) {visual=createSimpleNpcVisual(n);npcVisuals.set(id,visual);built.root.add(visual.mesh);}
+      if (applySimpleNpcSnapshot(visual,state)) shown++;
+    }
+    npcStatus.textContent=`Mateus e Kito: ${shown}/2 sincronizados (tick ${state.tick}); sem interações`;
+  }
+  loadSimpleNpcPack().then(pack=>{ if(mirrorStopped)return; npcPack=pack; if(lastState)applyNpcState(lastState); })
+    .catch(err=>{npcStatus.textContent='NPCs: pack não carregado: '+String(err.message||err);console.warn('[CUANDA][NPCS]',err);});
   window.addEventListener('pagehide', () => { mirrorStopped = true; }, { once:true });
   loadAnaVisual().then(({visual, pack}) => {
     if (mirrorStopped) return;
@@ -70,19 +90,23 @@ try {
       if (result === 'scene_changed' || mirror.staleScene) {
         worldStatus.textContent = 'A cena mudou no servidor: recarregue a prévia para evitar IDs antigos.';
         anaStatus.textContent = 'Ana: sincronização suspensa até recarregar a cena.';
+        npcStatus.textContent = 'Mateus e Kito: sincronização suspensa.';
         mirrorStopped = true;
       } else if (result === 'applied') {
         lastState = state;
+        npcBodies=(Array.isArray(state.npcs)?state.npcs:[]).filter(n=>n && ({1:'npc_mateus',2:'npc_ana',3:'npc_kito'})[n.id]===n.actor_id && Array.isArray(n.pos) && n.pos.length>=3 && n.pos.slice(0,3).every(Number.isFinite))
+          .map(n=>({x:n.pos[0],y:n.pos[1],z:n.pos[2],lying:!!n.lying}));
         spatialGrid.rebuild(world.entities);
+        applyNpcState(state);
         worldStatus.textContent = `Objetos base: espelho de leitura (tick ${state.tick}); portas sincronizadas até edição local`;
-        if (ana && applyAnaSnapshot(ana, state)) anaStatus.textContent = `Ana: pose animada, posição do servidor (tick ${state.tick}); sem IK/interações`;
+        if (ana && applyAnaSnapshot(ana, state)) anaStatus.textContent = `Ana: pose animada, posição do servidor (tick ${state.tick}); IK de pés; sem interações`;
       } else if (result === 'invalid') worldStatus.textContent = 'Estado do servidor inválido; última posição mantida.';
     } catch (err) { worldStatus.textContent = 'Sincronização indisponível; última posição mantida.'; }
     if (!mirrorStopped) window.setTimeout(poll, 500);
   };
   poll();
 
-  let deviceLost = false;
+  let deviceLost = false, frameVerificationStarted = false;
   if (renderer.backend.isWebGPUBackend && renderer.backend.device?.lost) {
     renderer.backend.device.lost.then(info => {
       deviceLost = true;
@@ -118,7 +142,7 @@ try {
         const loaded = await loadAnaVisual(); playerVisual=loaded.visual; playerPack=loaded.pack;
         built.root.add(playerVisual.mesh);
       }
-      const next = createPreviewPlayer(world, pressed);
+      const next = createPreviewPlayer(world, pressed, () => npcBodies);
       if (next.physics.collidesAt(next.p.x,next.p.y,next.p.z)) throw new Error('ponto inicial obstruído');
       play=next; pressed.clear(); queuedJump=false; accumulator=0;
       playButton.textContent='Voltar à câmara livre';
@@ -157,7 +181,10 @@ try {
     if (deviceLost) return;
     const dt = Math.min((now-last)/1000, 0.05); last=now;
     if (!mirror.staleScene) stepDoorVisuals(built.doorEntries, dt);
-    if (ana && anaPack && ana.snapshot && !mirror.staleScene) stepAnaVisual(ana, anaPack, dt);
+    if (ana && anaPack && ana.snapshot && !mirror.staleScene) stepAnaVisual(ana, anaPack, dt, world);
+    if (npcPack && !mirror.staleScene) for (const visual of npcVisuals.values()) {
+      if (visual.mesh.visible) stepSimpleNpcVisual(visual,npcPack,dt);
+    }
     const forward = Number(pressed.has('KeyW') || pressed.has('ArrowUp')) - Number(pressed.has('KeyS') || pressed.has('ArrowDown'));
     const strafe = Number(pressed.has('KeyD') || pressed.has('ArrowRight')) - Number(pressed.has('KeyA') || pressed.has('ArrowLeft'));
     const fast = pressed.has('ShiftLeft') || pressed.has('ShiftRight');
@@ -179,6 +206,12 @@ try {
       camera.position.y += (Number(pressed.has('KeyE')) - Number(pressed.has('KeyQ'))) * speed;
     }
     renderer.render(built.scene, camera);
+    if (!frameVerificationStarted && renderer.backend.isWebGPUBackend && renderer.info.render.calls > 0) {
+      frameVerificationStarted=true;
+      renderer.backend.device.queue.onSubmittedWorkDone().then(()=>{
+        if (!deviceLost) status.textContent=`WebGPU inicializado · comandos de renderização concluídos · Three.js r${THREE.REVISION}`;
+      }).catch(err=>{if(!deviceLost)status.textContent='WebGPU: falha ao concluir comandos: '+String(err.message||err);});
+    }
   });
 } catch (error) {
   console.error('[CUANDA][WEBGPU PREVIEW]', error);

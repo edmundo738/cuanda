@@ -366,7 +366,7 @@ await runTest('COLLIDE-03: Vault sobre corrimão elevado (Track1_Rail_S) solta n
   const rendererSrc = fs.readFileSync('engine/viewer/renderer.js', 'utf8');
   const physicsSrc = fs.readFileSync('engine/viewer/js/local_player_physics.js', 'utf8');
   assert.ok(/function\s+collidesAt\s*\(/.test(physicsSrc), 'shared physics must define collidesAt(...)');
-  assert.ok(rendererSrc.includes('const {collidesAt, depenetrateHorizontal} = localPhysics'), 'renderer must bind shared collision implementation');
+  assert.ok(rendererSrc.includes('localPhysics.separateFromNpcs(npcs, facilityNpcs)'), 'renderer must bind shared collision implementation');
   assert.ok(/try\s*\{\s*frameInner\(now\)/.test(rendererSrc), 'renderer.js frame loop must have crash guard');
 
   // Vaulting over Track1_Rail_S on the 2.40m bridge deck toward +Z (drop to y=0.0m) must set vaultAirDrop=true!

@@ -67,7 +67,7 @@ export function createAnaVisual(data, texture=null) {
 
 export function applyAnaSnapshot(visual, state) {
   if (!state || !Number.isFinite(state.tick) || !Array.isArray(state.npcs)) return false;
-  const ana=state.npcs.find(n=>n.id===2 && n.actor_id==='npc_ana');
+  const ana=state.npcs.find(n=>n && n.id===2 && n.actor_id==='npc_ana');
   if (!ana || !Array.isArray(ana.pos) || ana.pos.length<3 || !ana.pos.slice(0,3).every(Number.isFinite) || !Number.isFinite(ana.yaw)) return false;
   if(visual.epoch===state.scene_epoch && state.tick<=visual.tick)return false;
   if (visual.epoch !== state.scene_epoch) visual.anim=createCharacterAnimState();
@@ -75,14 +75,19 @@ export function applyAnaSnapshot(visual, state) {
   return true;
 }
 
-export function stepAnaVisual(visual, pack, dt) {
+export function stepAnaVisual(visual, pack, dt, sceneData=null) {
   const n=visual.snapshot;
   if(!n || !pack?.clips)return false;
   const velocity=Array.isArray(n.vel) && n.vel.length>=3 && n.vel.slice(0,3).every(Number.isFinite) ? Math.hypot(n.vel[0],n.vel[2]) : 0;
   const sample=stepRetargetedAnimation(visual.anim,pack,{speed:velocity,sitting:!!n.seated,lying:!!n.lying,carrying:!!n.held_entity_id,interacting:(n.reach_timer||0)>0.05,greeting:(n.wave_timer||0)>0.05},dt);
   if(!sample)return false;
-  // IK/foot lock and attachment interactions are intentionally not presented as migrated.
-  const result=computeGroundedRigSkinMatrices(visual.rig.joints,visual.rig.parents,sample,visual.anim,{dt,enableIK:false,sitting:!!n.seated,lying:!!n.lying});
+  // Reuse the player's ground probes/leg IK only when a local collision scene is
+  // available; held-item attachment and hand interactions are not ported.
+  const result=computeGroundedRigSkinMatrices(visual.rig.joints,visual.rig.parents,sample,visual.anim,{
+    dt,sceneData,x:n.pos[0],y:n.pos[1],z:n.pos[2],yaw:n.yaw,speed:velocity,
+    enableIK:!!sceneData,sitting:!!n.seated,lying:!!n.lying,
+  });
+  visual.ikDiag=result.diag;
   visual.skeleton.boneMatrices.set(result.skinFlat);
   visual.mesh.position.set(n.pos[0], n.pos[1]+(n.lying ? .50 : 0),n.pos[2]);
   visual.mesh.rotation.y=-(n.lying ? Math.PI : n.yaw);

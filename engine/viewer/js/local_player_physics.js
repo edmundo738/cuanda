@@ -14,7 +14,7 @@ export const PLAYER_PHYSICS = {
 
 export function createLocalPlayerPhysics({getScene, player, keys = new Set(), getDynamicProps = () => [], sampleTerrain = () => null, phys = PLAYER_PHYSICS}) {
   const PHYS = phys;
-  // entityAABB, rampHeightAt, rayAABB imported from /js/math.js
+  // Shared solid, wedge and broad-phase collision queries.
   function isBlocking(e) {
     if (!e.solid || e.disabled) return false;
     if (e.kind === 2 && e.state_open) return false; // open Door
@@ -348,5 +348,27 @@ export function createLocalPlayerPhysics({getScene, player, keys = new Set(), ge
 
   }
 
-  return {stepMovement, collidesAt, depenetrateHorizontal};
+  // Shared separation guard from the old viewer: only moves the player when
+  // the candidate is free of world geometry. Never changes NPC authority.
+  function separateFromNpcs(...lists) {
+    const minCharSep = 0.68;
+    for (const list of lists) {
+      if (!list) continue;
+      for (const n of list) {
+        if (!n || n.lying) continue;
+        if (Math.abs((n.y || 0) - player.y) > 1.35) continue;
+        const dx = player.x - n.x, dz = player.z - n.z;
+        const d = Math.hypot(dx, dz);
+        if (d < minCharSep) {
+          const nx = d > 1e-4 ? dx / d : 1, nz = d > 1e-4 ? dz / d : 0;
+          const push = Math.min(minCharSep - d + 0.002, 0.08);
+          const candX = player.x + nx * push, candZ = player.z + nz * push;
+          if (!collidesAt(candX, player.y, candZ)) { player.x = candX; player.z = candZ; }
+        }
+      }
+    }
+    depenetrateHorizontal();
+  }
+
+  return {stepMovement, collidesAt, depenetrateHorizontal, separateFromNpcs};
 }
