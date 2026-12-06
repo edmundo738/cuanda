@@ -52,7 +52,11 @@ export class FrustumCuller {
 
     for (let i = 0; i < 24; i += 4) {
       const len = Math.hypot(p[i], p[i + 1], p[i + 2]);
-      if (len > 1e-8) {
+      if (!Number.isFinite(len) || len <= 1e-8 || !Number.isFinite(p[i + 3])) {
+        this.valid = false;
+        return;
+      }
+      {
         const inv = 1.0 / len;
         p[i] *= inv; p[i + 1] *= inv; p[i + 2] *= inv; p[i + 3] *= inv;
       }
@@ -104,6 +108,11 @@ export class FrustumCuller {
     const px = e.pos[0], py = e.pos[1], pz = e.pos[2];
     return this.testAABB(px - hx, py - pad, pz - hz, px + hx, py + e.size[1] + pad, pz + hz);
   }
+}
+
+// A cached depth map must be sampled with the matrix that generated it.
+export function selectShadowViewProjection(previous, candidate, renderShadow) {
+  return renderShadow || !previous ? candidate : previous;
 }
 
 // ============================================================================
@@ -390,6 +399,9 @@ export function buildStaticBoxBatches(entities) {
  */
 export class GPUInstancedBoxRenderer {
   constructor(gl, unitBoxBuffers, maxInstances = 2048) {
+    if (!Number.isSafeInteger(maxInstances) || maxInstances < 1) {
+      throw new RangeError('maxInstances must be a positive integer');
+    }
     this.gl = gl;
     this.maxInstances = maxInstances;
     this.indexCount = unitBoxBuffers.count;
@@ -478,9 +490,17 @@ export class GPUInstancedBoxRenderer {
       gl.bindVertexArray(this.vao);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
 
-      // In shadow pass, ALL materials share the exact same depth shader -> pack into ONE single instanced draw call!
+      // Shadow depth is material-independent; stream chunks instead of dropping excess instances.
       let count = 0;
       const buf = this.staging;
+      const flush = () => {
+        if (!count) return;
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, count * INSTANCE_STRIDE_FLOATS));
+        gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, this.idxType, 0, count);
+        drawCalls++;
+        instancesDrawn += count;
+        count = 0;
+      };
       for (let bi = 0; bi < this.batches.length; bi++) {
         const b = this.batches[bi];
         const ents = b.entities;
@@ -499,24 +519,19 @@ export class GPUInstancedBoxRenderer {
             instancesCulled++;
             continue;
           }
-          if (count >= this.maxInstances) break;
+          if (count === this.maxInstances) flush();
           const dst = count * INSTANCE_STRIDE_FLOATS;
           const src = i * 16;
           for (let k = 0; k < 16; k++) buf[dst + k] = mats[src + k];
           count++;
         }
       }
-      if (count > 0) {
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, count * INSTANCE_STRIDE_FLOATS));
-        gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, this.idxType, 0, count);
-        drawCalls = 1;
-        instancesDrawn = count;
-      }
+      flush();
       gl.bindVertexArray(null);
       return { drawCalls, instancesDrawn, instancesCulled, focusedFallback };
     }
 
-    // MAIN PASS: 1 draw call per unique material group!
+    // MAIN PASS: one or more capacity-limited draws per material group.
     gl.useProgram(instProg);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
@@ -532,11 +547,38 @@ export class GPUInstancedBoxRenderer {
       const defUvY = pm ? pm.uvScale[1] : 0.5;
 
       let count = 0;
+      let materialBound = false;
+      const flush = () => {
+        if (!count) return;
+        if (!materialBound) {
+          if (pm) {
+            gl.uniform1i(instLoc.useTex, 1);
+            gl.uniform1i(instLoc.usePbr, 1);
+            gl.uniform1f(instLoc.roughnessVal, pm.roughness);
+            gl.uniform1f(instLoc.metallicVal, pm.metallic);
+            gl.uniform1f(instLoc.normalStrength, pm.normalStrength);
+            gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pm.albedoTex);
+            gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, pm.normalTex);
+            gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, pm.roughTex);
+          } else {
+            gl.uniform1i(instLoc.usePbr, 0);
+            gl.uniform1i(instLoc.useTex, 1);
+            const tex = textures.get(b.material) || textures.get('concrete');
+            if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); }
+          }
+          materialBound = true;
+        }
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, count * INSTANCE_STRIDE_FLOATS));
+        gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, this.idxType, 0, count);
+        drawCalls++;
+        instancesDrawn += count;
+        count = 0;
+      };
       for (let i = 0; i < ents.length; i++) {
         const e = ents[i];
         if (e.disabled) { instancesCulled++; continue; }
         // Highlighted/focused entity renders via regular draw so it gets golden outline pulse cleanly
-        if (e.id === focusId) {
+        if (focusId != null && e.id === focusId) {
           focusedFallback.push(e);
           continue;
         }
@@ -546,9 +588,11 @@ export class GPUInstancedBoxRenderer {
         const spanX = bnds[bo + 3] - bnds[bo];
         const spanZ = bnds[bo + 5] - bnds[bo + 2];
         if (spanX < 18 && spanZ < 18) {
-          const dx = e.pos[0] - cx;
-          const dy = e.pos[1] - cy;
-          const dz = e.pos[2] - cz;
+          // Cull against the nearest point of the box, not its centre: a long
+          // wall must remain visible while any part is inside the draw range.
+          const dx = Math.max(bnds[bo] - cx, 0, cx - bnds[bo + 3]);
+          const dy = Math.max(bnds[bo + 1] - cy, 0, cy - bnds[bo + 4]);
+          const dz = Math.max(bnds[bo + 2] - cz, 0, cz - bnds[bo + 5]);
           const distSq = dx * dx + dy * dy + dz * dz;
           // Small decorative details (< 1.2m) cull gracefully closer to the horizon fog
           const effMaxSq = (spanX < 1.2 && spanZ < 1.2 && e.size[1] < 1.2) ? (maxDistSq * 0.42) : maxDistSq;
@@ -563,7 +607,7 @@ export class GPUInstancedBoxRenderer {
           continue;
         }
 
-        if (count >= this.maxInstances) break;
+        if (count === this.maxInstances) flush();
         const dst = count * INSTANCE_STRIDE_FLOATS;
         const src = i * 16;
         for (let k = 0; k < 16; k++) buf[dst + k] = mats[src + k];
@@ -583,29 +627,7 @@ export class GPUInstancedBoxRenderer {
         count++;
       }
 
-      if (count === 0) continue;
-
-      // Bind material state ONCE for the entire batch!
-      if (pm) {
-        gl.uniform1i(instLoc.useTex, 1);
-        gl.uniform1i(instLoc.usePbr, 1);
-        gl.uniform1f(instLoc.roughnessVal, pm.roughness);
-        gl.uniform1f(instLoc.metallicVal, pm.metallic);
-        gl.uniform1f(instLoc.normalStrength, pm.normalStrength);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, pm.albedoTex);
-        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, pm.normalTex);
-        gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, pm.roughTex);
-      } else {
-        gl.uniform1i(instLoc.usePbr, 0);
-        gl.uniform1i(instLoc.useTex, 1);
-        const tex = textures.get(b.material) || textures.get('concrete');
-        if (tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tex); }
-      }
-
-      gl.bufferSubData(gl.ARRAY_BUFFER, 0, buf.subarray(0, count * INSTANCE_STRIDE_FLOATS));
-      gl.drawElementsInstanced(gl.TRIANGLES, this.indexCount, this.idxType, 0, count);
-      drawCalls++;
-      instancesDrawn += count;
+      flush();
     }
 
     gl.bindVertexArray(null);

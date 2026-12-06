@@ -65,11 +65,12 @@ export function initPerfProfilerUI({ apa, spatialGrid, getBatchStats }) {
     const totalDraws = s.drawCallsMain + s.drawCallsShadow;
     const totalEnt = s.entitiesDrawn + s.entitiesCulled;
     const cullPct = totalEnt > 0 ? Math.round((s.entitiesCulled / totalEnt) * 100) : 0;
-    const avgCand = (sp && sp.queries > 0) ? (sp.totalCandidatesReturned / sp.queries).toFixed(1) : '0.0';
+    const avgCand = (s.avgSpatialCandidates || 0).toFixed(1);
     const pcfLabel = p.shadowQuality === 2 ? '9-tap' : (p.shadowQuality === 1 ? '5-tap' : '1-tap');
 
     syncButtons();
     metricsEl.textContent =
+      `Renderer     : WebGL2\n` +
       `Perfil Ativo : ${apa.autoMode ? 'AUTO → ' : ''}${p.name} (DPR≤${p.maxDpr}, Scale ${Math.round(p.renderScale * 100)}%)\n` +
       `FPS / Frame  : ${s.fps} FPS | P50 ${s.p50Ms.toFixed(1)}ms | P95 ${s.p95Ms.toFixed(1)}ms | P99 ${s.p99Ms.toFixed(1)}ms\n` +
       `CPU Frame    : ${s.cpuMs.toFixed(2)} ms | Sombras: PCF ${pcfLabel} (stride ${p.shadowUpdateStride})\n` +

@@ -135,6 +135,7 @@
       display: inline-block; background: #e89b3c; color: #161b22;
       font-weight: 700; padding: 8px 18px; border-radius: 6px; font-size: 13px;
     }
+    body.webgpu-preview > :not(#glcanvas):not(script):not(#webgpu-ui) { display: none !important; }
   </style>
 </head>
 <body>
@@ -195,6 +196,7 @@
     <button class="btn" id="btn-psx">PSX: OFF</button>
     <button class="btn" id="btn-reload">Hot-Reload</button>
     <button class="btn" id="btn-reset">Repor</button>
+    <a class="btn" href="/?renderer=webgpu" style="text-decoration:none;background:#17504e;color:#ddfffc;">WebGPU experimental</a>
     <a class="btn" href="/studio.html" style="text-decoration:none;background:#1e3a5f;border-color:#38bdf8;color:#e0f2fe;font-weight:700;">🎨 3D Studio</a>
   </div>
 
@@ -211,11 +213,12 @@
         <button id="btn-ring-racers-splash" onclick="event.stopPropagation();" style="background:linear-gradient(135deg,#b45309,#d97706);color:#fffbeb;border:1px solid #fde047;font-weight:900;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🏁 RING RACERS (CORRIDA + RINGUE)</button>
         <button id="btn-editor-splash" onclick="event.stopPropagation();" style="background:linear-gradient(135deg,#0f3d5e,#1a5a8a);color:#f0f9ff;border:1px solid #38bdf8;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🛠️ CÚANDA EDITOR 3D</button>
         <button id="btn-noir-splash" onclick="event.stopPropagation();" style="background:#1c1410;color:#ffdfc2;border:1px solid #f09242;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;cursor:pointer;">🌙 SONHO #01 · BECO NOIR</button>
+        <a href="/?renderer=webgpu" onclick="event.stopPropagation();" style="display:inline-block;background:#16726c;color:white;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🧪 WEBGPU EXPERIMENTAL</a>
         <a href="/studio.html" onclick="event.stopPropagation();" style="display:inline-block;background:#0ea5e9;color:#08131d;font-weight:800;padding:8px 18px;border-radius:6px;font-size:13px;text-decoration:none;">🎨 3D STUDIO</a>
       </div>
     </div>
   </div>
 
-  <script type="module" src="/renderer.js?v=9.0"></script>
+  <script type="module" src="/js/viewer_boot.js?v=1.0"></script>
 </body>
 </html>

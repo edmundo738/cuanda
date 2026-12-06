@@ -98,8 +98,9 @@ import {
   SpatialHashGrid2D,
   GPUInstancedBoxRenderer,
   AdaptivePerformanceGovernor,
-} from '/js/render_optimizer.js?v=7.0';
-import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
+  selectShadowViewProjection,
+} from '/js/render_optimizer.js?v=7.1';
+import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.1';
 
 (() => {
   'use strict';
@@ -4318,8 +4319,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       [shX, 0, shZ], [0, 1, 0]
     );
     const lightProj = mat4.ortho(-34, 34, -34, 34, 1, 90);
-    curLightVP = mat4.mul(lightProj, lightView);
-    shadowFrustum.setFromViewProjection(curLightVP);
+    const nextLightVP = mat4.mul(lightProj, lightView);
 
     // Collect analytical soft contact shadow casters (nearest actors + Sokoban crates)
     collectContactShadowCasters();
@@ -4334,6 +4334,9 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       shadowMoved
     );
 
+    // Keep the depth texture and its projection synchronized on skipped frames.
+    curLightVP = selectShadowViewProjection(curLightVP, nextLightVP, shouldRenderShadow);
+    shadowFrustum.setFromViewProjection(curLightVP);
     if (shouldRenderShadow) {
       lastShadowX = shX; lastShadowZ = shZ; lastShadowSunY = dayNight.sunOffset[1];
       gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO);
@@ -4342,7 +4345,7 @@ import { initPerfProfilerUI } from '/js/perf_profiler_ui.js?v=7.0';
       activePass = 'shadow';
 
       if (sceneData) {
-        // 1a. ALL static architecture boxes in ONE single instanced shadow draw call!
+        // 1a. Static boxes streamed in bounded instanced shadow draws.
         if (instBoxRenderer && instBoxRenderer.batches.length > 0) {
           const shInst = instBoxRenderer.renderPass({
             pass: 'shadow',
